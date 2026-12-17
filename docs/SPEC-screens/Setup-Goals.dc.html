@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Setup: your goals and model</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#16181d}
+a{color:#ff9500}a:hover{color:#ffbd10}
+button{font:inherit}
+</style>
+</helmet>
+<div style="min-height: 800px; background: #16181d; color: #c4c9d4; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding: 20px 40px; border-bottom: 1px solid #282b32">
+<img src="/_blob/e5a73fd4c47d36ab276352931cc19ecb" alt="Onyx Studio" style="height: 28px; width: auto">
+<ol style="display: flex; gap: 8px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; font-size: 13px">
+<li style="padding: 6px 12px; color: #9a9fab">1 Welcome</li>
+<li style="padding: 6px 12px; color: #9a9fab">2 Check this PC</li>
+<li style="padding: 6px 12px; color: #9a9fab">3 Where things go</li>
+<li style="padding: 6px 12px; border-radius: 999px; background: #ff7900; color: #16181d; font-weight: 600">4 Your goals</li>
+<li style="padding: 6px 12px; color: #9a9fab">5 Your model</li>
+<li style="padding: 6px 12px; color: #9a9fab">6 Set up</li>
+</ol>
+</header>
+<main style="flex: 1; display: flex; flex-wrap: wrap; gap: 40px; padding: 48px 40px; max-width: 1200px; width: 100%; box-sizing: border-box; margin: 0 auto">
+<section style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h1 style="margin: 0; font-weight: 600; font-size: 38px; line-height: 1.1; color: #f2f3f5">What would you like to do?</h1>
+<p style="margin: 0; font-size: 16px; line-height: 1.5">Tick everything you're interested in. We'll pick a model that can do it all, and you can add more models later.</p>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+<sc-for list="{{goals}}" as="g" hint-placeholder-count="6">
+<button type="button" onClick="{{g.toggle}}" aria-pressed="{{g.on}}" style="display: flex; align-items: flex-start; gap: 14px; padding: 16px 18px; min-height: 88px; border-radius: 12px; cursor: pointer; color: inherit; background: {{g.bg}}; border: 1px solid {{g.border}}">
+<span style="flex: none; width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; margin-top: 1px; background: {{g.tickBg}}; border: 2px solid {{g.tickBorder}}"><sc-if value="{{g.on}}" hint-placeholder-val="{{true}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#16181d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"></path></svg></sc-if></span>
+<span style="display: flex; flex-direction: column; gap: 4px; text-align: left"><span style="color: #f2f3f5; font-weight: 600; font-size: 15px">{{g.title}}</span><span style="color: #9a9fab; line-height: 1.45">{{g.note}}</span></span>
+</button>
+</sc-for>
+</div>
+</section>
+<aside style="flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<span style="font-size: 13px; color: #ff9500; font-weight: 600">Recommended for you</span>
+<div style="background: #1c1f26; border: 1px solid #ff7900; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-weight: 600; font-size: 24px; color: #f2f3f5">Qwen4 35B</h2>
+<p style="margin: 0; line-height: 1.5">A strong all-rounder from Alibaba's Qwen team. It does everything you ticked.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px">
+<span style="padding: 4px 10px; border-radius: 999px; background: #282b32; color: #c4c9d4">Text</span>
+<span style="padding: 4px 10px; border-radius: 999px; background: #282b32; color: #c4c9d4">Pictures</span>
+<span style="padding: 4px 10px; border-radius: 999px; background: #282b32; color: #c4c9d4">Video</span>
+<span style="padding: 4px 10px; border-radius: 999px; background: #282b32; color: #c4c9d4">Long documents</span>
+<span style="padding: 4px 10px; border-radius: 999px; background: #282b32; color: #c4c9d4">Code</span>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 8px; background: #282b32">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffbd10" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"></rect><path d="M7 10h2M11 10h2M15 10h2"></path></svg>
+<span style="line-height: 1.4"><strong style="color: #ffbd10">Runs with RAM help.</strong> About half sits on your graphics card, the rest in memory and on your SSD.</span>
+</div>
+<dl style="margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 16px">
+<dt style="color: #9a9fab">Download</dt><dd style="margin: 0; color: #f2f3f5">34 GB, about 6 minutes on your connection</dd>
+<dt style="color: #9a9fab">Speed on this PC</dt><dd style="margin: 0; color: #f2f3f5">About 200 words a second</dd>
+<dt style="color: #9a9fab">Saved to</dt><dd style="margin: 0; color: #f2f3f5">E:\Onyx Studio Models</dd>
+</dl>
+<button type="button" style="min-height: 48px; border-radius: 8px; background: #ff7900; color: #16181d; border: 0; font-weight: 600; font-size: 15px; cursor: pointer">Download and set up</button>
+<a href="Models.dc.html" style="align-self: center; padding: 10px; color: #9a9fab">See other models</a>
+</div>
+</aside>
+</main>
+<footer style="display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 20px 40px; border-top: 1px solid #282b32">
+<a href="Main.dc.html" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 20px; border-radius: 8px; color: #c4c9d4; border: 1px solid #454953; text-decoration: none">Back</a>
+<span style="align-self: center; color: #9a9fab">You can close Onyx Studio at any step and carry on later.</span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { on: { chat: true, code: false, pics: true, video: false, docs: true, cloud: false } }; }
+  renderVals() {
+    const list = [
+      ['chat', 'Chat and write', 'Ask questions, brainstorm, draft emails and stories.'],
+      ['code', 'Help with code', 'Explain, write and fix code, or connect coding tools.'],
+      ['pics', 'Understand pictures', 'Drag in photos or screenshots and ask about them.'],
+      ['video', 'Understand videos', 'Ask about a clip. Needs an extra 100 MB download.'],
+      ['docs', 'Read long documents', 'PDFs, reports and books, kept whole in the chat.'],
+      ['cloud', 'Also use cloud AI', 'Add ChatGPT or Claude with your own key. Optional.']
+    ];
+    const on = this.state.on;
+    const goals = list.map(([id, title, note]) => ({
+      title, note, on: !!on[id],
+      toggle: () => this.setState({ on: { ...on, [id]: !on[id] } }),
+      bg: on[id] ? '#1c1f26' : 'transparent',
+      border: on[id] ? '#ff7900' : '#343740',
+      tickBg: on[id] ? '#ff7900' : 'transparent',
+      tickBorder: on[id] ? '#ff7900' : '#696e7a'
+    }));
+    return { goals };
+  }
+}
+</script>
+</body>
+</html>

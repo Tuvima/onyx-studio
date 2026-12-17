@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+/* Brand tokens from docs/BRAND.md. Never invent new accent colours. */
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/InterVariable-Latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* Ember: the one accent */
+  --color-ember-600: #ff4700;
+  --color-ember-500: #ff7900;
+  --color-ember-400: #ff9500;
+  --color-ember-300: #ffbd10;
+  --color-ember-text-light: #c2410c;
+
+  /* Stone: neutrals */
+  --color-stone-950: #16181d;
+  --color-stone-900: #1c1f26;
+  --color-stone-850: #282b32;
+  --color-stone-800: #343740;
+  --color-stone-700: #454953;
+  --color-stone-600: #585c67;
+  --color-stone-500: #696e7a;
+  --color-stone-400: #777c89;
+  --color-stone-200: #c4c9d4;
+  --color-stone-50: #f2f3f5;
+
+  /* Status */
+  --color-ok: #22c55e;
+  --color-error: #f87171;
+  --color-text-secondary: #9a9fab;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-stone-950);
+  color: var(--color-stone-200);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--color-ember-400);
+}
+
+a:hover {
+  color: var(--color-ember-300);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-ember-500);
+  outline-offset: 2px;
+}

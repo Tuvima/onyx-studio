@@ -26,3 +26,10 @@ Models are downloaded from Hugging Face at your request. Each model has its own 
 ## Libraries used to build the app
 
 The desktop app is built with Tauri, React and other open-source libraries. Before the first release, this section will list every library and its licence, generated from the project's Rust (`cargo`) and JavaScript (`npm`) dependency lists. Only libraries under licences compatible with MIT are accepted.
+
+The main ones, added with the scaffold:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| Rust crates and npm packages (MIT/Apache-2.0): Tauri 2 and its plugins, React 19, React Router 7, Vite, Tailwind CSS 4, Vitest, Testing Library, TypeScript, ESLint, typescript-eslint, serde, thiserror, directories, tempfile | Their respective authors (listed in each package) | MIT or Apache-2.0 | Built into the app or used only while building it |
+

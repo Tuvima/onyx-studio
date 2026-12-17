@@ -1,0 +1,106 @@
+{
+  "arch": "qwen4exp",
+  "model": "Qwen4-35B-A3B",
+  "community_kv": "",
+  "quality_flags": "--spec 5 --adapt-swaps 0 --peer-adapt-swaps 0 --resident-experts",
+  "quality_window": "0",
+  "lossy": "",
+  "kv": {
+    "supported": [
+      "fp16",
+      "int8",
+      "nvfp4",
+      "k8v4",
+      "k8v5"
+    ],
+    "default": "fp16",
+    "experimental": [
+      "k8v5"
+    ]
+  },
+  "spec": 8,
+  "max_context": 131072,
+  "devices": "0",
+  "cards": [
+    {
+      "visible": 0,
+      "token": "0",
+      "smi": 0,
+      "name": "RTX 5080"
+    }
+  ],
+  "mode": "",
+  "shares": [],
+  "notes": [],
+  "warning": "",
+  "error": "",
+  "visible_count": 1,
+  "memory": {
+    "kv": "int8",
+    "context": 131072,
+    "verdict": "ram",
+    "why": "",
+    "experts": {
+      "total": 10240,
+      "bytes": 18119557120
+    },
+    "cards": [
+      {
+        "device": 0,
+        "visible": 0,
+        "role": "main",
+        "free": 13824024576,
+        "total": 17066360832,
+        "reclaimed": 0,
+        "reserve": 734003200,
+        "weights": 2707323904,
+        "kv": {
+          "bytes": 123153408,
+          "per_token": 12100,
+          "full": 1659563008
+        },
+        "workspace": 179921120,
+        "runtime": 526082492,
+        "vision": 0,
+        "experts": {
+          "count": 5398,
+          "full": 4529,
+          "bytes": 9552991744,
+          "share": 0.5271
+        },
+        "used": 13089472668
+      }
+    ],
+    "host": {
+      "experts": 5711,
+      "expert_bytes": 18119557120,
+      "ple_mode": "direct",
+      "ple": 0,
+      "pinned": 1004056940,
+      "total": 19123614060,
+      "available": 13995663360
+    },
+    "largest_context": {
+      "fp16": {
+        "starts": 378880,
+        "fits": 0
+      },
+      "int8": {
+        "starts": 691200,
+        "fits": 0
+      },
+      "nvfp4": {
+        "starts": 1048576,
+        "fits": 0
+      },
+      "k8v4": {
+        "starts": 843776,
+        "fits": 0
+      },
+      "k8v5": {
+        "starts": 764928,
+        "fits": 0
+      }
+    }
+  }
+}
