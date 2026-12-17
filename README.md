@@ -22,6 +22,7 @@ Basalt is one of the fastest ways to run large AI models such as Qwen4-35B-A3B o
 - **Model library.** Every published Basalt model with an honest badge: *Fits on GPU*, *Runs with RAM help* or *Won't run*. Downloads resume if interrupted; you can see, move and delete models on any drive.
 - **Chat.** Streaming replies, saved conversations, pictures, videos and documents, and a choice of how hard the model thinks.
 - **Dashboard.** Live speed, and where the model sits across your GPU, RAM and SSD.
+- **Cloud models too, if you want them.** Connect ChatGPT, Claude, Gemini or any OpenAI-compatible service with your own API key. They sit next to your PC's models, and a conversation can switch between them without starting over. Cloud is off until you add a key.
 - **Help when something goes wrong.** Every problem says what happened and offers one button to fix it.
 - **Connect other apps.** Basalt speaks the OpenAI and Anthropic APIs, so tools such as Claude Code, Cursor or your own apps can use it.
 
@@ -36,7 +37,7 @@ Basalt is one of the fastest ways to run large AI models such as Qwen4-35B-A3B o
 | RAM | 32 GB recommended for 35B-class models |
 | Disk | 60 GB free or more; models are 25 to 35 GB each. A fast NVMe SSD helps. |
 
-Only a Windows or Linux PC with an RTX 50-series card can run the models, because Basalt runs only on NVIDIA Blackwell GPUs. Onyx Studio is built as a background service plus screens, so a Mac app and phone apps can later use that PC over your home network.
+Only a Windows or Linux PC with an RTX 50-series card can run the models, because Basalt runs only on NVIDIA Blackwell GPUs. Onyx Studio is built as a background service plus screens, so a Mac app and phone apps can later use that PC over your home network, or cloud models on their own.
 
 ## How it's built
 

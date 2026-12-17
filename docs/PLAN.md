@@ -15,6 +15,7 @@ Onyx Studio is a free desktop app that installs Basalt for your NVIDIA RTX 50-se
 - **Automatic by default, adjustable when asked.** Onyx Studio sets every Basalt parameter for this PC and these goals. An Advanced view shows what power users change, each with a plain explanation and a reset.
 - **Honest about hardware.** Every model shows whether it fits this PC, runs with RAM help, or won’t run, using Basalt’s own memory planner.
 - **Never a dead end.** Every problem says what happened, why, and offers one button to fix it. Setup and downloads can be closed and resumed at any point.
+- **Local first, cloud when chosen.** Basalt models run on the PC and nothing leaves it. Cloud models (ChatGPT, Claude and others) are opt-in with the user’s own key, clearly labelled, and can be swapped with local models mid-conversation.
 - **Never break Basalt.** The app manages Basalt from the outside: official release files, Basalt’s own config format and checks. No forks, no patches.
 - **Small and light.** It must not compete with Basalt for RAM or VRAM. Target: installer under 20 MB, under 150 MB RAM while idle.
 
@@ -31,6 +32,8 @@ The MVP covers five screens on Windows x64 and Linux x64: Setup, Models, Chat, D
 | Dashboard | Tokens/sec, VRAM and RAM bars, experts on GPU vs RAM vs SSD | History graphs, benchmark button |
 | Platforms | Windows x64, Linux x64 | Remote mode: macOS app and other PCs use a Basalt PC on the network; phone apps (iOS, Android); Windows/Linux Arm64 hosts (RTX Spark, DGX Spark) |
 | Updates | Shows when a new Basalt release exists | One-click Basalt and app auto-update |
+
+**Also in the MVP: cloud models.** Optional connections to OpenAI (ChatGPT models), Anthropic (Claude), Google (Gemini), OpenRouter and any OpenAI-compatible server (including LM Studio or another Basalt PC), shown in the same model picker as local models. Usage tracking and team keys come later.
 
 Basalt runs only on NVIDIA RTX 50-series cards under Windows and Linux, so only those PCs can run models. A Mac, a phone or a PC without such a card will run Onyx Studio as a remote: it connects to a Basalt PC on the same network and offers the same chat, models and settings. The MVP builds the pieces this needs (next section) without shipping the remote apps yet.
 
@@ -325,9 +328,45 @@ Only the host PC runs models; the Mac and phone apps are screens that reach the 
 - **Remote access is off by default.** Turning on **Use from other devices** shows a 6-digit pairing code. Each device gets its own key and can be removed. Traffic stays on the home network and is encrypted; there is no cloud relay.
 - **A computer that can’t run Basalt says so kindly**: “This computer can’t run Basalt models, but it can use a PC that does”, then **Find a Basalt PC on my network** or **Enter its address**.
 
+## Cloud models alongside local ones
+
+Users can add ChatGPT, Claude, Gemini and other cloud models with their own API keys; they sit in the same model picker as Basalt models, and one conversation can move between them at any point.
+
+| Provider | What the user enters | What it adds |
+| --- | --- | --- |
+| OpenAI | API key | ChatGPT’s GPT models, with images |
+| Anthropic | API key | Claude models, with images and documents |
+| Google | Gemini API key | Gemini models |
+| OpenRouter | API key | Many companies’ models through one key |
+| Any OpenAI-compatible server | Address, and a key if it needs one | LM Studio, another Basalt PC, a company’s own server |
+
+A ChatGPT Plus or Claude Pro subscription usually doesn’t include API access: the connection screen explains in one line that an API key comes from the provider’s developer site and is billed per use, with a link to each provider’s key page.
+
+**Switching models mid-conversation**
+
+- The model picker has two groups, **On this PC** (free, private) and **Cloud** (paid per use, sends your messages to that company), each model with icons for what it can read.
+- Conversations are stored in one neutral format (messages, pictures, documents, tool calls). Switching sends the conversation so far to the new model in its own API’s format.
+- If the new model can’t read something in the conversation, such as a picture for a text-only model, Onyx Studio says so and offers to leave it out.
+- One model’s hidden thinking is never passed to another.
+- If the conversation is longer than the new model can hold, Onyx Studio offers to summarise the older part first.
+- Each reply shows which model wrote it.
+
+**Privacy and cost**
+
+- Cloud is off until a key is added. The first message sent to a cloud model shows a one-time notice: “This message and the conversation so far will be sent to OpenAI.”
+- Keys live in the operating system’s secure store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in config files or logs.
+- Each cloud reply shows an estimated cost from its token counts; Settings shows a monthly estimate and an optional spending warning.
+- Calls go straight from the device to the provider. There is no Onyx server in between.
+
+**Where it shows up for beginners**
+
+- After the first model is ready, setup offers an optional **Also connect a cloud AI?** step, skipped by default.
+- On a Mac or PC that can’t run Basalt, cloud models are offered next to **Use a Basalt PC on my network**, so the app is useful on day one.
+- Later, Onyx Studio’s own API can offer local and cloud models under one address, so other apps on the PC switch between them the same way.
+
 ## Work packets for Claude Code
 
-The build splits into 15 small packets (14 for the MVP), each with its own files, scope limit and done check. Claude (Opus) locks the spec, writes each packet brief and reviews every finished diff against it. Luna takes mechanical packets and Sol takes multi-part ones, both at medium effort.
+The build splits into 16 small packets (15 for the MVP), each with its own files, scope limit and done check. Claude (Opus) locks the spec, writes each packet brief and reviews every finished diff against it. Luna takes mechanical packets and Sol takes multi-part ones, both at medium effort.
 
 | # | Packet | Main files | Worker | Done when |
 | --- | --- | --- | --- | --- |
@@ -341,13 +380,14 @@ The build splits into 15 small packets (14 for the MVP), each with its own files
 | P7 | Fit badge via `--gpu-plan`, and goal-based recommendation | `plan.rs`, `recommend.rs` | Sol | Qwen4 on the 5080 shows “Runs with RAM help”; ticking “Understand videos” only recommends video-capable models |
 | P8 | Server manager and automatic settings engine: config writer from PC + goals, start/stop, health, logs | `server.rs`, `autoconfig.rs` | Sol | Starts Qwen4 with the same settings as today’s hand-made launcher, chosen automatically; clean stop; crash shows a plain message and the log |
 | P9 | Dashboard from `/metrics` | `src/app/dashboard/` | Luna | Live tokens/sec, VRAM, RAM and expert placement match `nvidia-smi` |
-| P10 | Chat: streaming, history, images, documents, thinking picker, suggested first messages | `src/app/chat/`, `lib/api/` | Sol | 1,000-token reply streams smoothly at \~200 tok/s; history survives restart; usable at 390 px wide |
+| P10 | Chat: streaming, history, images, documents, thinking picker, suggested first messages | `src/app/chat/`, `lib/api/` | Sol | 1,000-token reply streams smoothly at \~200 tok/s; history survives restart in a provider-neutral format; usable at 390 px wide |
 | P11 | Installers, app icon, first public build (MSI, AppImage; macOS .dmg once remote mode lands) | `tauri.conf.json`, `.github/` | Luna | MSI and AppImage attached to a GitHub release |
 | P12 | Settings: Simple and Advanced views, memory-planner guard rails, presets, read-only config view | `src/app/settings/`, `autoconfig.rs` | Sol | Every Advanced row maps to a Basalt option, shows Fits/Won’t start before saving, and resets; presets round-trip |
 | P13 | Video support: offer and verify an FFmpeg download when a user picks video | `media.rs` | Luna | Ticking “Understand videos” installs FFmpeg next to Basalt and Basalt’s start line reports video on |
+| P15 | Cloud models: OpenAI, Anthropic, Gemini, OpenRouter and OpenAI-compatible connections; keys in the OS secure store; mid-chat switching; cost estimates | `crates/core/providers/`, `src/app/settings/cloud/` | Sol | A chat started on Qwen4 continues on Claude and back with full context; a picture in the history is handled when switching to a text-only model; keys never appear in files or logs |
 | P14 | Remote mode (after MVP): Onyx API over the home network, pairing codes, per-device keys, “Find a Basalt PC”; macOS app | `crates/core/remote.rs`, `src/app/connect/` | Sol | A Mac pairs with the RTX 5080 PC, chats and downloads a model to it; a removed device is refused |
 
-Order: P0 → P1 → P2 → P3 gives the install engine. P5 → P6 → P7 → P8 makes models download and run with automatic settings. P4 then wraps it all in the beginner wizard. P9, P10 and P12 can go in parallel after P8; P13 and P11 close the MVP; P14 (remote mode and the Mac app) comes after it, then phone apps reuse the same screens.
+Order: P0 → P1 → P2 → P3 gives the install engine. P5 → P6 → P7 → P8 makes models download and run with automatic settings. P4 then wraps it all in the beginner wizard. P9, P10 and P12 can go in parallel after P8, and P15 (cloud models) follows P10; P13 and P11 close the MVP; P14 (remote mode and the Mac app) comes after it, then phone apps reuse the same screens.
 
 Each packet brief names: the files it may touch, what it must not change, the done check, and the tests to add. Anything outside that scope goes back to Claude for a spec update, not into the packet.
 
@@ -358,12 +398,15 @@ The biggest risk is Basalt changing its flags or JSON between releases; pin test
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
 | Basalt changes config keys, `--gpu-plan` or `/metrics` fields | Setup or fit badges break | Pin a tested Basalt version; read `schema` fields; test each new release before marking it “recommended” |
-| Only RTX 50-series cards run Basalt | Most PCs can’t use the app | Detect early, explain kindly, link to LM Studio |
-| Unsigned installer | Windows SmartScreen warnings scare users | Buy a code-signing certificate before public release, or document the warning |
+| Only RTX 50-series cards run Basalt | Many PCs can’t run local models | Detect early, explain kindly, offer cloud models or a Basalt PC on the network |
+| Unsigned installer | Windows SmartScreen and macOS warnings scare users | Buy code-signing certificates before public release, or document the warning |
 | 34 GB+ downloads fail midway | Users give up | Resume, hash check, clear progress (P6) |
 | Low free RAM (the 5080 PC had 13 GiB) | Basalt refuses to start | Auto-enable `mmap-experts` from the plan (P8) |
 | Hugging Face rate limits or gated repos | Catalog or downloads fail | Cache listings; optional HF token in Settings |
 | Linux glibc older than 2.38 | Basalt won’t start | Detect in P1; explain the fix |
+| Cloud API keys leaked | Someone else runs up the user’s bill | OS secure store only; never logged; keys shown masked; one-click remove |
+| Unexpected cloud bills | Users lose trust | Cost estimate per reply, monthly estimate, optional spending warning; cloud clearly labelled “paid per use” |
+| Cloud providers change their APIs | Cloud models stop working | One adapter per provider behind one interface; OpenAI-compatible fallback; tests against recorded responses |
 
 **Open questions**
 
@@ -410,6 +453,6 @@ Windows 11, RTX 5080 16 GB, 31 GB RAM, Basalt v0.8.0, Qwen4-35B-A3B NVFP4:
 
 ## Plain English summary
 
-Onyx Studio is an app for people who’ve never run AI on their own computer. You install it, and a short wizard asks plain questions: where to keep your models, and what you want to do (chat, read pictures, read documents, help with code). It then checks your PC, installs Basalt, picks a model that fits, downloads it, chooses all the technical settings for you, and opens a chat. If something goes wrong, it tells you what happened and gives you one button to fix it. Power users can open an Advanced view to change any Basalt setting, with a warning if a change won’t fit their PC.
+Onyx Studio is an app for people who’ve never run AI on their own computer. You install it, and a short wizard asks plain questions: where to keep your models, and what you want to do (chat, read pictures, read documents, help with code). It then checks your PC, installs Basalt, picks a model that fits, downloads it, chooses all the technical settings for you, and opens a chat. If something goes wrong, it tells you what happened and gives you one button to fix it. Power users can open an Advanced view to change any Basalt setting, with a warning if a change won’t fit their PC. You can also connect ChatGPT, Claude or other cloud AI with your own key, and switch any conversation between your PC’s models and the cloud ones without starting over.
 
-It’s built in two halves: a background service on the PC that does the work, and screens that talk to it. Only a PC with an RTX 50-series card can run the models, but because of that split, the same screens can later run on a Mac or a phone and use your PC over your home network. The work is 14 small jobs for Claude Code to reach the first version, plus one more for the Mac app.
+It’s built in two halves: a background service on the PC that does the work, and screens that talk to it. Only a PC with an RTX 50-series card can run the models, but because of that split, the same screens can later run on a Mac or a phone and use your PC over your home network. The work is 15 small jobs for Claude Code to reach the first version, plus one more for the Mac app.

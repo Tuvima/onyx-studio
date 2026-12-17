@@ -19,8 +19,11 @@ User docs: Tuvima/tuvima-docs, content/products/onyx-studio/.
 - Never require admin rights or the full CUDA toolkit. cuBLAS comes from the
   nvidia-cublas 13 wheel via the bundled uv.
 - No network calls except GitHub releases, Hugging Face, PyPI (via uv), the FFmpeg download
-  (only when the user turns on video) and the local Basalt server.
-  No telemetry.
+  (only when the user turns on video), the local Basalt server, and cloud providers the user
+  connected with their own key. No telemetry, no Onyx server in between.
+- Cloud models: opt-in, clearly labelled as paid and sending data off the PC; keys only in the
+  OS secure store (never files or logs); conversations stored provider-neutral so a chat can
+  switch between local and cloud models.
 - Plain-language UI text; technical detail behind "Show details".
 - Stream chat with batched renders (~50 ms), never one render per token.
 - Look: dark stone greys with one orange accent (ember-500 #ff7900, dark text on it).

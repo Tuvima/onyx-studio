@@ -13,7 +13,8 @@ Include what you found, how to reproduce it, and what an attacker could do with 
 - How Onyx Studio downloads, verifies and unpacks Basalt releases and models
 - How it starts and stops Basalt and other programs
 - What it exposes on the network (by default, only `127.0.0.1`)
-- How it stores settings and conversations
+- How it stores settings, conversations and cloud API keys
+- What it sends to cloud providers you connect
 
 Problems in Basalt itself should be reported to the [Basalt project](https://github.com/jesdga95/basalt). Problems in a model's behaviour should go to that model's publisher.
 
