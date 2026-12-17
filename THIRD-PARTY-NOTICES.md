@@ -1,0 +1,25 @@
+# Third-party notices
+
+Onyx Studio is licensed under the [MIT License](LICENSE). It installs and runs software made by other people. This page lists that software, its licence, and whether Onyx Studio **downloads** it for you at setup (the file comes from the original publisher, unchanged) or **bundles** it (the file ships inside the Onyx Studio installer).
+
+Onyx Studio is an independent project. It is not made by, endorsed by or affiliated with the Basalt project, NVIDIA, Astral, Hugging Face, LM Studio or Unsloth. Product names belong to their owners.
+
+## Software Onyx Studio installs or ships
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| [Basalt](https://github.com/jesdga95/basalt) inference engine | Jesús Gulfo and contributors | MIT | Downloaded from Basalt's official GitHub releases; the signature and SHA-256 are checked before use. Basalt's own `LICENSE` and `THIRD_PARTY_LICENSES` files are kept with it. |
+| Basalt's Python packages (`uv.lock`) | Various | Listed in Basalt's `THIRD_PARTY_LICENSES` | Downloaded from PyPI by uv, as Basalt's lock file pins them |
+| [uv](https://github.com/astral-sh/uv) | Astral Software Inc. | MIT or Apache-2.0 | Bundled with the app to set up Python |
+| Python 3.12 | Python Software Foundation | PSF License | Downloaded by uv when the computer has no suitable Python |
+| NVIDIA cuBLAS 13 (`nvidia-cublas` package) | NVIDIA Corporation | NVIDIA Software License Agreement | Downloaded from PyPI on the user's computer. Onyx Studio does not redistribute it. By installing it, you accept NVIDIA's licence terms. |
+
+If a future version bundles Basalt in the installer instead of downloading it, that version must include Basalt's `LICENSE` and `THIRD_PARTY_LICENSES` unchanged, as the MIT License requires.
+
+## AI models
+
+Models are downloaded from Hugging Face at your request. Each model has its own licence (for example, Qwen models are released under Apache-2.0), shown on its model page. You are responsible for following the licence of each model you download. Onyx Studio does not host or redistribute models.
+
+## Libraries used to build the app
+
+The desktop app is built with Tauri, React and other open-source libraries. Before the first release, this section will list every library and its licence, generated from the project's Rust (`cargo`) and JavaScript (`npm`) dependency lists. Only libraries under licences compatible with MIT are accepted.
