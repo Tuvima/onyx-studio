@@ -20,6 +20,30 @@ pub enum OnyxError {
     /// The computer's standard folders could not be found.
     #[error("Onyx Studio could not find a folder to keep its data in.")]
     NoDataFolder,
+
+    /// A network request failed.
+    #[error("Onyx Studio could not reach the internet: {0}")]
+    Network(String),
+
+    /// A downloaded file did not match its expected size or checksum.
+    #[error("The download was damaged or changed, so we didn't use it. Try again.")]
+    Damaged,
+
+    /// The release manifest signature did not verify, or the manifest is unusable.
+    #[error("The Basalt release could not be verified, so we didn't use it: {0}")]
+    BadRelease(String),
+
+    /// An archive could not be unpacked safely.
+    #[error("The downloaded archive could not be unpacked safely: {0}")]
+    Unpack(String),
+
+    /// A helper program (uv, Basalt) failed.
+    #[error("A setup step failed: {0}")]
+    Tool(String),
+
+    /// This step does not apply to this computer.
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 impl OnyxError {
@@ -29,6 +53,12 @@ impl OnyxError {
             OnyxError::Io(_) => "file-access",
             OnyxError::Json(_) => "settings-damaged",
             OnyxError::NoDataFolder => "no-data-folder",
+            OnyxError::Network(_) => "network",
+            OnyxError::Damaged => "download-damaged",
+            OnyxError::BadRelease(_) => "release-not-verified",
+            OnyxError::Unpack(_) => "unpack-failed",
+            OnyxError::Tool(_) => "setup-step-failed",
+            OnyxError::Unsupported(_) => "unsupported",
         }
     }
 
@@ -43,7 +73,19 @@ impl OnyxError {
             OnyxError::Io(_) => Some("Check that the folder exists and that Onyx Studio can write to it, then try again.".into()),
             OnyxError::Json(_) => Some("Delete the damaged settings file; Onyx Studio will create a fresh one.".into()),
             OnyxError::NoDataFolder => Some("Choose a data folder in Settings.".into()),
+            OnyxError::Network(_) => Some("Check your internet connection, then try again.".into()),
+            OnyxError::Damaged => Some("Try the download again.".into()),
+            OnyxError::BadRelease(_) => Some("Try again later. If it keeps happening, update Onyx Studio.".into()),
+            OnyxError::Unpack(_) => Some("Try the download again.".into()),
+            OnyxError::Tool(_) => Some("Try again. Open the setup log under Show details if it keeps failing.".into()),
+            OnyxError::Unsupported(_) => None,
         }
+    }
+}
+
+impl From<reqwest::Error> for OnyxError {
+    fn from(err: reqwest::Error) -> Self {
+        OnyxError::Network(err.without_url().to_string())
     }
 }
 

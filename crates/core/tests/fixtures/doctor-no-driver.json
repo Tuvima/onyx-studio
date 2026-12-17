@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "ok": false,
+  "python": {
+    "version": "3.13.18",
+    "executable": "/opt/basalt/.venv/bin/python"
+  },
+  "driver": {
+    "name": null,
+    "cuda": null
+  },
+  "gpus": null,
+  "cuda": {
+    "cublas": {
+      "found": false,
+      "path": null,
+      "version": null
+    }
+  },
+  "ram": {
+    "total_mib": 8023,
+    "available_mib": 7602
+  },
+  "disk": {
+    "path": "/tmp",
+    "free_bytes": 48787181568,
+    "total_bytes": 270553174016
+  },
+  "checks": [
+    {
+      "id": "driver",
+      "status": "fail",
+      "message": "no NVIDIA driver was found: install the NVIDIA driver, release 580 or newer, from https://www.nvidia.com/drivers"
+    },
+    {
+      "id": "gpu",
+      "status": "fail",
+      "message": "the NVIDIA management library (NVML) did not load, so the GPUs cannot be listed: reinstall the NVIDIA driver from https://www.nvidia.com/drivers"
+    },
+    {
+      "id": "cublas",
+      "status": "fail",
+      "message": "cuBLAS 13 did not load (libcublasLt.so.13: cannot open shared object file: No such file or directory): install the CUDA 13 toolkit or its cuBLAS package from https://developer.nvidia.com/cuda-downloads and put its library folder on the loader path (ldconfig, or LD_LIBRARY_PATH)"
+    },
+    {
+      "id": "ram",
+      "status": "warn",
+      "message": "RAM: 7 GiB total, 7 GiB available: experts that do not fit in VRAM are held in RAM, so close other programs or expect a small model"
+    },
+    {
+      "id": "python",
+      "status": "ok",
+      "message": "Python 3.13.18 (/tmp/onyx-live/basalt/0.8.0/.venv/bin/python) with the packages uv.lock pins"
+    },
+    {
+      "id": "port",
+      "status": "ok",
+      "message": "port 8080 on 127.0.0.1 is free"
+    },
+    {
+      "id": "disk",
+      "status": "ok",
+      "message": "disk: 45.4 GiB free for /tmp"
+    }
+  ]
+}

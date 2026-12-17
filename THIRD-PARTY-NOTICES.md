@@ -33,3 +33,10 @@ The main ones, added with the scaffold:
 | --- | --- | --- | --- |
 | Rust crates and npm packages (MIT/Apache-2.0): Tauri 2 and its plugins, React 19, React Router 7, Vite, Tailwind CSS 4, Vitest, Testing Library, TypeScript, ESLint, typescript-eslint, serde, thiserror, directories, tempfile | Their respective authors (listed in each package) | MIT or Apache-2.0 | Built into the app or used only while building it |
 
+Added with the install engine (hardware check, Basalt download, Python and FFmpeg setup):
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| tokio, reqwest (with rustls and aws-lc-rs; aws-lc is ISC/Apache-2.0/MIT/BSD-3-Clause), futures-util, sysinfo, sha2, hex, flate2, tar, zip (with zopfli, Apache-2.0) | Their respective authors | MIT, Apache-2.0 or ISC | Built into the app |
+| minisign-verify | Frank Denis | MIT | Built into the app; checks Basalt's release signature |
+| wiremock, minisign (tests only) | Their respective authors | MIT or Apache-2.0 | Used only while testing; not shipped |
