@@ -257,7 +257,7 @@ The app follows LM Studio’s and Unsloth Studio’s layout: a dark, calm worksp
 - **Top bar in Chat:** model picker showing the loaded model, its fit badge and a Load/Eject button, as in LM Studio.
 - **Models screen:** cards in a grid with name, size, inputs (text/image/video icons), fit badge and one primary button: Download, Downloading 43%, Load or Loaded.
 - **Setup wizard:** full-window steps with a progress line; each check is a row that turns from spinner to green tick or red cross with its fix.
-- **Theme:** dark by default, light optional. Stone greys from the logo with one orange “ember” accent (#ff7900, dark text on it) for the main action, current step, progress and running status; 14 px base text; Tuvima Sans for titles; rounded 8 px corners; no clutter. Full tokens and rules: [BRAND.md](BRAND.md).
+- **Theme:** dark by default, light optional. Stone greys from the logo with one orange “ember” accent (#ff7900, dark text on it) for the main action, current step, progress and running status; 14 px base text; Inter for all text, as on other Tuvima products (Tuvima Sans only in the logo); rounded 8 px corners; no clutter. Full tokens and rules: [BRAND.md](BRAND.md).
 - **Language:** plain words. “Runs with RAM help”, not “verdict: ram”. Technical detail sits behind “Show details”.
 - **Feedback everywhere:** nothing slow happens without a progress bar, a time estimate and a way to cancel.
 

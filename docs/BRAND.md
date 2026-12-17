@@ -12,7 +12,7 @@ The look of Onyx Studio is a dark stone with one warm ember: calm greys everywhe
 | [`assets/brand/onyx-studio-wordmark-on-light.svg`](../assets/brand/onyx-studio-wordmark-on-light.svg) | Mark + name, for light backgrounds (dark text) |
 | [`assets/brand/onyx-studio-wordtype.svg`](../assets/brand/onyx-studio-wordtype.svg) | Name only, in `currentColor`, for the app's title bar and headers |
 
-The name is set in **Tuvima Sans**, in capitals with 8% letter spacing, the same style as other Tuvima wordmarks: **ONYX** in Bold (700) and STUDIO in Regular (400). The letters are converted to outlines, so the files look the same without the font installed.
+The name is set in **Tuvima Sans** (used only here), in capitals with 8% letter spacing, the same style as other Tuvima wordmarks: **ONYX** in Bold (700) and STUDIO in Regular (400). The letters are converted to outlines, so the files look the same without the font installed.
 
 Don't recolour, stretch, rotate or add effects to the mark. Leave clear space around it of at least a quarter of its height.
 
@@ -57,6 +57,6 @@ Taken from the grey facets of the mark.
 
 ## Type
 
-- **Tuvima Sans** ([`assets/fonts/`](../assets/fonts/), SIL Open Font License 1.1, based on Montserrat) for the wordmark, screen titles and large numbers such as tokens/sec.
-- The system interface font (Segoe UI on Windows, the desktop default on Linux) for body text, for speed and familiarity.
-- 14 px base size; titles 20 to 28 px in Tuvima Sans SemiBold (600).
+- **Inter** for all interface text, headings and numbers, the same typeface as other Tuvima products ([`assets/fonts/InterVariable-Latin.woff2`](../assets/fonts/InterVariable-Latin.woff2), SIL Open Font License 1.1). Bundled with the app, never loaded from the internet.
+- **Tuvima Sans** only in the logo wordmark, which is already converted to outlines in the logo files. It is not used for interface text.
+- 14 px base size; screen titles 28 px SemiBold (600); large figures such as tokens/sec 40 px Bold (700).
