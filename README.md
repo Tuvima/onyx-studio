@@ -30,18 +30,16 @@ Basalt is one of the fastest ways to run large AI models such as Qwen4-35B-A3B o
 
 These are needed for a computer to **host** (run the models). Onyx Studio checks them on first launch.
 
-
 | | Needed |
 | --- | --- |
 | GPU | NVIDIA RTX 50-series (Blackwell), 8 GB or more (16 GB recommended). Other GPUs can't run Basalt. |
 | Driver | NVIDIA driver 580 or newer |
 | System | Windows 10 (1903) or 11, x64; or Linux x64 with glibc 2.38+ (for example Ubuntu 24.04). Arm64 later. |
-| Other computers | Any Windows, Mac or Linux computer can install Onyx Studio as a **client** that uses a host PC on your home network, or cloud AI. Onyx Studio checks the hardware on first launch and picks the right role. Phone apps later. |
 | RAM | 16 GB minimum; 32 GB recommended for 35B-class models |
 | Disk | 40 GB free minimum; models are 25 to 35 GB each. A fast NVMe SSD helps. |
 | Processor | x64 with AVX2 |
 
-Only a Windows or Linux PC with an RTX 50-series card can host, because Basalt runs only on NVIDIA Blackwell GPUs. Every other computer, including Macs, installs as a client.
+Only a Windows or Linux PC with an RTX 50-series card can host, because Basalt runs only on NVIDIA Blackwell GPUs. Every other Windows, Mac or Linux computer installs as a **client** that uses a host PC on your home network, or cloud AI. Phone apps come later.
 
 ## How it's built
 
