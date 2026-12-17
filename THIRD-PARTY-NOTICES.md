@@ -1,6 +1,6 @@
 # Third-party notices
 
-Onyx Studio is licensed under the [MIT License](LICENSE). It installs and runs software made by other people. This page lists that software, its licence, and whether Onyx Studio **downloads** it for you at setup (the file comes from the original publisher, unchanged) or **bundles** it (the file ships inside the Onyx Studio installer).
+Onyx Studio is licensed under the [MIT License](https://github.com/Tuvima/onyx-studio/blob/main/LICENSE). It installs and runs software made by other people. This page lists that software, its licence, and whether Onyx Studio **downloads** it for you at setup (the file comes from the original publisher, unchanged) or **bundles** it (the file ships inside the Onyx Studio installer).
 
 Onyx Studio is an independent project. It is not made by, endorsed by or affiliated with the Basalt project, NVIDIA, Astral, Hugging Face, LM Studio or Unsloth. Product names belong to their owners.
 
