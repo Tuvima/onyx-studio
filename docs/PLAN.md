@@ -364,6 +364,96 @@ A ChatGPT Plus or Claude Pro subscription usually doesn’t include API access: 
 - On a Mac or PC that can’t run Basalt, cloud models are offered next to **Use a Basalt PC on my network**, so the app is useful on day one.
 - Later, Onyx Studio’s own API can offer local and cloud models under one address, so other apps on the PC switch between them the same way.
 
+## Full-featured roadmap
+
+Beyond the MVP, Onyx Studio aims to cover what people use LM Studio and Unsloth Studio for, for Basalt models, and to beat them where Basalt’s speed and memory planner give it an edge. Releases: **MVP** (first release), **1.x** (the months after), **2.x** (remote and mobile), **Later** (needs research or Basalt changes).
+
+### Models
+
+| Feature | Seen in | How Onyx Studio does it | Release |
+| --- | --- | --- | --- |
+| Search, download and fit check | LM Studio, Unsloth | Catalog plus Basalt’s memory planner | MVP |
+| Search Hugging Face for new community `.basalt` packs | LM Studio | Search the Hub for `.basalt` files; badge unknown uploaders | 1.x |
+| Update alerts for Basalt and models | LM Studio | Signed release manifest; model file hash changes | 1.x |
+| Convert a model to Basalt’s format | Unsloth (export) | Run Basalt’s own converter on a supported checkpoint or GGUF, with progress and a fit check | Later |
+| Model card: what it’s good at, licence, languages | LM Studio | From Hugging Face and the catalog overrides | 1.x |
+| Storage clean-up | LM Studio | Show unused models and old Basalt versions; one-click remove | 1.x |
+
+### Chat
+
+| Feature | Seen in | How Onyx Studio does it | Release |
+| --- | --- | --- | --- |
+| Pictures, documents and PDFs in chat | LM Studio, Unsloth | Basalt reads images, PDFs and text natively | MVP |
+| Video in chat | (neither, as shown) | Basalt’s video input plus FFmpeg | MVP |
+| Edit a message, regenerate, branch a conversation | LM Studio | Neutral conversation format keeps every branch | 1.x |
+| Find in a chat and search all chats | LM Studio | Local search index | 1.x |
+| Export a chat to Markdown or PDF | LM Studio | Built in | 1.x |
+| Presets: saved system prompts and settings | LM Studio | Per-chat preset picker, shareable as a file | 1.x |
+| Structured output (JSON that follows a schema) | LM Studio | Basalt’s JSON mode, exposed in Advanced | 1.x |
+| Compare models side by side | Unsloth (Model Arena) | Same prompt to two models, local or cloud | 1.x |
+| Talk and listen (voice in, read aloud) | (neither, as shown) | Speech models running beside Basalt | Later |
+
+Unsloth Studio also runs image and video generation models. Basalt doesn’t generate pictures, so Onyx Studio would offer this only through a cloud model (Later).
+
+### Projects and documents
+
+| Feature | Seen in | How Onyx Studio does it | Release |
+| --- | --- | --- | --- |
+| Projects: a folder of files plus its chats | LM Studio | Files attached to a project, reused across its chats | 1.x |
+| Chat with long documents | LM Studio (built-in RAG) | Basalt’s long context (up to 1M tokens on some models) holds whole documents instead of searching snippets; search-based lookup added only when a project outgrows memory | 1.x |
+| Turn documents into training data | Unsloth (Data Recipes) | Hand off to Unsloth Studio | Later |
+
+### Tools and agents
+
+| Feature | Seen in | How Onyx Studio does it | Release |
+| --- | --- | --- | --- |
+| Tool calling | LM Studio, Unsloth | Basalt’s tool calls; Onyx Studio runs the tools | 1.x |
+| MCP tools (connect apps and services) | LM Studio | Built-in MCP host with an approval prompt per tool | 1.x |
+| Web search with cited sources | Unsloth | Optional search provider; results cited in the reply | 1.x |
+| Run code safely | Unsloth | Sandboxed Python and shell with a per-run approval | 2.x |
+| Agent that works with files and folders | LM Studio (Bionic) | Agent mode limited to folders the user picks, every change shown first | Later |
+| One-click setup for Claude Code, Codex, Cursor, OpenCode | Unsloth (Start command), LM Studio | “Connect an app” writes the right settings for each tool | 1.x |
+
+### Speed and hardware
+
+| Feature | Seen in | How Onyx Studio does it | Release |
+| --- | --- | --- | --- |
+| Speculative decoding (speed-up helper) | LM Studio | Basalt’s MTP and DFlash 2 drafters, on by default | MVP |
+| KV cache formats | LM Studio | `int8`, `nvfp4` and others in Advanced | MVP |
+| Multi-GPU | LM Studio, Unsloth | Basalt’s peer, split and pool modes, previewed by the memory planner | 1.x |
+| Serve several requests at once | LM Studio | Basalt’s continuous batching (`max-running`) | 1.x |
+| Test my speed | (neither, as shown) | Runs `basalt-bench` and shows tokens/sec per task | 1.x |
+| Auto-tune this PC | (neither, as shown) | Saves Basalt’s learned expert placement and tries drafter and CPU-thread settings, keeping the fastest | 1.x |
+| Free the graphics card for games | (neither, as shown) | Basalt’s sleep: release VRAM when idle or when a game starts, reload on the next message | 1.x |
+
+### Connect and share
+
+| Feature | Seen in | How Onyx Studio does it | Release |
+| --- | --- | --- | --- |
+| OpenAI and Anthropic compatible server | LM Studio, Unsloth | Basalt’s built-in APIs; Onyx Studio shows the address and keys | MVP |
+| Cloud providers in the same picker | Unsloth, LM Studio (Bionic) | Own keys, mid-chat switching | MVP |
+| Use the PC from another device | LM Studio (LM Link), Unsloth (tunnel) | Pairing on the home network | 2.x |
+| Phone app | LM Studio (Locally, iPhone and iPad) | Same screens through Tauri mobile, using the paired PC or cloud | 2.x |
+| Run without a window on a server | LM Studio (llmster) | The host service on its own, managed from another device | 2.x |
+| Command-line tool | LM Studio (`lms`) | `onyx` CLI over the same Onyx API | 2.x |
+
+### Training and customising
+
+| Feature | Seen in | How Onyx Studio does it | Release |
+| --- | --- | --- | --- |
+| Fine-tune a model on your own data | Unsloth | Hand off to Unsloth Studio, then convert the result to Basalt’s format if Basalt supports the architecture | Later |
+| Steer a model’s style without training | (neither, as shown) | Basalt can load control vectors; exposed as “style” presets if they prove useful | Later |
+
+**Where Onyx Studio can do better than both**
+
+- **Speed on RTX 50-series cards:** Basalt is built only for them, so Onyx Studio can promise more speed per card than general-purpose apps.
+- **Honest fit before download:** the memory planner says exactly where a model will sit across graphics card, RAM and SSD, not just “may not fit”.
+- **Longest memory for documents:** whole books or codebases in one conversation on models that support up to 1M tokens.
+- **Gamer friendly:** releases the graphics card on demand, so the same PC can game and run AI.
+- **One place for local and cloud:** switch mid-conversation without a separate account or billing service in between.
+
+Sources: [LM Studio blog](https://lmstudio.ai/blog), [LM Studio changelog](https://lmstudio.ai/changelog), [Unsloth Studio docs](https://unsloth.ai/docs/new/studio), as read on 2026-12-17.
+
 ## Work packets for Claude Code
 
 The build splits into 16 small packets (15 for the MVP), each with its own files, scope limit and done check. Claude (Opus) locks the spec, writes each packet brief and reviews every finished diff against it. Luna takes mechanical packets and Sol takes multi-part ones, both at medium effort.
