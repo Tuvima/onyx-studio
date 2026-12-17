@@ -14,6 +14,7 @@ Onyx Studio is an independent project. It is not made by, endorsed by or affilia
 | Python 3.12 | Python Software Foundation | PSF License | Downloaded by uv when the computer has no suitable Python |
 | [Tuvima Sans](https://github.com/Tuvima/onyx-studio/blob/main/assets/fonts/OFL.txt) font, based on [Montserrat](https://github.com/JulietaUla/Montserrat) | The Montserrat Project Authors; modified by Tuvima | SIL Open Font License 1.1 | Bundled, for the wordmark and titles |
 | NVIDIA cuBLAS 13 (`nvidia-cublas` package) | NVIDIA Corporation | NVIDIA Software License Agreement | Downloaded from PyPI on the user's computer. Onyx Studio does not redistribute it. By installing it, you accept NVIDIA's licence terms. |
+| [FFmpeg](https://ffmpeg.org) shared libraries (only when you turn on video) | The FFmpeg developers | LGPL 2.1 or later (Onyx Studio fetches an LGPL build) | Downloaded from a public FFmpeg build at your request and placed next to Basalt; not redistributed |
 
 If a future version bundles Basalt in the installer instead of downloading it, that version must include Basalt's `LICENSE` and `THIRD_PARTY_LICENSES` unchanged, as the MIT License requires.
 

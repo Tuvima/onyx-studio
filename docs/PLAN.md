@@ -1,20 +1,22 @@
 # Onyx Studio: MVP plan
 
-_Status: plan, written 2026-12-17. Nothing is built yet._
+_Status: plan, updated 2026-12-17. Nothing is built yet._
 
 ## What we’re building
 
 Onyx Studio is a free desktop app that installs Basalt for your NVIDIA RTX 50-series GPU in one click, then lets you browse, download and chat with Basalt models the way LM Studio does. The name is a companion to Basalt: another dark stone.
 
-**Who it’s for:** people with an RTX 50-series (Blackwell) card who want Basalt’s speed but not its command-line setup.
+**Who it’s for:** anyone with an RTX 50-series (Blackwell) card, including people who have never run AI on their own PC and don’t know what a GPU driver or a context window is. Power users get every Basalt setting too, one click away.
 
 **Principles**
 
-- **One click to a working chat.** A new user goes from installer to first reply without opening a terminal or editing a file.
+- **One click to a working chat.** A new user goes from installer to first reply without opening a terminal, editing a file or knowing any AI terms.
+- **Ask in everyday words.** Setup asks what the person wants to do (chat, read pictures, read documents), not which model or settings they want, and recommends an answer with the reason.
+- **Automatic by default, adjustable when asked.** Onyx Studio sets every Basalt parameter for this PC and these goals. An Advanced view shows what power users change, each with a plain explanation and a reset.
 - **Honest about hardware.** Every model shows whether it fits this PC, runs with RAM help, or won’t run, using Basalt’s own memory planner.
+- **Never a dead end.** Every problem says what happened, why, and offers one button to fix it. Setup and downloads can be closed and resumed at any point.
 - **Never break Basalt.** The app manages Basalt from the outside: official release files, Basalt’s own config format and checks. No forks, no patches.
 - **Small and light.** It must not compete with Basalt for RAM or VRAM. Target: installer under 20 MB, under 150 MB RAM while idle.
-- **Simple first.** Every setting has a smart default; advanced options sit behind an Advanced toggle.
 
 ## MVP scope
 
@@ -27,17 +29,56 @@ The MVP covers five screens on Windows x64 and Linux x64: Setup, Models, Chat, D
 | Running | One active model, start/stop, loading progress, auto-chosen settings | Several models with hot-swap, multi-GPU modes (peer, split, pool) |
 | Chat | Streaming chat, conversation history, image attach, reasoning on/off | Video input, tools, documents, presets |
 | Dashboard | Tokens/sec, VRAM and RAM bars, experts on GPU vs RAM vs SSD | History graphs, benchmark button |
-| Platforms | Windows x64, Linux x64 | Windows/Linux Arm64 (RTX Spark, DGX Spark), headless browser mode for servers |
+| Platforms | Windows x64, Linux x64 | Remote mode: macOS app and other PCs use a Basalt PC on the network; phone apps (iOS, Android); Windows/Linux Arm64 hosts (RTX Spark, DGX Spark) |
 | Updates | Shows when a new Basalt release exists | One-click Basalt and app auto-update |
 
-macOS is out of scope: Basalt itself only runs on NVIDIA Blackwell GPUs under Windows and Linux.
+Basalt runs only on NVIDIA RTX 50-series cards under Windows and Linux, so only those PCs can run models. A Mac, a phone or a PC without such a card will run Onyx Studio as a remote: it connects to a Basalt PC on the same network and offers the same chat, models and settings. The MVP builds the pieces this needs (next section) without shipping the remote apps yet.
+
+## Guided setup for beginners
+
+The first run is a short wizard that assumes no AI or technical knowledge: each screen asks one question in everyday words, recommends an answer and says why.
+
+1. **Welcome.** What Onyx Studio does in two sentences, how long setup takes (about 10 minutes plus the download), and how much it will download.
+2. **Check this PC.** Runs on its own and reports in plain words: “Your graphics card can run Basalt”, “You have room for 3 models on drive E:”. Technical results sit behind **Show details**.
+3. **Where to keep your models.** A list of drives with free space and speed (“Fast SSD, recommended”, “Hard drive, slower”). Onyx Studio suggests the fastest drive with enough room and creates an `Onyx Studio Models` folder there. It explains that each model is one large file of 25 to 35 GB, about the size of a big video game.
+4. **What do you want to do?** Tick one or more goals: *Chat and write*, *Help with code*, *Understand pictures and screenshots*, *Understand videos*, *Read long documents and PDFs*. Nothing here mentions models or settings.
+5. **Your recommended model.** One card: the model that does every ticked goal and fits this PC best, with icons for what it can do, its fit badge, size and estimated download time. **Download and set up** is the main button; **See other models** is a quiet link.
+6. **Setting up.** One progress screen for Basalt, its tools and the model, with time left. The person can close the app and it continues next time.
+7. **Say hello.** Chat opens with three suggested first messages matched to the goals, such as “Drag in a photo and ask what’s in it”.
+
+**Help everywhere**
+
+- Terms are explained on hover the first time they appear: *model*, *graphics card memory*, *conversation length* (how much of the chat the AI can remember).
+- Errors say what happened, why and what to do, with one fix button, e.g. “Your NVIDIA driver is too old. **Open NVIDIA’s download page**, install it, then **Check again**.” The raw log sits behind **Show details** with a **Copy for support** button.
+- **Use recommended settings** is always one click away, on every settings screen.
+- A **Help** link on each screen opens the matching page on docs.tuvima.com.
+
+**Where models are stored**
+
+- One library folder holds all models; each model gets its own subfolder (`<Library>\Qwen4-35B-A3B\`) with its files and a small `onyx.json` recording where it came from, its version, checksum and download date.
+- The Models screen shows the size and drive of each model, with **Move**, **Open folder** and **Delete** buttons.
+- When a drive is too full, Onyx Studio says so before downloading, shows how much space is missing, and offers another drive or deleting an unused model.
+- A model on a hard drive still works: Onyx Studio switches Basalt to read its lookup table from memory instead of disk (`ple-io ram`) when there’s enough RAM, otherwise it warns that replies will start more slowly.
+- A library on an external drive that isn’t plugged in gets a friendly “Connect drive F: or choose another folder” message, not an error.
+
+**From goals to Basalt settings**
+
+| Goal shown to the user | What the model must support | What Onyx Studio turns on |
+| --- | --- | --- |
+| Chat and write | Text | Nothing extra |
+| Help with code | Text and tool calls | A coding-friendly system prompt preset; the “Connect other apps” card |
+| Understand pictures and screenshots | Image input | `vision: dynamic`; image attach in chat |
+| Understand videos | Video input (Qwen4-35B-A3B, Qwen3.8-27B, Qwen3.8-Flash-Next) | `vision: dynamic`; offers to download FFmpeg, which Basalt needs for video |
+| Read long documents and PDFs | Long context | The longest conversation length that fits; PDF and text attach |
+
+The recommendation ranks models that support every ticked goal by fit (on GPU first), then by speed on this card.
 
 ## First-run flow
 
 ```mermaid
 flowchart TD
     A[Check GPU, driver, RAM and disk] --> B{RTX 50-series GPU?}
-    B -- no --> B1[Stop: needs an RTX 50-series GPU<br/>Suggest LM Studio instead]
+    B -- no --> B1[Stop: needs an RTX 50-series GPU<br/>Offer remote mode or LM Studio]
     B -- yes --> C{Driver 580 or newer?}
     C -- no --> C1[Link to the NVIDIA driver page<br/>User updates, then presses Re-check]
     C1 -- re-check --> C
@@ -123,6 +164,40 @@ The app writes Basalt’s own `basalt_config.json` (version 2) and starts `basal
 - Crash: capture Basalt’s console output to a log file and show its last lines with a Restart button.
 - Port in use by another Basalt: offer to attach to it instead of starting a second one.
 
+## Settings: automatic, with an Advanced view
+
+Every Basalt parameter is set automatically from this PC and the user’s goals; the Settings screen has a **Simple** view for everyone and an **Advanced** view for power users.
+
+**Simple view** (three choices, each with a one-line explanation and its memory cost):
+
+- **Conversation length:** Standard, Long or Longest. Sets how much of a chat or document the AI can remember (`max-context`: 32K, 128K, or the largest the memory planner allows).
+- **Thinking:** Off, Quick or Deep. How hard the model thinks before answering (reasoning effort `none`, `low`, `high`); also changeable per chat.
+- **Save memory:** a switch that stores the conversation more compactly (`kv: nvfp4`), useful on tighter PCs, at a very small quality cost.
+
+**Advanced view**
+
+| Setting (as labelled) | Basalt option | Recommended value | When a power user changes it |
+| --- | --- | --- | --- |
+| Conversation length (exact) | `max-context` | Largest that starts, up to 131,072 | Longer documents or chats; costs graphics memory |
+| Conversation memory format | `kv` | `int8` | `nvfp4` to save memory; `fp16` for exact results |
+| Speed-up helper (drafting) | `drafter`, `spec` | Basalt’s default for the model | Try `mtp` or `dflash2` for your kind of prompts; 0 turns it off |
+| Pictures and video | `vision`, `video-max-tokens` | `dynamic` when the model reads images | Off to save memory; a GPU number to use a second card; a bigger video budget for long clips |
+| Where model parts live | `mmap-experts`, `resident-budget-gib` | From free RAM at start | Lock more in RAM for speed, or less to leave RAM for other apps |
+| Disk reads | `ple-io` | `direct` on an SSD, `ram` on a hard drive | `ram` for slightly faster replies when RAM is plentiful |
+| Graphics cards | `gpu`, `gpu-mode`, `gpu-share` | One card; `peer` offered when two RTX 50-series cards are found | Use several cards, or a different main card |
+| Chats at once | `max-running` | 1 | Serve several apps or people at the same time |
+| Creativity | temperature, top-p, top-k | The model’s own defaults | More creative or more precise answers |
+| Sharing on your network | `host`, `port`, API key | Only this PC (`127.0.0.1`), port 8080 | Let other devices use it; an API key is then required |
+| Model folder | (Onyx Studio) | Chosen in setup | Move the library to another drive |
+
+**Guard rails**
+
+- Before saving, a change runs Basalt’s memory planner and shows **Fits**, **Runs with RAM help** or **Won’t start** with the reason, so a power user can’t save a setting that breaks the start.
+- Changes that need a restart say so and offer **Restart now**.
+- Each row has a **Reset** link; the screen has **Use recommended settings**.
+- **Presets:** Recommended, Longest memory and Fastest replies, plus **Save as preset** for the user’s own.
+- **Show the Basalt config** opens the exact `basalt_config.json` Onyx Studio wrote, read-only, so power users can see and copy it.
+
 ## Chat and dashboard
 
 Chat talks to Basalt’s OpenAI-compatible API, and the dashboard reads Basalt’s `/metrics`. Both stay smooth at about 200 tokens per second.
@@ -157,7 +232,7 @@ The app follows LM Studio’s and Unsloth Studio’s layout: a dark, calm worksp
 - **Top bar in Chat:** model picker showing the loaded model, its fit badge and a Load/Eject button, as in LM Studio.
 - **Models screen:** cards in a grid with name, size, inputs (text/image/video icons), fit badge and one primary button: Download, Downloading 43%, Load or Loaded.
 - **Setup wizard:** full-window steps with a progress line; each check is a row that turns from spinner to green tick or red cross with its fix.
-- **Theme:** dark by default, light optional. Stone greys from the logo with one orange "ember" accent (`#ff7900`, dark text on it) for the main action, current step, progress and running status; 14 px base text; Tuvima Sans for titles; rounded 8 px corners; no clutter. Full tokens and rules: [BRAND.md](BRAND.md).
+- **Theme:** dark by default, light optional. Stone greys from the logo with one orange “ember” accent (#ff7900, dark text on it) for the main action, current step, progress and running status; 14 px base text; Tuvima Sans for titles; rounded 8 px corners; no clutter. Full tokens and rules: [BRAND.md](BRAND.md).
 - **Language:** plain words. “Runs with RAM help”, not “verdict: ram”. Technical detail sits behind “Show details”.
 - **Feedback everywhere:** nothing slow happens without a progress bar, a time estimate and a way to cancel.
 
@@ -169,7 +244,7 @@ The app uses Tauri 2: a Rust core for downloads, installs and process control, a
 
 | Layer | Choice | Job |
 | --- | --- | --- |
-| App shell | Tauri 2 | Window, tray, installers (MSI/NSIS on Windows, AppImage and .deb on Linux) |
+| App shell | Tauri 2 | Window, tray, installers (MSI/NSIS on Windows, AppImage and .deb on Linux, .dmg on macOS; iOS and Android builds later from the same project) |
 | Core | Rust: `tokio`, `reqwest` (rustls, streaming), `serde`, `sha2`, `minisign-verify`, `zip`, `tar` + `flate2`, `sysinfo`, `directories` | GPU and RAM checks, release download and verify, unpacking, uv and cuBLAS setup, model downloads, starting and watching Basalt |
 | Bundled tool | `uv` binary as a Tauri sidecar | Python environment without asking the user to install anything |
 | Interface | React 19, TypeScript, Vite, Tailwind CSS, shadcn/ui, Zustand, TanStack Query, react-markdown | Screens, state, chat rendering |
@@ -205,26 +280,74 @@ onyx-studio/
 
 App data lives in `%LOCALAPPDATA%\OnyxStudio` on Windows and `~/.local/share/onyx-studio` on Linux: `basalt/<version>/`, `models/` (or the chosen library), `config/`, `logs/`, `chats/`.
 
+## Platforms and the path to mobile
+
+Onyx Studio is split into a host service that does the work and screens that can run on any device, so a Mac app and phone apps later reuse the same code instead of starting over.
+
+```mermaid
+flowchart LR
+    subgraph HOST["Host PC (RTX 50-series, Windows or Linux)"]
+        S["Onyx host service<br/>installs Basalt, downloads models,<br/>chooses settings, answers the Onyx API"]
+        B["Basalt<br/>runs the models"]
+        M["Models folder"]
+        S -- starts and configures --> B
+        B -- reads --> M
+    end
+    L["Onyx app on this PC<br/>(MVP)"] -- Tauri calls --> S
+    MAC["Mac app<br/>(after MVP)"] -. Onyx API over home network, paired .-> S
+    PH["Phone app<br/>(later)"] -. Onyx API over home network, paired .-> S
+```
+
+Only the host PC runs models; the Mac and phone apps are screens that reach the same host service after pairing.
+
+| Piece | Runs on | Job |
+| --- | --- | --- |
+| Onyx host service (the Rust core) | A Windows or Linux PC with an RTX 50-series card | Installs and runs Basalt, downloads models, writes settings, and answers the Onyx API |
+| Onyx screens (React) | Windows, macOS and Linux through Tauri; iPhone, iPad and Android later through Tauri’s mobile builds | Setup, Models, Chat, Dashboard, Settings |
+| Basalt | The host PC only | Runs the models |
+
+**Where each platform fits**
+
+| Platform | Role | When |
+| --- | --- | --- |
+| Windows 10/11 x64 with an RTX 50-series card | Host and app | MVP |
+| Linux x64 with an RTX 50-series card | Host and app | MVP |
+| macOS (Apple silicon and Intel) | Remote app for a Basalt PC | After MVP |
+| Windows or Linux without an RTX 50-series card | Remote app | After MVP |
+| iPhone, iPad, Android | Remote app | Later |
+| Windows or Linux Arm64 with Blackwell (RTX Spark, DGX Spark) | Host and app | Later |
+
+**Rules that keep the door open**
+
+- **The screens never touch files or programs directly.** Everything goes through the Onyx API: on the same PC as Tauri commands, from another device as the same calls over the network. A Mac or phone version then becomes a screens-only job.
+- **Responsive from day one.** The left rail becomes bottom tabs below 700 px wide; buttons and rows are at least 44 px tall for touch.
+- **Desktop-only features sit behind one interface** (folder pickers, tray icon, auto-start), with a remote version or a hidden button elsewhere.
+- **Remote access is off by default.** Turning on **Use from other devices** shows a 6-digit pairing code. Each device gets its own key and can be removed. Traffic stays on the home network and is encrypted; there is no cloud relay.
+- **A computer that can’t run Basalt says so kindly**: “This computer can’t run Basalt models, but it can use a PC that does”, then **Find a Basalt PC on my network** or **Enter its address**.
+
 ## Work packets for Claude Code
 
-The build splits into 12 small packets, each with its own files, scope limit and done check. Claude (Opus) locks the spec, writes each packet brief and reviews every finished diff against it. Luna takes mechanical packets and Sol takes multi-part ones, both at medium effort.
+The build splits into 15 small packets (14 for the MVP), each with its own files, scope limit and done check. Claude (Opus) locks the spec, writes each packet brief and reviews every finished diff against it. Luna takes mechanical packets and Sol takes multi-part ones, both at medium effort.
 
 | # | Packet | Main files | Worker | Done when |
 | --- | --- | --- | --- | --- |
-| P0 | Scaffold Tauri 2 + React + Tailwind + shadcn, CI that builds on Windows and Ubuntu | repo root, `src-tauri/`, `.github/` | Luna | Empty app opens on both OSes; CI green |
-| P1 | Hardware checks: GPU, compute capability, driver, RAM, disk, glibc | `hardware.rs`, `commands.rs` | Sol | Returns correct JSON on the RTX 5080 PC; refuses a non-Blackwell card cleanly |
+| P0 | Scaffold Tauri 2 + React + Tailwind + shadcn as two parts: a `core` Rust library behind one Onyx API, and responsive screens that call only that API. CI builds on Windows, Ubuntu and macOS | repo root, `src-tauri/`, `crates/core/`, `.github/` | Luna | Empty app opens on Windows, Linux and macOS; the screens import nothing but the API client; CI green |
+| P1 | Hardware checks: GPU, compute capability, driver, RAM, disk, drive type (SSD or hard drive), glibc | `hardware.rs`, `commands.rs` | Sol | Returns correct JSON on the RTX 5080 PC; refuses a non-Blackwell card cleanly |
 | P2 | Release fetch, minisign + SHA-256 verify, unpack per version | `release.rs` | Sol | Installs v0.8.0; a tampered file is refused (unit test) |
 | P3 | Runtime: bundled uv, `uv sync`, cuBLAS wheel, DLL copy / `LD_LIBRARY_PATH` | `runtime.rs`, `tauri.conf.json` | Sol | `basalt doctor` reports cuBLAS 13 and Python OK |
-| P4 | Setup wizard UI wired to P1–P3 and `doctor --json` | `src/app/setup/`, `doctor.rs` | Sol | Fresh PC to green checklist with no terminal; each step retryable |
-| P5 | Catalog: `models.json` + Hugging Face file listing + overrides | `catalog.rs`, `catalog-overrides.json` | Luna | Lists all packs with sizes; multi-part packs grouped |
-| P6 | Resumable downloader + Models screen | `download.rs`, `src/app/models/` | Sol | Kill the app at 50%, reopen, resume; hash verified before “Ready” |
-| P7 | Fit badge via `--gpu-plan` | `plan.rs` | Sol | Qwen4 on the 5080 shows “Runs with RAM help”; header-only planning tested |
-| P8 | Server manager: config writer, start/stop, health, logs, smart defaults | `server.rs`, `src/app/settings/` | Sol | Starts Qwen4 with the same settings as today’s launcher; clean stop; crash shows logs |
+| P4 | Beginner setup wizard: welcome, PC check in plain words, model folder picker with drive speed and space, goals, recommended model, one progress screen, first chat | `src/app/setup/`, `doctor.rs`, `library.rs` | Sol | A tester who has never run AI locally reaches a first reply unaided; every step resumable; no technical term without its hover explanation |
+| P5 | Catalog: `models.json` + Hugging Face file listing + overrides, with each model’s abilities (text, images, video, long documents) | `catalog.rs`, `catalog-overrides.json` | Luna | Lists all packs with sizes and abilities; multi-part packs grouped |
+| P6 | Resumable downloader + Models screen (size, drive, Move, Open folder, Delete) | `download.rs`, `src/app/models/` | Sol | Kill the app at 50%, reopen, resume; hash verified before “Ready”; moving a model keeps it working |
+| P7 | Fit badge via `--gpu-plan`, and goal-based recommendation | `plan.rs`, `recommend.rs` | Sol | Qwen4 on the 5080 shows “Runs with RAM help”; ticking “Understand videos” only recommends video-capable models |
+| P8 | Server manager and automatic settings engine: config writer from PC + goals, start/stop, health, logs | `server.rs`, `autoconfig.rs` | Sol | Starts Qwen4 with the same settings as today’s hand-made launcher, chosen automatically; clean stop; crash shows a plain message and the log |
 | P9 | Dashboard from `/metrics` | `src/app/dashboard/` | Luna | Live tokens/sec, VRAM, RAM and expert placement match `nvidia-smi` |
-| P10 | Chat: streaming, history, images, reasoning picker | `src/app/chat/`, `lib/api/` | Sol | 1,000-token reply streams smoothly at \~200 tok/s; history survives restart |
-| P11 | Installers, app icon, first public build | `tauri.conf.json`, `.github/` | Luna | Signed or clearly labelled MSI and AppImage attached to a GitHub release |
+| P10 | Chat: streaming, history, images, documents, thinking picker, suggested first messages | `src/app/chat/`, `lib/api/` | Sol | 1,000-token reply streams smoothly at \~200 tok/s; history survives restart; usable at 390 px wide |
+| P11 | Installers, app icon, first public build (MSI, AppImage; macOS .dmg once remote mode lands) | `tauri.conf.json`, `.github/` | Luna | MSI and AppImage attached to a GitHub release |
+| P12 | Settings: Simple and Advanced views, memory-planner guard rails, presets, read-only config view | `src/app/settings/`, `autoconfig.rs` | Sol | Every Advanced row maps to a Basalt option, shows Fits/Won’t start before saving, and resets; presets round-trip |
+| P13 | Video support: offer and verify an FFmpeg download when a user picks video | `media.rs` | Luna | Ticking “Understand videos” installs FFmpeg next to Basalt and Basalt’s start line reports video on |
+| P14 | Remote mode (after MVP): Onyx API over the home network, pairing codes, per-device keys, “Find a Basalt PC”; macOS app | `crates/core/remote.rs`, `src/app/connect/` | Sol | A Mac pairs with the RTX 5080 PC, chats and downloads a model to it; a removed device is refused |
 
-Order: P0 → P1 → P2 → P3 → P4 gives a working one-click install. P5 → P6 → P7 → P8 makes models run. P9 and P10 can go in parallel after P8, then P11.
+Order: P0 → P1 → P2 → P3 gives the install engine. P5 → P6 → P7 → P8 makes models download and run with automatic settings. P4 then wraps it all in the beginner wizard. P9, P10 and P12 can go in parallel after P8; P13 and P11 close the MVP; P14 (remote mode and the Mac app) comes after it, then phone apps reuse the same screens.
 
 Each packet brief names: the files it may touch, what it must not change, the done check, and the tests to add. Anything outside that scope goes back to Claude for a spec update, not into the packet.
 
@@ -246,7 +369,7 @@ The biggest risk is Basalt changing its flags or JSON between releases; pin test
 
 - [ ] Name: Onyx Studio. Before publishing, check it isn’t taken by another AI app; an open-source AI platform called Onyx existed as of 2025. Basalt is MIT-licensed, so bundling and redistributing it is allowed with the licence notice.
 - [ ] Should the app offer the uncensored community packs if any appear in `.basalt` format, and with what warning?
-- [x] Open source under the MIT License, at github.com/Tuvima/onyx-studio. User docs go in Tuvima Docs.
+- [ ] Decided: open source under the MIT License at github.com/Tuvima/onyx-studio; user docs on docs.tuvima.com.
 - [ ] Need a code-signing certificate for Windows before sharing beyond friends?
 
 ## Starter CLAUDE.md
@@ -287,6 +410,6 @@ Windows 11, RTX 5080 16 GB, 31 GB RAM, Basalt v0.8.0, Qwen4-35B-A3B NVFP4:
 
 ## Plain English summary
 
-Onyx Studio is a small, LM Studio-style app for RTX 50-series PCs. You install it, click once, and it checks your graphics card, downloads and verifies Basalt, sets up everything Basalt needs, and suggests a model that fits your PC. You then pick models from a library that says plainly whether each one fits, download them with a progress bar that survives interruptions, and chat. A dashboard shows how fast it’s running and where the model sits in your GPU, RAM and SSD.
+Onyx Studio is an app for people who’ve never run AI on their own computer. You install it, and a short wizard asks plain questions: where to keep your models, and what you want to do (chat, read pictures, read documents, help with code). It then checks your PC, installs Basalt, picks a model that fits, downloads it, chooses all the technical settings for you, and opens a chat. If something goes wrong, it tells you what happened and gives you one button to fix it. Power users can open an Advanced view to change any Basalt setting, with a warning if a change won’t fit their PC.
 
-It’s built with Tauri (Rust behind the scenes, React for the screens), so it stays small and leaves your memory for the AI. The work is split into 12 small, checkable jobs for Claude Code: the first five give you the one-click install, the next four make models run, then chat, the dashboard and installers.
+It’s built in two halves: a background service on the PC that does the work, and screens that talk to it. Only a PC with an RTX 50-series card can run the models, but because of that split, the same screens can later run on a Mac or a phone and use your PC over your home network. The work is 14 small jobs for Claude Code to reach the first version, plus one more for the Mac app.

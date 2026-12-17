@@ -7,7 +7,7 @@
 
 # Onyx Studio
 
-**One-click Basalt for RTX 50-series PCs.** Onyx Studio is a free, open-source desktop app that installs the [Basalt](https://github.com/jesdga95/basalt) inference engine for your NVIDIA GPU, shows which AI models fit your PC, downloads them, and lets you chat with them, in the spirit of LM Studio and Unsloth Studio.
+**Run powerful AI models on your own PC, without being a computer expert.** Onyx Studio is a free, open-source app that sets up the [Basalt](https://github.com/jesdga95/basalt) AI engine for you, helps you pick a model for what you want to do, downloads it to a folder you choose, sets every technical option automatically, and lets you chat with it, in the spirit of LM Studio and Unsloth Studio.
 
 > **Status: planned.** Nothing is built yet. The build plan is in [docs/PLAN.md](docs/PLAN.md). Follow along, open an issue, or pick up a work packet.
 
@@ -17,11 +17,12 @@ Basalt is one of the fastest ways to run large AI models such as Qwen4-35B-A3B o
 
 ## What it will do
 
-- **Guided install.** Checks your GPU, driver, RAM and disk; downloads and verifies the official Basalt release; sets up Python and NVIDIA cuBLAS; runs Basalt's own health check. No terminal, no admin rights, no full CUDA toolkit.
-- **Model library.** Lists every published Basalt model with an honest badge: *Fits on GPU*, *Runs with RAM help* or *Won't run*, using Basalt's own memory planner. Downloads resume if interrupted.
-- **One-button start.** Picks fast, safe settings for your hardware, starts Basalt and shows loading progress.
-- **Chat.** Streaming replies, saved conversations, image input, reasoning on or off.
+- **A guided setup in plain words.** A short wizard asks where to keep your models and what you want to do: chat and write, help with code, understand pictures, understand videos, or read long documents. It checks your PC, installs Basalt and everything it needs, and recommends a model that does what you asked and fits your PC. No terminal, no admin rights, no AI jargon.
+- **Settings chosen for you.** Onyx Studio sets every Basalt option for your hardware and goals. A Simple view offers three everyday choices; an Advanced view gives power users every Basalt setting, with a warning before saving anything that won't fit.
+- **Model library.** Every published Basalt model with an honest badge: *Fits on GPU*, *Runs with RAM help* or *Won't run*. Downloads resume if interrupted; you can see, move and delete models on any drive.
+- **Chat.** Streaming replies, saved conversations, pictures, videos and documents, and a choice of how hard the model thinks.
 - **Dashboard.** Live speed, and where the model sits across your GPU, RAM and SSD.
+- **Help when something goes wrong.** Every problem says what happened and offers one button to fix it.
 - **Connect other apps.** Basalt speaks the OpenAI and Anthropic APIs, so tools such as Claude Code, Cursor or your own apps can use it.
 
 ## Requirements
@@ -31,10 +32,11 @@ Basalt is one of the fastest ways to run large AI models such as Qwen4-35B-A3B o
 | GPU | NVIDIA RTX 50-series (Blackwell). Other GPUs can't run Basalt. |
 | Driver | NVIDIA driver 580 or newer |
 | System | Windows 10 (1903) or 11, x64; or Linux x64 with glibc 2.38+ (for example Ubuntu 24.04). Arm64 later. |
+| Other devices | After the first release: a Mac, or a PC without an RTX 50-series card, can use a Basalt PC on your home network. Phone apps later. |
 | RAM | 32 GB recommended for 35B-class models |
 | Disk | 60 GB free or more; models are 25 to 35 GB each. A fast NVMe SSD helps. |
 
-macOS is not supported, because Basalt runs only on NVIDIA Blackwell GPUs.
+Only a Windows or Linux PC with an RTX 50-series card can run the models, because Basalt runs only on NVIDIA Blackwell GPUs. Onyx Studio is built as a background service plus screens, so a Mac app and phone apps can later use that PC over your home network.
 
 ## How it's built
 
