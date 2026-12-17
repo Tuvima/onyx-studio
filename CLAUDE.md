@@ -15,6 +15,8 @@ User docs: Tuvima/tuvima-docs, content/products/onyx-studio/.
   No telemetry.
 - Plain-language UI text; technical detail behind "Show details".
 - Stream chat with batched renders (~50 ms), never one render per token.
+- Look: dark stone greys with one orange accent (ember-500 #ff7900, dark text on it).
+  Tokens, logo files and accent rules: docs/BRAND.md. Never invent new accent colours.
 - New dependencies: MIT-compatible licence only, listed in THIRD-PARTY-NOTICES.md.
 
 ## Work style

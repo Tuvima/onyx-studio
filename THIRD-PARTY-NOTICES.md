@@ -12,6 +12,7 @@ Onyx Studio is an independent project. It is not made by, endorsed by or affilia
 | Basalt's Python packages (`uv.lock`) | Various | Listed in Basalt's `THIRD_PARTY_LICENSES` | Downloaded from PyPI by uv, as Basalt's lock file pins them |
 | [uv](https://github.com/astral-sh/uv) | Astral Software Inc. | MIT or Apache-2.0 | Bundled with the app to set up Python |
 | Python 3.12 | Python Software Foundation | PSF License | Downloaded by uv when the computer has no suitable Python |
+| [Tuvima Sans](https://github.com/Tuvima/onyx-studio/blob/main/assets/fonts/OFL.txt) font, based on [Montserrat](https://github.com/JulietaUla/Montserrat) | The Montserrat Project Authors; modified by Tuvima | SIL Open Font License 1.1 | Bundled, for the wordmark and titles |
 | NVIDIA cuBLAS 13 (`nvidia-cublas` package) | NVIDIA Corporation | NVIDIA Software License Agreement | Downloaded from PyPI on the user's computer. Onyx Studio does not redistribute it. By installing it, you accept NVIDIA's licence terms. |
 
 If a future version bundles Basalt in the installer instead of downloading it, that version must include Basalt's `LICENSE` and `THIRD_PARTY_LICENSES` unchanged, as the MIT License requires.

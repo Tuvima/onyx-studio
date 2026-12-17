@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -14 424 424" width="424" height="424" role="img" aria-label="Onyx Studio">
+  <defs>
+    <linearGradient id="onyx-ember" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ff4700"/>
+      <stop offset=".47" stop-color="#ff7900"/>
+      <stop offset=".47" stop-color="#ff9500"/>
+      <stop offset="1" stop-color="#ffbd10"/>
+    </linearGradient>
+  </defs>
+  <path fill="#343740" fill-rule="evenodd" stroke="#777c89" stroke-width="2.5" stroke-linejoin="round" d="M107 0H316L420 163V268L313 396H98L0 273V163ZM149 99H264L321 198 264 297H149L92 198Z"/>
+  <path fill="#585c67" d="M0 163 107 0H316L420 163V176L264 99 143 76Z"/>
+  <path fill="#696e7a" d="M0 163 107 0 143 76Z"/>
+  <path fill="#c4c9d4" d="M107 0H316L143 76Z"/>
+  <path fill="#454953" d="M264 99 420 176H308.33Z"/>
+  <path fill="#282b32" d="M0 273 92 198 149 297H264L285 279 252 396H98Z"/>
+  <path fill="#1c1f26" d="M0 273 252 396H98Z"/>
+  <path fill="#2c2f37" d="M252 396 340 279 420 268 313 396Z"/>
+  <path fill="url(#onyx-ember)" d="M420 176 340 279 252 396 285 279Z"/>
+</svg>

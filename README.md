@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/onyx-studio-wordmark-on-dark.svg">
+    <img src="assets/brand/onyx-studio-wordmark-on-light.svg" alt="Onyx Studio" width="420">
+  </picture>
+</p>
+
 # Onyx Studio
 
 **One-click Basalt for RTX 50-series PCs.** Onyx Studio is a free, open-source desktop app that installs the [Basalt](https://github.com/jesdga95/basalt) inference engine for your NVIDIA GPU, shows which AI models fit your PC, downloads them, and lets you chat with them, in the spirit of LM Studio and Unsloth Studio.
@@ -31,7 +38,7 @@ macOS is not supported, because Basalt runs only on NVIDIA Blackwell GPUs.
 
 ## How it's built
 
-A [Tauri 2](https://tauri.app) app: a small Rust core handles downloads, verification and starting Basalt, and a React + TypeScript interface draws the screens. The installer is expected to be around 10 MB and to use little memory, leaving room for the models. Details: [docs/PLAN.md](docs/PLAN.md).
+A [Tauri 2](https://tauri.app) app: a small Rust core handles downloads, verification and starting Basalt, and a React + TypeScript interface draws the screens. The installer is expected to be around 10 MB and to use little memory, leaving room for the models. Details: [docs/PLAN.md](docs/PLAN.md). Logo, colours and type: [docs/BRAND.md](docs/BRAND.md).
 
 ## Documentation
 
