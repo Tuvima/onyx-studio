@@ -30,19 +30,41 @@ The MVP covers five screens on Windows x64 and Linux x64: Setup, Models, Chat, D
 | Running | One active model, start/stop, loading progress, auto-chosen settings | Several models with hot-swap, multi-GPU modes (peer, split, pool) |
 | Chat | Streaming chat, conversation history, image attach, reasoning on/off | Video input, tools, documents, presets |
 | Dashboard | Tokens/sec, VRAM and RAM bars, experts on GPU vs RAM vs SSD | History graphs, benchmark button |
-| Platforms | Windows x64, Linux x64 | Remote mode: macOS app and other PCs use a Basalt PC on the network; phone apps (iOS, Android); Windows/Linux Arm64 hosts (RTX Spark, DGX Spark) |
+| Platforms | Hosts: Windows x64, Linux x64. Clients: Windows, macOS, Linux | Phone apps (iOS, Android); Windows/Linux Arm64 hosts (RTX Spark, DGX Spark) |
 | Updates | Shows when a new Basalt release exists | One-click Basalt and app auto-update |
 
 **Also in the MVP: cloud models.** Optional connections to OpenAI (ChatGPT models), Anthropic (Claude), Google (Gemini), OpenRouter and any OpenAI-compatible server (including LM Studio or another Basalt PC), shown in the same model picker as local models. Usage tracking and team keys come later.
 
-Basalt runs only on NVIDIA RTX 50-series cards under Windows and Linux, so only those PCs can run models. A Mac, a phone or a PC without such a card will run Onyx Studio as a remote: it connects to a Basalt PC on the same network and offers the same chat, models and settings. The MVP builds the pieces this needs (next section) without shipping the remote apps yet.
+Basalt runs only on NVIDIA RTX 50-series cards under Windows and Linux, so only those PCs can run models. A Mac, a phone or a PC without such a card will run Onyx Studio as a remote: it connects to a Basalt PC on the same network and offers the same chat, models and settings. The MVP includes this client mode on Windows, macOS and Linux; phone apps come later.
 
 ## Guided setup for beginners
 
 The first run is a short wizard that assumes no AI or technical knowledge: each screen asks one question in everyday words, recommends an answer and says why.
 
+### Host or client: decided on first launch
+
+The installer is the same small download (about 10 MB) on every computer. On first launch, Onyx Studio checks the hardware before installing anything else, and the result decides the computer’s role:
+
+| Check | Needed to host | Recommended | If it fails |
+| --- | --- | --- | --- |
+| Graphics card | NVIDIA RTX 50-series (compute capability 12.0, or 12.1 on Arm) | RTX 5070 Ti or better | Client |
+| Graphics memory | 8 GB (small models only) | 16 GB or more | Client below 8 GB; limited model list from 8 to 15 GB |
+| NVIDIA driver | 580 or newer | Latest | Fix with a link and **Check again**, or continue as client |
+| Operating system | Windows 10 1903+ or 11 (x64); Linux x64 with glibc 2.38+ | Windows 11 or Ubuntu 24.04 | Client (macOS is always a client) |
+| Processor | AVX2 support | 8 cores or more | Client |
+| System memory | 16 GB | 32 GB or more | Client below 16 GB; warning from 16 to 31 GB |
+| Free disk space | 40 GB on one drive | 100 GB on an SSD | Ask to free space or pick another drive |
+
+The outcome is one of three plain messages:
+
+- **“This PC can run AI models.”** Setup continues as a host.
+- **“This PC can run smaller AI models.”** Setup continues as a host, says what limits it (for example 8 GB of graphics memory), and only recommends models that fit.
+- **“This computer can’t run Basalt models, but it can use them.”** It installs as a client and offers two choices: **Connect to a host PC on my network** (Onyx Studio finds hosts automatically, or the user types an address, then enters the 6-digit code shown on the host) or **Use a cloud AI** with their own key.
+
+The role is never final: **Settings > This computer** shows the check results, can re-run them after a hardware upgrade, and can switch between host and client. A host can also use another host or cloud models, so one person with two PCs can use either.
+
 1. **Welcome.** What Onyx Studio does in two sentences, how long setup takes (about 10 minutes plus the download), and how much it will download.
-2. **Check this PC.** Runs on its own and reports in plain words: “Your graphics card can run Basalt”, “You have room for 3 models on drive E:”. Technical results sit behind **Show details**.
+2. **Check this PC.** Runs the host checks above on its own and reports in plain words: “Your graphics card can run Basalt”, “You have room for 3 models on drive E:”. Technical results sit behind **Show details**.
 3. **Where to keep your models.** A list of drives with free space and speed (“Fast SSD, recommended”, “Hard drive, slower”). Onyx Studio suggests the fastest drive with enough room and creates an `Onyx Studio Models` folder there. It explains that each model is one large file of 25 to 35 GB, about the size of a big video game.
 4. **What do you want to do?** Tick one or more goals: *Chat and write*, *Help with code*, *Understand pictures and screenshots*, *Understand videos*, *Read long documents and PDFs*. Nothing here mentions models or settings.
 5. **Your recommended model.** One card: the model that does every ticked goal and fits this PC best, with icons for what it can do, its fit badge, size and estimated download time. **Download and set up** is the main button; **See other models** is a quiet link.
@@ -80,8 +102,8 @@ The recommendation ranks models that support every ticked goal by fit (on GPU fi
 
 ```mermaid
 flowchart TD
-    A[Check GPU, driver, RAM and disk] --> B{RTX 50-series GPU?}
-    B -- no --> B1[Stop: needs an RTX 50-series GPU<br/>Offer remote mode or LM Studio]
+    A[Check graphics card, memory, OS and disk] --> B{RTX 50-series GPU?}
+    B -- no --> B1[Set up as a client instead<br/>Connect to a host PC, or use cloud AI]
     B -- yes --> C{Driver 580 or newer?}
     C -- no --> C1[Link to the NVIDIA driver page<br/>User updates, then presses Re-check]
     C1 -- re-check --> C
@@ -93,7 +115,7 @@ flowchart TD
     G --> H[Ready: suggest a model that fits]
 ```
 
-The install only stops for three things it can’t fix itself: a non-RTX 50 card, a driver older than 580, or a Linux system older than glibc 2.38. Each stop explains the fix.
+A computer without an RTX 50-series card isn’t a dead end: it becomes a client. Setup only pauses for problems the user can fix, a driver older than 580 or a Linux system older than glibc 2.38, and each pause explains the fix (or offers client mode instead).
 
 ## How the guided install works
 
@@ -297,7 +319,7 @@ flowchart LR
         B -- reads --> M
     end
     L["Onyx app on this PC<br/>(MVP)"] -- Tauri calls --> S
-    MAC["Mac app<br/>(after MVP)"] -. Onyx API over home network, paired .-> S
+    MAC["Mac, or a PC that can't host<br/>(MVP: client app)"] -. Onyx API over home network, paired .-> S
     PH["Phone app<br/>(later)"] -. Onyx API over home network, paired .-> S
 ```
 
@@ -315,8 +337,8 @@ Only the host PC runs models; the Mac and phone apps are screens that reach the 
 | --- | --- | --- |
 | Windows 10/11 x64 with an RTX 50-series card | Host and app | MVP |
 | Linux x64 with an RTX 50-series card | Host and app | MVP |
-| macOS (Apple silicon and Intel) | Remote app for a Basalt PC | After MVP |
-| Windows or Linux without an RTX 50-series card | Remote app | After MVP |
+| macOS (Apple silicon and Intel) | Client of a host PC, or cloud models | MVP |
+| Windows or Linux without an RTX 50-series card | Remote app | MVP |
 | iPhone, iPad, Android | Remote app | Later |
 | Windows or Linux Arm64 with Blackwell (RTX Spark, DGX Spark) | Host and app | Later |
 
@@ -432,7 +454,7 @@ Unsloth Studio also runs image and video generation models. Basalt doesn’t gen
 | --- | --- | --- | --- |
 | OpenAI and Anthropic compatible server | LM Studio, Unsloth | Basalt’s built-in APIs; Onyx Studio shows the address and keys | MVP |
 | Cloud providers in the same picker | Unsloth, LM Studio (Bionic) | Own keys, mid-chat switching | MVP |
-| Use the PC from another device | LM Studio (LM Link), Unsloth (tunnel) | Pairing on the home network | 2.x |
+| Use the PC from another device | LM Studio (LM Link), Unsloth (tunnel) | Client mode, paired on the home network | MVP (desktop), 2.x (phone) |
 | Phone app | LM Studio (Locally, iPhone and iPad) | Same screens through Tauri mobile, using the paired PC or cloud | 2.x |
 | Run without a window on a server | LM Studio (llmster) | The host service on its own, managed from another device | 2.x |
 | Command-line tool | LM Studio (`lms`) | `onyx` CLI over the same Onyx API | 2.x |
@@ -456,12 +478,12 @@ Sources: [LM Studio blog](https://lmstudio.ai/blog), [LM Studio changelog](https
 
 ## Work packets for Claude Code
 
-The build splits into 16 small packets (15 for the MVP), each with its own files, scope limit and done check. Claude (Opus) locks the spec, writes each packet brief and reviews every finished diff against it. Luna takes mechanical packets and Sol takes multi-part ones, both at medium effort.
+The build splits into 16 small packets, all part of the MVP, each with its own files, scope limit and done check. Claude (Opus) locks the spec, writes each packet brief and reviews every finished diff against it. Luna takes mechanical packets and Sol takes multi-part ones, both at medium effort.
 
 | # | Packet | Main files | Worker | Done when |
 | --- | --- | --- | --- | --- |
 | P0 | Scaffold Tauri 2 + React + Tailwind + shadcn as two parts: a `core` Rust library behind one Onyx API, and responsive screens that call only that API. CI builds on Windows, Ubuntu and macOS | repo root, `src-tauri/`, `crates/core/`, `.github/` | Luna | Empty app opens on Windows, Linux and macOS; the screens import nothing but the API client; CI green |
-| P1 | Hardware checks: GPU, compute capability, driver, RAM, disk, drive type (SSD or hard drive), glibc | `hardware.rs`, `commands.rs` | Sol | Returns correct JSON on the RTX 5080 PC; refuses a non-Blackwell card cleanly |
+| P1 | Hardware checks: GPU, compute capability, VRAM, driver, OS version, CPU AVX2, RAM, disk, drive type (SSD or hard drive), glibc; returns host, limited host or client | `hardware.rs`, `commands.rs` | Sol | Returns correct JSON on the RTX 5080 PC; refuses a non-Blackwell card cleanly |
 | P2 | Release fetch, minisign + SHA-256 verify, unpack per version | `release.rs` | Sol | Installs v0.8.0; a tampered file is refused (unit test) |
 | P3 | Runtime: bundled uv, `uv sync`, cuBLAS wheel, DLL copy / `LD_LIBRARY_PATH` | `runtime.rs`, `tauri.conf.json` | Sol | `basalt doctor` reports cuBLAS 13 and Python OK |
 | P4 | Beginner setup wizard: welcome, PC check in plain words, model folder picker with drive speed and space, goals, recommended model, one progress screen, first chat | `src/app/setup/`, `doctor.rs`, `library.rs` | Sol | A tester who has never run AI locally reaches a first reply unaided; every step resumable; no technical term without its hover explanation |
@@ -471,13 +493,13 @@ The build splits into 16 small packets (15 for the MVP), each with its own files
 | P8 | Server manager and automatic settings engine: config writer from PC + goals, start/stop, health, logs | `server.rs`, `autoconfig.rs` | Sol | Starts Qwen4 with the same settings as today’s hand-made launcher, chosen automatically; clean stop; crash shows a plain message and the log |
 | P9 | Dashboard from `/metrics` | `src/app/dashboard/` | Luna | Live tokens/sec, VRAM, RAM and expert placement match `nvidia-smi` |
 | P10 | Chat: streaming, history, images, documents, thinking picker, suggested first messages | `src/app/chat/`, `lib/api/` | Sol | 1,000-token reply streams smoothly at \~200 tok/s; history survives restart in a provider-neutral format; usable at 390 px wide |
-| P11 | Installers, app icon, first public build (MSI, AppImage; macOS .dmg once remote mode lands) | `tauri.conf.json`, `.github/` | Luna | MSI and AppImage attached to a GitHub release |
+| P11 | Installers, app icon, first public build (MSI, AppImage, and a client-only .dmg for Macs) | `tauri.conf.json`, `.github/` | Luna | MSI and AppImage attached to a GitHub release |
 | P12 | Settings: Simple and Advanced views, memory-planner guard rails, presets, read-only config view | `src/app/settings/`, `autoconfig.rs` | Sol | Every Advanced row maps to a Basalt option, shows Fits/Won’t start before saving, and resets; presets round-trip |
 | P13 | Video support: offer and verify an FFmpeg download when a user picks video | `media.rs` | Luna | Ticking “Understand videos” installs FFmpeg next to Basalt and Basalt’s start line reports video on |
 | P15 | Cloud models: OpenAI, Anthropic, Gemini, OpenRouter and OpenAI-compatible connections; keys in the OS secure store; mid-chat switching; cost estimates | `crates/core/providers/`, `src/app/settings/cloud/` | Sol | A chat started on Qwen4 continues on Claude and back with full context; a picture in the history is handled when switching to a text-only model; keys never appear in files or logs |
-| P14 | Remote mode (after MVP): Onyx API over the home network, pairing codes, per-device keys, “Find a Basalt PC”; macOS app | `crates/core/remote.rs`, `src/app/connect/` | Sol | A Mac pairs with the RTX 5080 PC, chats and downloads a model to it; a removed device is refused |
+| P14 | Host and client mode: host-or-client decision from the hardware checks, Onyx API over the home network, pairing codes, per-device keys, “Find a host PC”; client-only macOS build | `crates/core/remote.rs`, `src/app/connect/` | Sol | A Mac pairs with the RTX 5080 PC, chats and downloads a model to it; a removed device is refused |
 
-Order: P0 → P1 → P2 → P3 gives the install engine. P5 → P6 → P7 → P8 makes models download and run with automatic settings. P4 then wraps it all in the beginner wizard. P9, P10 and P12 can go in parallel after P8, and P15 (cloud models) follows P10; P13 and P11 close the MVP; P14 (remote mode and the Mac app) comes after it, then phone apps reuse the same screens.
+Order: P0 → P1 → P2 → P3 gives the install engine. P5 → P6 → P7 → P8 makes models download and run with automatic settings. P4 then wraps it all in the beginner wizard. P9, P10 and P12 can go in parallel after P8, and P15 (cloud models) follows P10; P14 (host and client mode) follows P8 and P10; P13 and P11 close the MVP. Phone apps come after it and reuse the same screens.
 
 Each packet brief names: the files it may touch, what it must not change, the done check, and the tests to add. Anything outside that scope goes back to Claude for a spec update, not into the packet.
 
@@ -545,4 +567,4 @@ Windows 11, RTX 5080 16 GB, 31 GB RAM, Basalt v0.8.0, Qwen4-35B-A3B NVFP4:
 
 Onyx Studio is an app for people who’ve never run AI on their own computer. You install it, and a short wizard asks plain questions: where to keep your models, and what you want to do (chat, read pictures, read documents, help with code). It then checks your PC, installs Basalt, picks a model that fits, downloads it, chooses all the technical settings for you, and opens a chat. If something goes wrong, it tells you what happened and gives you one button to fix it. Power users can open an Advanced view to change any Basalt setting, with a warning if a change won’t fit their PC. You can also connect ChatGPT, Claude or other cloud AI with your own key, and switch any conversation between your PC’s models and the cloud ones without starting over.
 
-It’s built in two halves: a background service on the PC that does the work, and screens that talk to it. Only a PC with an RTX 50-series card can run the models, but because of that split, the same screens can later run on a Mac or a phone and use your PC over your home network. The work is 15 small jobs for Claude Code to reach the first version, plus one more for the Mac app.
+It’s built in two halves: a background service on the PC that does the work, and screens that talk to it. Onyx Studio checks your hardware first. A PC with an RTX 50-series card becomes a host that runs the models; any other PC or a Mac installs as a client that uses a host on your home network, or cloud AI. Phone apps can later do the same. The work is 16 small jobs for Claude Code to reach the first version.

@@ -2,7 +2,9 @@
 
 Beginner-friendly app (Tauri 2 + React/TypeScript) that installs and runs the Basalt inference
 engine for NVIDIA RTX 50-series GPUs: guided install, model library, automatic settings, chat,
-dashboard. Host on Windows/Linux; Mac and phone apps later as remote screens.
+dashboard. First launch checks hardware and picks a role: host (RTX 50-series, Windows/Linux)
+or client (any Windows/macOS/Linux computer, using a host on the network or cloud models).
+Phone apps later, as clients.
 Full plan and work packets: docs/PLAN.md. Locked screen specs (when added): docs/SPEC-screens/.
 User docs: Tuvima/tuvima-docs, content/products/onyx-studio/.
 
