@@ -9,7 +9,35 @@
 
 **Run powerful AI models on your own PC, without being a computer expert.** Onyx Studio is a free, open-source app that sets up the [Basalt](https://github.com/jesdga95/basalt) AI engine for you, helps you pick a model for what you want to do, downloads it to a folder you choose, sets every technical option automatically, and lets you chat with it, in the spirit of LM Studio and Unsloth Studio.
 
-> **Status: planned.** Nothing is built yet. The build plan is in [docs/PLAN.md](docs/PLAN.md). Follow along, open an issue, or pick up a work packet.
+> **Status: early development.** The plan is in [docs/PLAN.md](docs/PLAN.md) and the app is being built in 16 small work packets. Follow along, open an issue, or pick up a packet.
+
+## At a glance
+
+| | |
+| --- | --- |
+| **What** | A desktop app that installs the Basalt AI engine, downloads models and lets you chat with them, on your PC or from your other devices |
+| **Who for** | Anyone with an NVIDIA RTX 50-series PC, no AI or command-line experience needed |
+| **Runs on** | Windows and Linux (host and client), macOS (client) |
+| **Privacy** | Models run on your own PC. No account, no telemetry. Cloud AI only if you add your own key |
+| **Licence** | MIT, free and open source |
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Install Onyx Studio] --> B[Check this PC]
+    B -->|RTX 50-series| C[Choose where things go<br/>app, engine, models]
+    B -->|other computer| K[Set up as a client<br/>use a host PC or cloud AI]
+    C --> D[Pick your goals]
+    D --> E[Download Basalt + a model<br/>verified, resumable]
+    E --> F[Chat]
+```
+
+1. **Check this PC.** Onyx Studio reads your graphics card, driver, memory and drives, and decides whether this computer can *host* models or should be a *client* of one that can.
+2. **Where things go.** The app, the Basalt engine and your models each get a location. Models are big, so Onyx Studio suggests your fastest drive with the most room.
+3. **Your goals.** Tick what you want to do (chat, code, pictures, video, long documents) and Onyx Studio recommends a model that does all of it and fits your PC.
+4. **Install.** Basalt is downloaded from its official releases and checked (signature and SHA-256) before anything runs. Settings are chosen for your hardware.
+5. **Chat.** Locally, or from another computer or your phone over your home network.
 
 ## Why
 
@@ -20,7 +48,9 @@ Basalt is one of the fastest ways to run large AI models such as Qwen4-35B-A3B o
 - **A guided setup in plain words.** A short wizard asks where to keep your models and what you want to do: chat and write, help with code, understand pictures, understand videos, or read long documents. It checks your PC, installs Basalt and everything it needs, and recommends a model that does what you asked and fits your PC. No terminal, no admin rights, no AI jargon.
 - **Settings chosen for you.** Onyx Studio sets every Basalt option for your hardware and goals. A Simple view offers three everyday choices; an Advanced view gives power users every Basalt setting, with a warning before saving anything that won't fit.
 - **Model library.** Every published Basalt model with an honest badge: *Fits on GPU*, *Runs with RAM help* or *Won't run*. Downloads resume if interrupted; you can see, move and delete models on any drive.
-- **Chat.** Streaming replies, saved conversations, pictures, videos and documents, and a choice of how hard the model thinks.
+- **Chat and projects.** Streaming replies, saved conversations, pictures, videos and documents, and a choice of how hard the model thinks. Projects group chats with their own instructions and files.
+- **Download from the chat.** The model picker has *On this PC*, *Get models* and *Cloud* tabs, so you never have to leave the conversation. Paste a Hugging Face link to add any Basalt model.
+- **On demand.** Start with Windows, wait quietly in the tray, and free your graphics card when nobody is using it. Set the hours your phone and other devices may use it.
 - **Dashboard.** Live speed, and where the model sits across your GPU, RAM and SSD.
 - **Cloud models too, if you want them.** Connect ChatGPT, Claude, Gemini or any OpenAI-compatible service with your own API key. They sit next to your PC's models, and a conversation can switch between them without starting over. Cloud is off until you add a key.
 - **Help when something goes wrong.** Every problem says what happened and offers one button to fix it.
@@ -49,9 +79,20 @@ A [Tauri 2](https://tauri.app) app: a small Rust core handles downloads, verific
 
 User guides will be published at [docs.tuvima.com/products/onyx-studio](https://docs.tuvima.com/products/onyx-studio/).
 
-## Contributing and security
+## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+Contributions are welcome, whether code, testing on your hardware, docs or translations. The short version:
+
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the work packets in [docs/PLAN.md](docs/PLAN.md#work-packets-for-claude-code).
+2. Pick an open issue or packet and say you're on it.
+3. Keep to the packet's files, add tests for its done check, and run `pnpm lint`, `pnpm test` and `cargo test` before opening a pull request.
+4. If users will see the change, tick the docs box in the pull request template and update [Tuvima Docs](https://github.com/Tuvima/tuvima-docs).
+
+Plain language matters as much as code here: every screen should make sense to someone who has never run AI locally.
+
+## Security
+
+Basalt downloads are verified with minisign and SHA-256 before use, API keys live only in your operating system's secure store, and nothing is sent anywhere you didn't connect. Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## Licence
 

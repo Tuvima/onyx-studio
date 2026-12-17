@@ -223,6 +223,35 @@ Every Basalt parameter is set automatically from this PC and the user’s goals;
 - **Presets:** Recommended, Longest memory and Fastest replies, plus **Save as preset** for the user’s own.
 - **Show the Basalt config** opens the exact `basalt_config.json` Onyx Studio wrote, read-only, so power users can see and copy it.
 
+## Added after the screen mockups
+
+These decisions came from reviewing the mockups on 2026-12-17 and are part of the MVP.
+
+**Where things go (setup step 3)**
+
+- Three locations, each with its own Change button: **Onyx Studio** (about 0.2 GB, default the user’s local app data folder, no admin rights), **Basalt engine** (about 3 GB with Python and cuBLAS, default beside the app, one folder per version) and **Models** (the big files).
+- Each drive is listed with its type (NVMe SSD, SATA SSD, hard drive), free and total space. The default models drive is the fastest drive with the most free space.
+- Plain warnings: a hard drive works but loads slowly and can slow replies (experts are read from disk with `mmap-experts`); the Windows drive fills up quickly; network drives are refused for models.
+
+**Start with the OS and freeing memory**
+
+- **Start with Windows** (login item on macOS and Linux), on by default for hosts: the app waits in the tray and loads no model until a request arrives (Basalt `lazy`).
+- **When nobody is using it:** Always ready; Free memory when idle (recommended, 5, 15 or 60 minutes; Basalt `idle-unload` on Windows, `idle-sleep` on Linux, which wakes in about 4 s instead of a full load); or Only while the app is open. Conversations are kept either way.
+- **Free the graphics card when a game starts:** unload while a full-screen app runs, reload after.
+- **Hours for other devices:** days and times when paired devices may use the host; outside them the phone says the PC is off and offers a connected cloud model.
+- **Keep this PC awake while sharing:** blocks OS sleep while devices are paired and within hours. Reaching the PC away from home (a private encrypted link) comes with the phone app.
+
+**Projects**
+
+- Projects group chats, with project instructions every chat starts with, files the model can read in every chat (kept on the PC) and a starting model. Moved from 1.x into the MVP.
+
+**Model sources and links**
+
+- Downloading lives inside the chat’s model picker too (tabs: On this PC, Get models, Cloud), as in Unsloth Studio and Bionic; the Models screen is a filterable list (on this PC, source, abilities, fit), sorted by best fit.
+- Sources: **Onyx Studio picks** (an Onyx-maintained `catalog.json` in this repo, fetched at start so picks update without an app release), **Basalt’s official list** (`docs/models/models.json` in each release), **Hugging Face community** (search for `.basalt` files, labelled Community) and **Add from a link** (paste a Hugging Face URL).
+- Optional **Hugging Face token** (read-only) in Settings, stored in the OS secure store: faster downloads, higher limits and gated models.
+- GGUF links get a plain “made for other apps” message. **CivitAI** is not a source: it hosts image-generation models, which Basalt doesn’t run; revisit with image generation.
+
 ## Chat and dashboard
 
 Chat talks to Basalt’s OpenAI-compatible API, and the dashboard reads Basalt’s `/metrics`. Both stay smooth at about 200 tokens per second.
