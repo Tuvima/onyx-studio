@@ -25,13 +25,16 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, account: &str) -> Result<()>;
 }
 
-/// The operating system's secure store (Windows Credential Manager, macOS Keychain, Linux keyutils).
+/// The operating system's secure store: Windows Credential Manager, macOS and iOS Keychain, Linux keyutils,
+/// and the Android Keystore (keys encrypted by hardware-backed Keystore keys, kept in the app's private storage).
 pub struct KeyringStore;
 
+#[cfg(not(target_os = "android"))]
 fn entry(account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, account).map_err(|e| OnyxError::SecretStore(e.to_string()))
 }
 
+#[cfg(not(target_os = "android"))]
 impl SecretStore for KeyringStore {
     fn set(&self, account: &str, value: &str) -> Result<()> {
         entry(account)?
@@ -44,6 +47,45 @@ impl SecretStore for KeyringStore {
     fn delete(&self, account: &str) -> Result<()> {
         match entry(account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(OnyxError::SecretStore(e.to_string())),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn android_store() -> Result<&'static std::sync::Arc<android_native_keyring_store::Store>> {
+    static STORE: std::sync::OnceLock<std::sync::Arc<android_native_keyring_store::Store>> =
+        std::sync::OnceLock::new();
+    if let Some(s) = STORE.get() {
+        return Ok(s);
+    }
+    // Needs the application context that Tauri's Android runtime sets up before any command runs.
+    let store = android_native_keyring_store::Store::new()
+        .map_err(|e| OnyxError::SecretStore(e.to_string()))?;
+    Ok(STORE.get_or_init(|| store))
+}
+
+#[cfg(target_os = "android")]
+fn entry(account: &str) -> Result<keyring_core::Entry> {
+    use keyring_core::api::CredentialStoreApi;
+    android_store()?
+        .build(SERVICE, account, None)
+        .map_err(|e| OnyxError::SecretStore(e.to_string()))
+}
+
+#[cfg(target_os = "android")]
+impl SecretStore for KeyringStore {
+    fn set(&self, account: &str, value: &str) -> Result<()> {
+        entry(account)?
+            .set_password(value)
+            .map_err(|e| OnyxError::SecretStore(e.to_string()))
+    }
+    fn get(&self, account: &str) -> Option<String> {
+        entry(account).ok()?.get_password().ok()
+    }
+    fn delete(&self, account: &str) -> Result<()> {
+        match entry(account)?.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(OnyxError::SecretStore(e.to_string())),
         }
     }

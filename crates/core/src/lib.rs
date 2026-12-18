@@ -11,6 +11,7 @@ pub mod error;
 pub mod hardware;
 pub mod media;
 pub mod metrics;
+pub mod pairqr;
 pub mod paths;
 pub mod plan;
 pub mod power;

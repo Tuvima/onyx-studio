@@ -26,10 +26,21 @@ pub fn default_locations() -> Result<Locations> {
     })
 }
 
+static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Sets the app data folder for this run. The phone apps use it for the app's private folder, which the
+/// operating system chooses (the desktop folders below do not exist there). Only the first call counts.
+pub fn set_data_dir_override(dir: PathBuf) {
+    let _ = DATA_DIR_OVERRIDE.set(dir);
+}
+
 /// The platform app data folder for Onyx Studio.
 ///
 /// Windows: `%LOCALAPPDATA%\Tuvima\Onyx Studio\data`.
 pub fn default_data_dir() -> Result<PathBuf> {
+    if let Some(dir) = DATA_DIR_OVERRIDE.get() {
+        return Ok(dir.clone());
+    }
     let dirs = directories::ProjectDirs::from("com", "Tuvima", "Onyx Studio")
         .ok_or(OnyxError::NoDataFolder)?;
     Ok(dirs.data_local_dir().to_path_buf())

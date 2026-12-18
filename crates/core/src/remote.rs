@@ -292,6 +292,12 @@ pub struct PairingInfo {
     pub expires_in_secs: u64,
     /// SHA-256 of the host's certificate; the new device shows the same one.
     pub fingerprint: String,
+    /// The text inside the pairing QR code (`onyx://pair?…`), when this PC knows its address on the network.
+    #[serde(default)]
+    pub uri: Option<String>,
+    /// The QR code drawn as an SVG picture.
+    #[serde(default)]
+    pub qr_svg: Option<String>,
 }
 
 fn unix_now() -> i64 {
@@ -482,10 +488,18 @@ impl RemoteHost {
             expires: Instant::now() + self.inner.pairing_ttl,
             wrong: 0,
         });
+        let fingerprint = self.fingerprint();
+        let uri = self
+            .address()
+            .zip(crate::pairqr::lan_ip())
+            .map(|(a, ip)| crate::pairqr::pairing_uri(&ip.to_string(), a.port(), &fingerprint, &code));
+        let qr_svg = uri.as_deref().and_then(|u| crate::pairqr::qr_svg(u).ok());
         Ok(PairingInfo {
             code,
             expires_in_secs: self.inner.pairing_ttl.as_secs(),
-            fingerprint: self.fingerprint(),
+            fingerprint,
+            uri,
+            qr_svg,
         })
     }
 
@@ -1041,7 +1055,7 @@ impl RemoteClient {
         })?;
         if let Some(adv) = advertised_fp.map(str::trim).filter(|a| !a.is_empty()) {
             if !first_fp.starts_with(adv) {
-                return Err(OnyxError::Remote("The other PC's security fingerprint didn't match what it announced on your network, so Onyx Studio stopped. Make sure you're pairing with the right PC.".into()));
+                return Err(OnyxError::Remote("The other PC's security fingerprint didn't match what it announced (on your network or in the pairing code picture), so Onyx Studio stopped. Make sure you're pairing with the right PC.".into()));
             }
         }
         // Step 2: prove we know the code *for that certificate*, on a connection pinned to it.
@@ -1084,6 +1098,19 @@ impl RemoteClient {
         };
         save_json(&self.host_file(), &Some(host.clone()))?;
         Ok(host)
+    }
+
+    /// Pairs with the host named in a scanned QR code: the same proof as typing the code, and the host must
+    /// show exactly the certificate fingerprint the QR code carries.
+    pub async fn pair_with_link(&self, text: &str, device_name: &str) -> Result<PairedHost> {
+        let link = crate::pairqr::parse_pairing_uri(text)?;
+        self.pair_with_host(
+            &link.address(),
+            &link.code,
+            device_name,
+            Some(&link.fingerprint),
+        )
+        .await
     }
 
     fn connection(
@@ -1516,6 +1543,68 @@ mod tests {
             .pair_with_host(&r.addr, &p.code, "Phone", Some(&adv))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn p25_qr_pairs_with_the_scanned_code_and_fingerprint() {
+        let r = rig().await;
+        let p = r.host.start_pairing().unwrap();
+        let (host, port) = r.addr.split_once(':').unwrap();
+        let uri = crate::pairqr::pairing_uri(host, port.parse().unwrap(), &p.fingerprint, &p.code);
+        let paired = r.client.pair_with_link(&uri, "Maya's phone").await.unwrap();
+        assert_eq!(paired.fingerprint, r.host.fingerprint());
+        assert_eq!(r.host.list_devices().len(), 1);
+        // the code works once
+        let again = r.client.pair_with_link(&uri, "Another phone").await;
+        assert!(again.is_err());
+        assert_eq!(r.host.list_devices().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn p25_qr_with_the_wrong_fingerprint_is_refused() {
+        let r = rig().await;
+        let p = r.host.start_pairing().unwrap();
+        let (host, port) = r.addr.split_once(':').unwrap();
+        let uri = crate::pairqr::pairing_uri(host, port.parse().unwrap(), &"ab".repeat(32), &p.code);
+        let e = r.client.pair_with_link(&uri, "Phone").await.unwrap_err();
+        assert!(e.message().contains("announced"), "{e}");
+        assert!(r.host.list_devices().is_empty());
+        assert!(r.client.get_paired_host().unwrap().is_none());
+        // a right-looking but wrong code is refused by the host as well
+        let uri = crate::pairqr::pairing_uri(host, port.parse().unwrap(), &p.fingerprint, "000000");
+        assert!(r.client.pair_with_link(&uri, "Phone").await.is_err());
+        assert!(r.host.list_devices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn p25_qr_with_an_expired_code_is_refused() {
+        let r = rig_with(Some(Duration::from_millis(50))).await;
+        let p = r.host.start_pairing().unwrap();
+        let (host, port) = r.addr.split_once(':').unwrap();
+        let uri = crate::pairqr::pairing_uri(host, port.parse().unwrap(), &p.fingerprint, &p.code);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(r.client.pair_with_link(&uri, "Phone").await.is_err());
+        assert!(r.host.list_devices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn p25_qr_text_that_is_not_a_pairing_link_is_refused_before_any_network_call() {
+        let r = rig().await;
+        let e = r.client.pair_with_link("https://example.com", "Phone").await.unwrap_err();
+        assert!(e.message().contains("pairing code"), "{e}");
+    }
+
+    #[test]
+    fn p25_pairing_info_carries_the_qr_text_when_the_address_is_known() {
+        let info = PairingInfo {
+            code: "123456".into(),
+            expires_in_secs: 300,
+            fingerprint: "ab".repeat(32),
+            uri: None,
+            qr_svg: None,
+        };
+        let v = serde_json::to_value(&info).unwrap();
+        assert!(v.get("qrSvg").is_some());
     }
 
     #[tokio::test]

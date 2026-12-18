@@ -24,7 +24,6 @@ tar = "0.4.47"
 futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
-keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 regex = "1.13.2"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 tokio-util = "0.7.20"
@@ -37,6 +36,7 @@ rcgen = "0.14.12"
 mdns-sd = "0.23.0"
 rustls = "0.23.49"
 hmac = "0.13.0"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
 jsonschema = { version = "0.66.1", default-features = false }
@@ -47,3 +47,11 @@ tokio = { version = "1.54.2", features = ["test-util"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
+
+# Secure store: the OS's own on desktop and iOS (Keychain), the Android Keystore on Android.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+keyring-core = "1"
+android-native-keyring-store = "2"
