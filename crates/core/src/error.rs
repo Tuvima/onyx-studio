@@ -44,6 +44,30 @@ pub enum OnyxError {
     /// This step does not apply to this computer.
     #[error("{0}")]
     Unsupported(String),
+
+    /// Something asked for does not exist.
+    #[error("{0}")]
+    NotFound(String),
+
+    /// Not enough free space on the drive.
+    #[error("There isn't enough free space on that drive: {need_gib:.1} GB needed, {free_gib:.1} GB free.")]
+    NoSpace { need_gib: f64, free_gib: f64 },
+
+    /// The user cancelled or paused the job.
+    #[error("Cancelled.")]
+    Cancelled,
+
+    /// The input was not something we can use (for example a link).
+    #[error("{0}")]
+    Invalid(String),
+
+    /// The operating system's secure store failed.
+    #[error("The secure key store on this computer could not be used: {0}")]
+    SecretStore(String),
+
+    /// Basalt's server could not be started or controlled.
+    #[error("{0}")]
+    Server(String),
 }
 
 impl OnyxError {
@@ -59,6 +83,12 @@ impl OnyxError {
             OnyxError::Unpack(_) => "unpack-failed",
             OnyxError::Tool(_) => "setup-step-failed",
             OnyxError::Unsupported(_) => "unsupported",
+            OnyxError::NotFound(_) => "not-found",
+            OnyxError::NoSpace { .. } => "no-space",
+            OnyxError::Cancelled => "cancelled",
+            OnyxError::Invalid(_) => "invalid",
+            OnyxError::SecretStore(_) => "secret-store",
+            OnyxError::Server(_) => "server",
         }
     }
 
@@ -79,6 +109,12 @@ impl OnyxError {
             OnyxError::Unpack(_) => Some("Try the download again.".into()),
             OnyxError::Tool(_) => Some("Try again. Open the setup log under Show details if it keeps failing.".into()),
             OnyxError::Unsupported(_) => None,
+            OnyxError::NotFound(_) => None,
+            OnyxError::NoSpace { .. } => Some("Free up space, or choose another drive for your models in Settings.".into()),
+            OnyxError::Cancelled => None,
+            OnyxError::Invalid(_) => None,
+            OnyxError::SecretStore(_) => Some("Unlock your computer's keychain or password manager, then try again.".into()),
+            OnyxError::Server(_) => Some("Press Restart. If it keeps happening, open Show details.".into()),
         }
     }
 }

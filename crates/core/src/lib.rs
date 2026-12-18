@@ -1,13 +1,22 @@
 //! Onyx Studio core: all logic lives here, with no Tauri dependency.
 
 pub mod app;
+pub mod autoconfig;
+pub mod catalog;
 pub mod doctor;
+pub mod download;
 pub mod error;
 pub mod hardware;
 pub mod media;
+pub mod metrics;
 pub mod paths;
+pub mod plan;
+pub mod power;
+pub mod recommend;
 pub mod release;
 pub mod runtime;
+pub mod secrets;
+pub mod server;
 pub mod store;
 
 use serde::{Deserialize, Serialize};

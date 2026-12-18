@@ -40,3 +40,10 @@ Added with the install engine (hardware check, Basalt download, Python and FFmpe
 | tokio, reqwest (with rustls and aws-lc-rs; aws-lc is ISC/Apache-2.0/MIT/BSD-3-Clause), futures-util, sysinfo, sha2, hex, flate2, tar, zip (with zopfli, Apache-2.0) | Their respective authors | MIT, Apache-2.0 or ISC | Built into the app |
 | minisign-verify | Frank Denis | MIT | Built into the app; checks Basalt's release signature |
 | wiremock, minisign (tests only) | Their respective authors | MIT or Apache-2.0 | Used only while testing; not shipped |
+
+Added with the model library, downloads and server control:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| keyring (with linux-keyutils on Linux, and the native Windows and macOS stores), regex, chrono, libc | Their respective authors | MIT or Apache-2.0 | Built into the app; keyring keeps the Hugging Face token and cloud keys in the operating system's secure store |
+| jsonschema (tests only; without its network features) | Their respective authors | MIT | Used only while testing, to check generated Basalt configs against Basalt's schema; not shipped |

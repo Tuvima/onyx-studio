@@ -135,3 +135,180 @@ export interface FfmpegStatus {
   source: "onyx" | "system" | "none";
   fix: string | null;
 }
+
+// ---- P5: catalog ----
+
+export type ModelSource = "onyx-pick" | "basalt-official" | "community" | "added-by-me";
+export type Ability = "text" | "pictures" | "video" | "long-documents";
+
+export interface PackFile {
+  name: string;
+  size: number;
+  /** Lowercase hex SHA-256; empty when not known yet. */
+  sha256: string;
+}
+
+export interface Pack {
+  /** Name of the first part. */
+  file: string;
+  parts: PackFile[];
+  totalSize: number;
+  quant: string;
+}
+
+export interface CatalogModel {
+  id: string;
+  name: string;
+  maker: string;
+  description: string;
+  source: ModelSource;
+  repo: string;
+  abilities: Ability[];
+  maxContext: number;
+  kind: "moe" | "dense";
+  packs: Pack[];
+  recommendedForVramGib: number | null;
+  guideUrl: string | null;
+}
+
+export interface LinkInspection {
+  repo: string;
+  packs: Pack[];
+  ggufOnly: boolean;
+  message: string;
+}
+
+export interface Sources {
+  onyxPicks: boolean;
+  basaltOfficial: boolean;
+  community: boolean;
+  addedByMe: boolean;
+}
+
+// ---- P6: downloads ----
+
+export type DownloadState = "queued" | "downloading" | "verifying" | "paused" | "done" | "failed" | "cancelled";
+
+export interface DownloadItem {
+  id: string;
+  modelId: string;
+  repo: string;
+  file: string;
+  parts: PackFile[];
+  totalSize: number;
+  doneBytes: number;
+  state: DownloadState;
+  /** Moving average, bytes per second. */
+  speedBps: number;
+  etaSecs: number | null;
+  error: string | null;
+  destDir: string;
+}
+
+export interface LocalModel {
+  id: string;
+  file: string;
+  path: string;
+  size: number;
+  catalogId: string | null;
+}
+
+// ---- P7: fit and recommendations ----
+
+export type FitBadge = "fits-gpu" | "ram-help" | "wont-run";
+
+export interface ContextLimit {
+  starts: number;
+  fits: number;
+}
+
+export interface Fit {
+  badge: FitBadge;
+  /** True when guessed from the file size (the model isn't downloaded yet). */
+  estimate: boolean;
+  why: string;
+  largestContext: Record<string, ContextLimit>;
+}
+
+export type Goal = "chat" | "code" | "pictures" | "video" | "long-documents";
+
+export interface Recommendation {
+  modelId: string;
+  pack: Pack;
+  fit: Fit;
+  reason: string;
+}
+
+// ---- P8: server, settings, power ----
+
+export type ServerState = "stopped" | "starting" | "running" | "asleep" | "crashed" | "external";
+
+export interface ServerStatus {
+  state: ServerState;
+  /** Loading progress, 0 to 100. */
+  percent: number | null;
+  model: string | null;
+  port: number | null;
+  lastLines: string[];
+  message: string | null;
+}
+
+export type ConversationLength = "standard" | "long" | "longest";
+export type Thinking = "off" | "quick" | "deep";
+
+export interface SimpleSettings {
+  conversationLength: ConversationLength;
+  thinking: Thinking;
+  saveMemory: boolean;
+}
+
+export interface Preset {
+  name: string;
+  simple: SimpleSettings;
+  advanced: Record<string, unknown>;
+}
+
+export interface Settings {
+  simple: SimpleSettings;
+  /** Overrides in Basalt's own names; only keys of Basalt's config schema. */
+  advanced: Record<string, unknown>;
+  presets: Preset[];
+}
+
+export type IdleMode = "always" | "idle" | "while-open";
+export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface DeviceHours {
+  enabled: boolean;
+  /** HH:MM, 24-hour. */
+  start: string;
+  end: string;
+  days: Day[];
+}
+
+export interface PowerSettings {
+  startWithOs: boolean;
+  openWindowAtStart: boolean;
+  idleMode: IdleMode;
+  idleMinutes: number;
+  freeGpuForGames: boolean;
+  deviceHours: DeviceHours;
+  keepAwakeWhileSharing: boolean;
+}
+
+// ---- P9: metrics ----
+
+export interface Metrics {
+  tokSLast: number | null;
+  ttftS: number | null;
+  /** 0 to 1. */
+  draftsAcceptRate: number | null;
+  vramUsedMib: number;
+  vramTotalMib: number;
+  expertsOnGpu: number;
+  expertsTotal: number;
+  expertsSpilled: number;
+  contextUsed: number;
+  contextCapacity: number;
+  state: string;
+}
