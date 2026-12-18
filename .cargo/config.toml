@@ -1,0 +1,5 @@
+# P43: whisper.cpp (speech to text) is compiled from source. By default it is tuned for the computer that builds
+# it ("native"), which on a CI machine can use instructions a person's computer lacks and crash when they speak.
+# Build it for common computers instead (on x86-64: AVX2, found in Intel and AMD processors since about 2013-2015).
+[env]
+GGML_NATIVE = "OFF"

@@ -1271,11 +1271,17 @@ pub async fn dispatch(
         // P33: a paired phone answers the approval card for a tool call that runs on this PC. It can read the
         // tool settings but never change them (folders are chosen only on this PC).
         "answer_tool_call" => {
+            let (chat_id, call_id) = (arg::<String>(&args, "chatId")?, arg::<String>(&args, "callId")?);
+            let decision: onyx_core::tools::Decision = arg(&args, "decision")?;
+            // P44: a picture is paid with the owner's keys; a device without "use my cloud models" can't allow one.
+            if let Some(card) = services.chats.pending_tool_calls(&chat_id).into_iter().find(|c| c.call_id == call_id) {
+                remote::check_card_answer(&dir, caller, &card.name, decision)?;
+            }
             // `runner`: the secret of the screen that will run Python if this is "Allow once" on a Python card.
             services.chats.answer_tool_call_from(
-                &arg::<String>(&args, "chatId")?,
-                &arg::<String>(&args, "callId")?,
-                arg(&args, "decision")?,
+                &chat_id,
+                &call_id,
+                decision,
                 arg::<Option<String>>(&args, "runner")?.as_deref(),
             )?;
             Ok(Value::Null)
@@ -1346,10 +1352,10 @@ pub async fn dispatch(
         )?),
         "estimate_image_cost" => {
             remote::check_cloud(&dir, caller)?;
-            out(services.providers.estimate_image(
-                &arg::<String>(&args, "providerId")?,
-                &arg::<String>(&args, "model")?,
-            )?)
+            out(services
+                .providers
+                .estimate_image(&arg::<String>(&args, "providerId")?, &arg::<String>(&args, "model")?)
+                .await?)
         }
         "make_picture" => {
             remote::check_cloud(&dir, caller)?;
@@ -2015,12 +2021,12 @@ pub fn list_image_models(
 
 /// What one picture is expected to cost ("about $0.04"), shown before anything is made.
 #[tauri::command]
-pub fn estimate_image_cost(
+pub async fn estimate_image_cost(
     services: State<'_, Services>,
     provider_id: String,
     model: String,
 ) -> Result<String, ApiError> {
-    Ok(services.providers.estimate_image(&provider_id, &model)?)
+    Ok(services.providers.estimate_image(&provider_id, &model).await?)
 }
 
 /// Makes a picture from a description (paid, sent to the cloud provider) and adds it to the chat.
@@ -2065,6 +2071,14 @@ pub fn remove_speech_model() -> Result<onyx_core::speech::SpeechStatus, ApiError
     let dir = app_dir()?;
     onyx_core::speech::remove_model(&dir)?;
     Ok(onyx_core::speech::status(&dir))
+}
+
+#[cfg(not(client_only))]
+/// The microphone button was pressed: on Linux, the next microphone request in the next few seconds is allowed
+/// (see `mic.rs`). Elsewhere the system asks the person itself, so this does nothing there.
+#[tauri::command]
+pub fn arm_microphone() {
+    crate::mic::arm();
 }
 
 #[cfg(not(client_only))]

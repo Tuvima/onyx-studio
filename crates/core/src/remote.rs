@@ -176,6 +176,16 @@ pub fn check_cloud(app: &Path, caller: Caller) -> Result<()> {
     }
 }
 
+/// Refuses "Allow" on a picture card (paid, with the owner's keys) from a paired device the owner didn't allow
+/// to use this PC's cloud models: otherwise such a device could spend the owner's money by approving a picture
+/// in one of the owner's replies. "Don't allow" is always accepted; other tools are unaffected.
+pub fn check_card_answer(app: &Path, caller: Caller, tool: &str, d: crate::tools::Decision) -> Result<()> {
+    if tool == "make_picture" && d != crate::tools::Decision::Deny {
+        return check_cloud(app, caller);
+    }
+    Ok(())
+}
+
 /// The options for a chat request from `caller`: paid tools (pictures) are switched off for a paired device
 /// that may not use the cloud models, so the model isn't even offered them.
 pub fn options_for(
@@ -1934,6 +1944,11 @@ mod tests {
         // Pictures (paid): refused for a device until the owner allows it; the owner is never refused.
         assert!(check_cloud(dir.path(), device).is_err());
         assert!(check_cloud(dir.path(), Caller::Owner).is_ok());
+        use crate::tools::Decision;
+        assert!(check_card_answer(dir.path(), device, "make_picture", Decision::Once).is_err());
+        assert!(check_card_answer(dir.path(), device, "make_picture", Decision::Deny).is_ok());
+        assert!(check_card_answer(dir.path(), device, "calculator", Decision::Once).is_ok());
+        assert!(check_card_answer(dir.path(), Caller::Owner, "make_picture", Decision::Once).is_ok());
         assert!(options_for(dir.path(), device, Default::default()).unwrap().no_paid_tools);
         assert!(!options_for(dir.path(), Caller::Owner, Default::default()).unwrap().no_paid_tools);
         save_devices_cloud(dir.path(), true).unwrap();

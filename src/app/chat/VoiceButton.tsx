@@ -29,15 +29,21 @@ export function VoiceButton({ onText }: { onText: (text: string) => void }) {
   const rec = useRef<Recording | null>(null);
   const pressedAt = useRef<number | null>(null);
   const stopping = useRef(false);
+  // Let go while the microphone was still starting (a long hold): stop as soon as it has started.
+  const releasedWhileStarting = useRef(false);
+  const alive = useRef(true);
 
   useEffect(() => {
     let off: (() => void) | undefined;
     void onProgress((p) => {
       if (p.job === "speech") setPercent(p.total > 0 ? Math.round((p.done / p.total) * 100) : null);
     }).then((u) => (off = u));
+    alive.current = true;
     return () => {
+      alive.current = false;
       off?.();
       rec.current?.cancel();
+      rec.current = null;
     };
   }, []);
 
@@ -45,9 +51,20 @@ export function VoiceButton({ onText }: { onText: (text: string) => void }) {
 
   async function begin() {
     setError(null);
+    releasedWhileStarting.current = false;
     try {
-      rec.current = await startRecording();
+      const r = await startRecording();
+      if (!alive.current) {
+        // The chat closed while the microphone was starting: turn it off at once.
+        r.cancel();
+        return;
+      }
+      rec.current = r;
       setPhase("recording");
+      if (releasedWhileStarting.current) {
+        releasedWhileStarting.current = false;
+        void finish();
+      }
     } catch (e) {
       setError(micErrorMessage(e));
     }
@@ -90,7 +107,10 @@ export function VoiceButton({ onText }: { onText: (text: string) => void }) {
   function release() {
     const at = pressedAt.current;
     pressedAt.current = null;
-    if (at !== null && Date.now() - at > HOLD_MS && phase !== "idle") void finish();
+    if (at === null || Date.now() - at <= HOLD_MS) return;
+    // A hold: stop listening now, or as soon as the microphone has started.
+    if (rec.current) void finish();
+    else releasedWhileStarting.current = true;
   }
 
   async function download() {

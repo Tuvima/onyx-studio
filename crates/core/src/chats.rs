@@ -2264,7 +2264,7 @@ impl ChatService {
             });
         }
         // Checked first, with no disk access: a call that can never run is not worth a question.
-        let prepared = match tools::prepare(call, settings) {
+        let mut prepared = match tools::prepare(call, settings) {
             Ok(p) => p,
             Err(why) => return Some((ToolStatus::Failed, why, Vec::new())),
         };
@@ -2274,6 +2274,19 @@ impl ChatService {
         let is_picture = prepared.tool == tools::Tool::MakePicture;
         if is_picture && !paid_ok {
             return Some((ToolStatus::Failed, crate::remote::DEVICES_CLOUD_REFUSED.to_string(), Vec::new()));
+        }
+        if is_picture {
+            // The card's cost: the checked table, or the provider's own price list (OpenRouter), before asking.
+            let cost = self
+                .providers
+                .estimate_image(&settings.image_provider, &settings.image_model)
+                .await
+                .unwrap_or_else(|_| crate::images::PRICE_NOT_CONFIRMED.to_string());
+            let prompt = serde_json::from_str::<serde_json::Value>(&call.arguments)
+                .ok()
+                .and_then(|v| v.get("prompt").and_then(|p| p.as_str().map(|p| p.trim().to_string())))
+                .unwrap_or_default();
+            prepared.summary = tools::picture_summary_with_cost(settings, &prompt, &cost);
         }
         if !self.approvals.is_always(chat_id, &call.name) {
             let waiting = self.approvals.ask(chat_id, &call.id, &call.name, &prepared.summary, &call.arguments, None);
@@ -4583,7 +4596,7 @@ mod picture_tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfakepicture";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x04\x00\x00\x00\x04\x00\x08\x06\x00\x00\x00fakepicture";
 
     struct Rig {
         dir: tempfile::TempDir,
@@ -4618,7 +4631,7 @@ mod picture_tests {
                 .with_settings_source(|_| ToolSettings {
                     make_picture: true,
                     image_provider: "openai".into(),
-                    image_model: "gpt-image-1".into(),
+                    image_model: "gpt-image-2.6-flare".into(),
                     ..Default::default()
                 }),
         );
@@ -4653,7 +4666,7 @@ mod picture_tests {
     #[tokio::test]
     async fn make_a_picture_stores_it_as_a_chat_attachment() {
         let r = rig().await;
-        let answer = r.svc.make_picture(&r.chat_id, "a red fox", "openai", "gpt-image-1").await.unwrap();
+        let answer = r.svc.make_picture(&r.chat_id, "a red fox", "openai", "gpt-image-2.6-flare").await.unwrap();
         let Part::Image { file, mime } = &answer.parts[0] else { panic!("no picture") };
         assert_eq!(mime, "image/png");
         assert!(file.starts_with(&format!("attachments/{}/", r.chat_id)), "{file}");
@@ -4664,7 +4677,7 @@ mod picture_tests {
         assert_eq!(answer.model.as_ref().unwrap().provider, "openai");
         // A model that isn't a picture model, and an empty description, are refused before anything is sent.
         assert!(r.svc.make_picture(&r.chat_id, "x", "openai", "gpt-4o").await.is_err());
-        assert!(r.svc.make_picture(&r.chat_id, "  ", "openai", "gpt-image-1").await.is_err());
+        assert!(r.svc.make_picture(&r.chat_id, "  ", "openai", "gpt-image-2.6-flare").await.is_err());
         assert_eq!(image_requests(&r.server).await, 1);
     }
 
@@ -4692,7 +4705,7 @@ mod picture_tests {
     #[tokio::test]
     async fn a_picture_can_be_read_back_but_nothing_else_can() {
         let r = rig().await;
-        let answer = r.svc.make_picture(&r.chat_id, "a red fox", "openai", "gpt-image-1").await.unwrap();
+        let answer = r.svc.make_picture(&r.chat_id, "a red fox", "openai", "gpt-image-2.6-flare").await.unwrap();
         let Part::Image { file, .. } = &answer.parts[0] else { panic!() };
         let got = read_attachment(r.dir.path(), &r.chat_id, file).unwrap();
         assert_eq!(got.mime, "image/png");
@@ -4715,7 +4728,7 @@ mod picture_tests {
         assert!(att.is_empty());
         assert_eq!(image_requests(&r.server).await, 0);
         let asking = cards.lock().unwrap().iter().find(|c| c.status == ToolStatus::Asking).cloned().unwrap();
-        assert!(asking.summary.contains("about $0.04") && asking.summary.contains("paid"), "{}", asking.summary);
+        assert!(asking.summary.contains(crate::images::PRICE_NOT_CONFIRMED) && asking.summary.contains("paid"), "{}", asking.summary);
 
         // Allowed once: the picture is made and handed back as an attachment.
         let em = emitter(&r.svc, Decision::Once, &cards);

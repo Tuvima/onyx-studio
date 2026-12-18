@@ -107,6 +107,11 @@ pub trait Provider: Send + Sync {
             "This provider doesn't make pictures.".into(),
         ))
     }
+    /// The provider's own price for one picture, when it publishes one through its API (OpenRouter). `None`
+    /// means "use the checked table in `images.rs`".
+    async fn image_price(&self, _key: &str, _model: &str) -> Option<f64> {
+        None
+    }
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
@@ -289,10 +294,15 @@ impl ProviderService {
         Ok(crate::images::image_models(&self.list_providers()?))
     }
 
-    /// The expected cost label ("about $0.04") of one picture, shown before anything is made.
-    pub fn estimate_image(&self, id: &str, model: &str) -> Result<String> {
+    /// The expected cost label ("about $0.04", or "price not confirmed — check your provider") of one picture,
+    /// shown before anything is made: the checked table, or the provider's own list (OpenRouter).
+    pub async fn estimate_image(&self, id: &str, model: &str) -> Result<String> {
         let conn = self.image_connection(id, model)?;
-        Ok(crate::images::cost_label(crate::images::price_for(conn.kind, model)))
+        if let Some(p) = crate::images::price_for(conn.kind, model) {
+            return Ok(crate::images::cost_label(Some(p)));
+        }
+        let (provider, key) = self.resolve(id)?;
+        Ok(crate::images::cost_label(provider.image_price(&key, model).await))
     }
 
     fn image_connection(&self, id: &str, model: &str) -> Result<ProviderConnection> {

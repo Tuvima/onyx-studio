@@ -1,3 +1,4 @@
+import { armMicrophone } from "../api";
 import { MAX_SECONDS, samplesToBase64, toSpeechSamples } from "./pcm";
 
 /** A microphone recording in progress. The sound stays on this computer. */
@@ -22,11 +23,22 @@ export async function startRecording(): Promise<Recording> {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     throw new Error("This computer's web view can't use the microphone.");
   }
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-  const ctx = new AudioContext();
-  const source = ctx.createMediaStreamSource(stream);
-  // A script processor is old but needs no extra file, which keeps the app's strict content rules.
-  const node = ctx.createScriptProcessor(4096, 1, 1);
+  // Linux only allows the microphone right after the button is pressed; elsewhere this does nothing.
+  await armMicrophone();
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false });
+  let ctx: AudioContext;
+  let source: MediaStreamAudioSourceNode;
+  let node: ScriptProcessorNode;
+  try {
+    ctx = new AudioContext();
+    source = ctx.createMediaStreamSource(stream);
+    // A script processor is old but needs no extra file, which keeps the app's strict content rules.
+    node = ctx.createScriptProcessor(4096, 1, 1);
+  } catch (e) {
+    // Never leave the microphone on when listening couldn't start.
+    stream.getTracks().forEach((t) => t.stop());
+    throw e;
+  }
   const chunks: Float32Array[] = [];
   let samples = 0;
   const limit = ctx.sampleRate * MAX_SECONDS;

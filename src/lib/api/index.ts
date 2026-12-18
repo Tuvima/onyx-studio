@@ -160,6 +160,7 @@ const LOCAL_ONLY = new Set([
   "download_speech_model",
   "remove_speech_model",
   "transcribe_audio",
+  "arm_microphone",
   "save_binary_file",
 ]);
 
@@ -2630,6 +2631,16 @@ export async function removeSpeechModel(): Promise<SpeechStatus> {
 }
 
 /** Turns a recording (16 kHz mono 16-bit samples, base64) into text on this computer. Maps to `transcribe_audio`. */
+/** Tells this computer the microphone button was pressed (Linux allows the next microphone request only then). */
+export async function armMicrophone(): Promise<void> {
+  if (!isTauri() || isMobile()) return;
+  try {
+    await invoke<void>("arm_microphone");
+  } catch {
+    // An older app without the command: the system decides on its own.
+  }
+}
+
 export async function transcribeAudio(pcm: string, language?: string): Promise<string> {
   return invoke<string>("transcribe_audio", { pcm, language: language ?? null });
 }

@@ -105,6 +105,12 @@ describe("the Python card (P42)", () => {
     expect(await screen.findByText("The code can't see any of your files.")).toBeTruthy();
   });
 
+  it("a picture card (paid) offers no \"Always allow\" either", () => {
+    renderWithProviders(<ToolCard summary="Make a picture (about $0.039, paid) with gemini-2.5-flash-image from gemini" name="make_picture" args={JSON.stringify({ prompt: "a fox" })} status="asking" callId="k" chatId="c" onAnswer={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Always allow for this chat" })).toBeNull();
+  });
+
   it("warns about hidden characters and shows each one in the code", () => {
     const sneaky = "print('hi')\u202E # \u200Bx\uFEFF";
     renderWithProviders(<ToolCard summary="Run this Python code" name="run_python" args={JSON.stringify({ code: sneaky })} status="asking" callId="k" chatId="c" onAnswer={vi.fn()} />);

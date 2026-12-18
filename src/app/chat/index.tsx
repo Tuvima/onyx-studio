@@ -612,7 +612,6 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             onSelectBranch={(id) => void showVersion(id)}
             busy={generating}
             focusId={focusId}
-            chatId={chatId}
             onToolAnswer={(callId, decision) => {
               if (!chatId) return;
               // P42: the screen that allows a Python card runs it (a phone runs it on the phone), and only the

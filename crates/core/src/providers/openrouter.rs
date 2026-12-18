@@ -34,6 +34,10 @@ impl Provider for OpenRouter {
         crate::images::openrouter(&self.client, &self.base, key, model, prompt).await
     }
 
+    async fn image_price(&self, key: &str, model: &str) -> Option<f64> {
+        crate::images::openrouter_price(&self.client, &self.base, key, model).await
+    }
+
     async fn list_models(&self, key: &str) -> Result<Vec<CloudModel>> {
         // The model list is public, so the key is checked on its own first.
         get_json(

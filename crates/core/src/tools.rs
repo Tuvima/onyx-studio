@@ -87,7 +87,7 @@ pub struct ToolSettings {
     pub current_time: bool,
     /// P44: lets the AI ask for a picture from a cloud model (paid). Needs a picture model below.
     pub make_picture: bool,
-    /// The connection and model used for pictures (for example `openai` and `gpt-image-1`).
+    /// The connection and model used for pictures (for example `gemini` and `gemini-2.5-flash-image`).
     pub image_provider: String,
     pub image_model: String,
     /// Run Python code in the sandbox (no internet, no files unless a folder is picked for the chat).
@@ -561,6 +561,11 @@ pub fn prepare(call: &ToolCall, s: &ToolSettings) -> std::result::Result<Prepare
 pub fn picture_summary(s: &ToolSettings, prompt: &str) -> String {
     let kind = crate::images::kind_from_id(&s.image_provider);
     let cost = crate::images::cost_label(kind.and_then(|k| crate::images::price_for(k, &s.image_model)));
+    picture_summary_with_cost(s, prompt, &cost)
+}
+
+/// The card's sentence for a picture with a cost worked out elsewhere (for example OpenRouter's live price).
+pub fn picture_summary_with_cost(s: &ToolSettings, prompt: &str, cost: &str) -> String {
     let shown: String = prompt.chars().take(200).collect();
     format!(
         "Make a picture ({cost}, paid) with {} from {}. Your description is sent to the cloud: \u{201c}{shown}\u{201d}",
@@ -1464,11 +1469,11 @@ mod picture_tool_tests {
         let mut s = ToolSettings { make_picture: true, ..Default::default() };
         assert!(enabled_specs(&s).is_empty(), "no picture model chosen: not offered");
         assert!(prepare(&call("a fox"), &s).is_err());
-        s.image_provider = "openai".into();
-        s.image_model = "gpt-image-1".into();
+        s.image_provider = "gemini".into();
+        s.image_model = "gemini-2.5-flash-image".into();
         assert_eq!(enabled_specs(&s).iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["make_picture"]);
         let p = prepare(&call("a fox"), &s).unwrap();
-        assert!(p.summary.contains("about $0.04") && p.summary.contains("paid") && p.summary.contains("cloud"), "{}", p.summary);
+        assert!(p.summary.contains("about $0.039") && p.summary.contains("paid") && p.summary.contains("cloud"), "{}", p.summary);
         assert!(prepare(&call("  "), &s).is_err());
         s.make_picture = false;
         assert!(enabled_specs(&s).is_empty());

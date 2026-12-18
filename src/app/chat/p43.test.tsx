@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../../App";
 import * as api from "../../lib/api";
@@ -10,6 +10,7 @@ import { usePrefs } from "./prefs";
 import { speakable } from "../../lib/voice/readAloud";
 import { samplesToBase64, toSpeechSamples } from "../../lib/voice/pcm";
 import { MessageList } from "./MessageList";
+import { startRecording } from "../../lib/voice/recorder";
 
 vi.mock("../../lib/voice/recorder", () => ({
   startRecording: vi.fn(async () => ({ stop: async () => "UENN", cancel: () => {} })),
@@ -40,6 +41,23 @@ describe("P43: speaking instead of typing", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Stop and turn/ }));
     await waitFor(() => expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("remind me to buy milk and eggs"));
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("a hold let go while the microphone is still starting stops it as soon as it starts", async () => {
+    vi.spyOn(api, "getSpeechStatus").mockResolvedValue(ready);
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue("hello");
+    let started!: (r: { stop: () => Promise<string>; cancel: () => void }) => void;
+    const stop = vi.fn(async () => "UENN");
+    vi.mocked(startRecording).mockImplementationOnce(() => new Promise((res) => (started = res)));
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    renderWithProviders(<Composer {...baseProps} onSend={() => {}} />);
+    const mic = await screen.findByRole("button", { name: "Speak instead of typing" });
+    await userEvent.pointer({ keys: "[MouseLeft>]", target: mic });
+    now.mockReturnValue(2_000); // held for a second, let go before the system said yes
+    fireEvent.pointerUp(mic);
+    started({ stop, cancel: () => {} });
+    await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(transcribe).toHaveBeenCalledWith("UENN"));
   });
 
   it("offers the one-time model download first and says nothing leaves the computer", async () => {

@@ -78,6 +78,37 @@ pub async fn download_model(app: &Path, progress: ProgressFn<'_>) -> Result<()> 
     .await
 }
 
+/// True for Hugging Face's own addresses (`huggingface.co`, its subdomains and `*.hf.co`, where its files are
+/// stored). The download may be redirected only there.
+pub fn is_hf_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "huggingface.co" || h.ends_with(".huggingface.co") || h == "hf.co" || h.ends_with(".hf.co")
+}
+
+/// A client for the model download that follows redirects only to Hugging Face (or, in tests, the same host it
+/// started on), over HTTPS when it started on HTTPS, and at most five times.
+fn download_client(start: &str) -> Result<reqwest::Client> {
+    let start = reqwest::Url::parse(start).map_err(|_| OnyxError::Invalid("The download address isn't valid.".into()))?;
+    let (start_host, start_https) = (start.host_str().unwrap_or("").to_string(), start.scheme() == "https");
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        let url = attempt.url();
+        let host = url.host_str().unwrap_or("");
+        let host_ok = is_hf_host(host) || host == start_host;
+        let scheme_ok = url.scheme() == "https" || (!start_https && url.scheme() == "http");
+        if attempt.previous().len() >= 5 {
+            attempt.error("too many redirects")
+        } else if host_ok && scheme_ok {
+            attempt.follow()
+        } else {
+            attempt.error("the speech model download was sent somewhere other than Hugging Face")
+        }
+    });
+    Ok(reqwest::Client::builder()
+        .user_agent(format!("OnyxStudio/{}", env!("CARGO_PKG_VERSION")))
+        .redirect(policy)
+        .build()?)
+}
+
 pub(crate) async fn download_checked(
     app: &Path,
     base: &str,
@@ -103,7 +134,7 @@ pub(crate) async fn download_checked(
         bytes,
         "Downloading the speech model…",
     ));
-    let client = crate::release::http_client()?;
+    let client = download_client(&url)?;
     let resp = client
         .get(&url)
         .send()
@@ -131,7 +162,10 @@ pub(crate) async fn download_checked(
                     break;
                 }
                 hasher.update(&c);
-                file.write_all(&c).await?;
+                if let Err(e) = file.write_all(&c).await {
+                    failed = Some(e.into());
+                    break;
+                }
                 progress(Progress::new(
                     "speech",
                     "download",
@@ -146,7 +180,9 @@ pub(crate) async fn download_checked(
             }
         }
     }
-    file.flush().await?;
+    if let Err(e) = file.flush().await {
+        failed.get_or_insert(e.into());
+    }
     drop(file);
     if failed.is_none() && done != bytes {
         failed = Some(OnyxError::Invalid(
@@ -349,6 +385,43 @@ mod tests {
             .unwrap_err();
             assert_eq!(e.code(), "invalid");
             assert!(!model_path(dir.path()).exists());
+        }
+    }
+
+    /// The download follows Hugging Face's redirects to its file storage, but never to another host; the
+    /// partial file is deleted.
+    #[tokio::test]
+    async fn the_download_is_never_redirected_away_from_hugging_face() {
+        let elsewhere = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 4096]))
+            .mount(&elsewhere)
+            .await;
+        let server = MockServer::start().await;
+        // `localhost` is another host name than the `127.0.0.1` the download started on.
+        let away = format!("http://localhost:{}/x.bin", elsewhere.address().port());
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let e = download_checked(dir.path(), &server.uri(), &sha(&[7u8; 4096]), 4096, &|_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "network", "{e}");
+        assert!(elsewhere.received_requests().await.unwrap().is_empty(), "nothing was fetched elsewhere");
+        assert!(!model_path(dir.path()).exists());
+        assert!(!dir.path().join("speech/ggml-base.bin.part").exists());
+        for (h, ok) in [
+            ("huggingface.co", true),
+            ("cdn-lfs.huggingface.co", true),
+            ("cas-bridge.xethub.hf.co", true),
+            ("HF.CO", true),
+            ("evilhuggingface.co", false),
+            ("huggingface.co.evil.com", false),
+            ("hf.co.example", false),
+        ] {
+            assert_eq!(is_hf_host(h), ok, "{h}");
         }
     }
 

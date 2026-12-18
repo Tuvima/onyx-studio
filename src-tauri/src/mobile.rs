@@ -207,6 +207,7 @@ mod tests {
             "download_speech_model",
             "remove_speech_model",
             "transcribe_audio",
+            "arm_microphone",
             // A desktop save dialog; phones share the picture instead.
             "save_binary_file",
         ] {
