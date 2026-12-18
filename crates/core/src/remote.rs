@@ -1678,6 +1678,8 @@ mod tests {
                         model: "m".into(),
                     },
                     messages: vec![],
+                    other_messages: vec![],
+                    instruction_id: None,
                 },
             )
             .unwrap()

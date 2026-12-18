@@ -1,10 +1,71 @@
 import { useState } from "react";
-import { ArrowLeft, Check, ChevronDown, Cpu, HardDrive, MemoryStick, MoreHorizontal, Pause } from "lucide-react";
-import { isMobile } from "../../lib/api";
-import type { DriveInfo, HardwareReport } from "../../lib/api";
-import { Badge, Button, Menu, Progress, Select, cx, downloadDetails, formatBytes } from "../../components";
-import { ABILITY_LABELS, FIT_LABELS, SOURCE_LABELS } from "./modelRows";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, Check, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, MoreHorizontal, Pause } from "lucide-react";
+import { getHfDetails, getPackFits, isMobile } from "../../lib/api";
+import type { DriveInfo, FitBadge, HardwareReport, PackFit } from "../../lib/api";
+import { Badge, Button, Menu, Progress, SafeMarkdown, cx, downloadDetails, formatBytes, useLinkPrompt } from "../../components";
+import { AbilityChip } from "./AbilityChip";
+import { FIT_LABELS, SOURCE_LABELS, chipAbilities } from "./modelRows";
 import type { ModelRow } from "./modelRows";
+
+const HF = "https://huggingface.co";
+
+/** Fit dots for the version list: colour plus a sentence, never colour alone. */
+const DOT: Record<FitBadge, { colour: string; words: string }> = {
+  "fits-gpu": { colour: "bg-ok", words: "Fits on your graphics card" },
+  "ram-help": { colour: "bg-ember-300", words: "Runs with RAM help (slower)" },
+  "wont-run": { colour: "bg-error", words: "Too big for this PC" },
+};
+
+/** "48,213" for counts, "48.2K" would hide detail, so keep the full number. */
+function count(n: number | null | undefined): string {
+  return n == null ? "–" : n.toLocaleString("en-US");
+}
+
+/** "35.1B parameters". */
+export function parameterText(n: number | null | undefined): string | null {
+  if (!n) return null;
+  return n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e11 ? 0 : 1).replace(/\.0$/, "")}B parameters` : `${Math.round(n / 1e6)}M parameters`;
+}
+
+/** The version list: one row per pack with its fit dot, size and a Recommended tag, and a key underneath. */
+export function VersionPicker({ packs, fits, value, onChange }: { packs: { file: string; quant: string; totalSize: number }[]; fits: PackFit[] | undefined; value: string; onChange: (file: string) => void }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div role="radiogroup" aria-label="Version" className="flex flex-col gap-1.5">
+        {packs.map((p) => {
+          const f = fits?.find((x) => x.file === p.file);
+          const dot = f ? DOT[f.fit.badge] : null;
+          const on = p.file === value;
+          return (
+            <button
+              key={p.file}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={`${p.quant}, ${formatBytes(p.totalSize)}${dot ? `, ${dot.words}` : ""}${f?.recommended ? ", recommended" : ""}`}
+              onClick={() => onChange(p.file)}
+              className={cx("flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border px-3 text-left text-stone-50", on ? "border-ember-500 bg-stone-850" : "border-stone-700 bg-transparent hover:bg-stone-850")}
+            >
+              <span aria-hidden="true" data-testid={`dot-${p.quant}`} data-fit={f?.fit.badge ?? "checking"} className={cx("size-3 shrink-0 rounded-full", dot ? dot.colour : "animate-pulse bg-stone-600")} />
+              <span className="font-semibold">{p.quant}</span>
+              <span className="text-[13px] text-text-secondary">{formatBytes(p.totalSize)}</span>
+              {f?.recommended ? <Badge tone="ember" className="ml-auto">Recommended</Badge> : null}
+            </button>
+          );
+        })}
+      </div>
+      <ul aria-label="Key" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-text-secondary">
+        {(Object.keys(DOT) as FitBadge[]).map((k) => (
+          <li key={k} className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className={cx("inline-block size-2.5 rounded-full", DOT[k].colour)} />
+            {DOT[k].words}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 const FIT_TONE = { "fits-gpu": "ok", "ram-help": "warn", "wont-run": "error" } as const;
 
@@ -72,14 +133,25 @@ export interface DetailProps {
 /** The right-hand pane: this PC, the model, the download card, what it can do, technical details. */
 export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack }: DetailProps) {
   const [tech, setTech] = useState(false);
+  const [showCard, setShowCard] = useState(false);
+  const { openLink, dialog: linkDialog } = useLinkPrompt();
+  const repo = r.catalog?.repo ?? "";
+  // Neither query holds up the page: the version list and the facts fill in when they arrive.
+  const packFits = useQuery({ queryKey: ["pack-fits", r.id], queryFn: () => getPackFits(r.id), enabled: !!r.catalog, staleTime: 60_000 });
+  const hf = useQuery({ queryKey: ["hf-details", repo], queryFn: () => getHfDetails(repo), enabled: repo !== "", staleTime: 60 * 60_000, retry: false });
+  const info = hf.data?.info ?? null;
   const packs = r.catalog?.packs ?? [];
   const pack = packs.find((p) => p.file === packFile) ?? packs[0];
-  const params = parametersOf(r);
+  const params = parameterText(info?.parameters) ?? parametersOf(r);
+  const task = info?.task ?? r.catalog?.task ?? null;
+  const baseModel = info?.baseModel ?? r.catalog?.baseModel ?? null;
+  const chips = chipAbilities(r.abilities, info?.abilities);
   const downloading = r.state === "downloading" || r.state === "paused";
   const dl = r.download;
 
   return (
     <article aria-label={r.name} className="flex min-w-0 flex-col gap-5 p-5 md:p-7">
+      {linkDialog}
       {onBack ? (
         <div className="min-[900px]:hidden">
           <Button variant="ghost" size="sm" onClick={onBack} leading={<ArrowLeft size={14} aria-hidden="true" />}>
@@ -100,14 +172,29 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
         </div>
       </header>
 
+      {task || chips.length > 0 || baseModel ? (
+        <ul aria-label="Tags" className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0">
+          {task ? (
+            <li>
+              <span className="inline-block rounded-full border border-stone-700 px-2.5 py-0.5 text-xs text-stone-50">{task}</span>
+            </li>
+          ) : null}
+          {chips.map((a) => (
+            <AbilityChip key={a} ability={a} />
+          ))}
+          {baseModel ? (
+            <li>
+              <button type="button" onClick={() => openLink(`${HF}/${baseModel}`)} className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border-0 bg-transparent p-0 px-1 text-xs text-text-secondary hover:text-stone-50">
+                Base <span className="text-ember-400">{baseModel}</span>
+              </button>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
+
       <section aria-label="Download" className="flex flex-col gap-3.5 rounded-xl border border-stone-850 bg-stone-900 p-4">
         {r.catalog && packs.length > 0 && !r.local && !downloading ? (
-          <Select
-            label="Version"
-            value={pack?.file ?? ""}
-            onChange={onPack}
-            options={packs.map((p) => ({ value: p.file, label: `${p.quant} · ${formatBytes(p.totalSize)}` }))}
-          />
+          <VersionPicker packs={packs} fits={packFits.data} value={pack?.file ?? ""} onChange={onPack} />
         ) : null}
 
         {r.fit ? (
@@ -183,14 +270,58 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
       <section aria-label="What it can do" className="flex flex-col gap-2.5">
         <h3 className="m-0 text-base font-semibold text-stone-50">What it can do</h3>
         {r.catalog?.description ? <p className="m-0 leading-relaxed text-stone-200">{r.catalog.description}</p> : null}
-        <ul aria-label="Abilities" className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-          {r.abilities.map((a) => (
-            <li key={a} className="rounded-full bg-stone-850 px-2.5 py-0.5 text-xs text-stone-200">
-              {ABILITY_LABELS[a]}
-            </li>
-          ))}
-        </ul>
       </section>
+
+      {repo ? (
+        <section aria-label="On Hugging Face" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="m-0 text-base font-semibold text-stone-50">On Hugging Face</h3>
+            <Button variant="ghost" size="sm" onClick={() => openLink(`${HF}/${repo}`)} leading={<ExternalLink size={14} aria-hidden="true" />}>
+              Open on Hugging Face
+            </Button>
+          </div>
+          <button type="button" onClick={() => openLink(`${HF}/${repo}`)} className="inline-flex min-h-9 cursor-pointer items-center self-start border-0 bg-transparent p-0 text-[13px] text-ember-400 hover:text-ember-300">
+            {repo}
+          </button>
+          {hf.isLoading ? <span className="text-[13px] text-text-secondary">Loading the latest from Hugging Face…</span> : null}
+          {hf.isError ? <span className="text-[13px] text-text-secondary">Hugging Face details aren&apos;t available right now (are you offline?). The description above comes from the model list.</span> : null}
+          {hf.data?.stale ? <span className="text-[13px] text-text-secondary">Showing details saved earlier, because Hugging Face can&apos;t be reached.</span> : null}
+          {info ? (
+            <dl aria-label="Hugging Face facts" className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+              <dt className="text-text-secondary">Downloads</dt>
+              <dd className="m-0 text-stone-50">{count(info.downloads)}</dd>
+              <dt className="text-text-secondary">Likes</dt>
+              <dd className="m-0 text-stone-50">{count(info.likes)}</dd>
+              <dt className="text-text-secondary">Last updated</dt>
+              <dd className="m-0 text-stone-50">{info.lastModified ? new Date(info.lastModified).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "–"}</dd>
+              <dt className="text-text-secondary">Licence</dt>
+              <dd className="m-0 text-stone-50">{info.license ?? "Not stated"}</dd>
+              <dt className="text-text-secondary">Size</dt>
+              <dd className="m-0 text-stone-50">{parameterText(info.parameters) ?? "Not stated"}</dd>
+              <dt className="text-text-secondary">Base model</dt>
+              <dd className="m-0 text-stone-50">{info.baseModel ?? "Not stated"}</dd>
+            </dl>
+          ) : null}
+          {hf.data?.card ? (
+            <>
+              <button
+                type="button"
+                aria-expanded={showCard}
+                onClick={() => setShowCard(!showCard)}
+                className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 self-start border-0 bg-transparent p-0 text-text-secondary hover:text-stone-50"
+              >
+                <ChevronDown size={14} aria-hidden="true" className={cx("transition-transform", !showCard && "-rotate-90")} />
+                Model card
+              </button>
+              {showCard ? (
+                <div aria-label="Model card" className="max-h-[480px] overflow-auto rounded-xl border border-stone-850 bg-stone-900 p-4 text-[13px]">
+                  <SafeMarkdown text={hf.data.card} base={`${HF}/${repo}/resolve/main/`} onLink={openLink} />
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </section>
+      ) : null}
 
       <section aria-label="Technical details" className="flex flex-col gap-2">
         <button

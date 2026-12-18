@@ -36,12 +36,31 @@ export const SOURCE_LABELS: Record<ModelSource, string> = {
   "added-by-me": "Added by me",
 };
 
+/** Hugging Face's own words for what a model can do (P28). */
 export const ABILITY_LABELS: Record<Ability, string> = {
   text: "Text",
-  pictures: "Sees images",
-  video: "Watches videos",
-  "long-documents": "Long documents",
+  pictures: "Vision",
+  video: "Video",
+  reasoning: "Reasoning",
+  tools: "Tools",
+  "long-documents": "Long context",
 };
+
+/** One plain sentence per chip, shown as its tooltip. */
+export const ABILITY_HELP: Record<Ability, string> = {
+  text: "Reads and writes text",
+  pictures: "Understands pictures you attach",
+  video: "Can watch short video clips you attach",
+  reasoning: "Thinks step by step before it answers, which helps with harder questions",
+  tools: "Can use tools, such as a calculator or search, when an app gives them to it",
+  "long-documents": "Can read very long documents and keep very long chats in mind",
+};
+
+/** The chips worth showing (every ability but plain text), in Hugging Face order, without repeats. */
+export function chipAbilities(...lists: (Ability[] | undefined)[]): Ability[] {
+  const all = new Set(lists.flatMap((l) => l ?? []));
+  return (Object.keys(ABILITY_LABELS) as Ability[]).filter((a) => a !== "text" && all.has(a));
+}
 
 export const FIT_LABELS: Record<FitBadge, string> = {
   "fits-gpu": "Fits on GPU",

@@ -67,11 +67,11 @@ describe("phone shell (390 px)", () => {
 
 describe("phone screens hide what only the PC does", () => {
   it("Settings offers only This phone and Cloud models", async () => {
-    expect(visibleTabs(true).map((t) => t.id)).toEqual(["phone", "cloud"]);
-    expect(visibleTabs(false).map((t) => t.id)).toEqual(["general", "sources", "power", "cloud", "devices", "computer"]);
+    expect(visibleTabs(true).map((t) => t.id)).toEqual(["phone", "instructions", "cloud"]);
+    expect(visibleTabs(false).map((t) => t.id)).toEqual(["general", "instructions", "sources", "power", "cloud", "devices", "computer"]);
     renderWithProviders(<SettingsPage />, "/settings?tab=power");
     const tabs = await screen.findByRole("navigation", { name: "Settings sections" });
-    expect(within(tabs).getAllByRole("link").map((l) => l.textContent)).toEqual(["This phone", "Cloud models"]);
+    expect(within(tabs).getAllByRole("link").map((l) => l.textContent)).toEqual(["This phone", "Instructions", "Cloud models"]);
     // an address pointing at a PC-only tab falls back to This phone
     expect(await screen.findByRole("heading", { name: "Your PC" })).toBeTruthy();
     expect(screen.queryByText(/start with the computer/i)).toBeNull();

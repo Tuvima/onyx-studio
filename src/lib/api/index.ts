@@ -29,6 +29,11 @@ import type {
   FfmpegStatus,
   Fit,
   Goal,
+  HfDetails,
+  PackFit,
+  BenchOutcome,
+  BenchEntry,
+  BenchShare,
   HardwareReport,
   InstallStatus,
   AdoptOutcome,
@@ -51,6 +56,8 @@ import type {
   UpdateState,
   SpeedResult,
 } from "./types";
+
+import type { ExportFormat, ExportedFile, Instruction, SearchHit } from "./types";
 
 export type * from "./types";
 
@@ -93,6 +100,7 @@ const LOCAL_ONLY = new Set([
   "get_setup_state",
   "save_setup_state",
   "pick_folder",
+  "save_export_file",
   "open_folder",
   "open_logs_folder",
   "cancel_move_models",
@@ -104,6 +112,15 @@ const LOCAL_ONLY = new Set([
   "scan_models_folder",
   "adopt_models",
   "check_official_model",
+  // P28: links open on this device; the speed share runs on the PC that owns the graphics card.
+  "open_external_url",
+  "start_bench",
+  "cancel_bench",
+  "prepare_bench_share",
+  // The "Don't ask again" link sites belong to this device (the host has no such remote command).
+  "get_trusted_link_sites",
+  "add_trusted_link_site",
+  "reset_trusted_link_sites",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -444,7 +461,9 @@ export const referenceCatalog: CatalogModel[] = [
     description: "Our pick for a 16 GB card: smart, fast, reads pictures and videos, and remembers very long chats.",
     source: "onyx-pick",
     repo: "jesdga/Qwen4-35B-A3B-Basalt",
-    abilities: ["text", "pictures", "video", "long-documents"],
+    abilities: ["text", "pictures", "video", "long-documents", "reasoning", "tools"],
+    task: "Image-Text-to-Text",
+    baseModel: "Qwen/Qwen4-35B-A3B",
     maxContext: 1_048_576,
     kind: "moe",
     packs: [pack("Qwen4-35B-A3B-NVFP4.basalt", QWEN4_BYTES, "NVFP4")],
@@ -998,6 +1017,51 @@ export async function getSpeedHistory(): Promise<SpeedResult[]> {
 const browserProjects: Project[] = [];
 const browserChats = new Map<string, Chat>();
 const browserChatListeners = new Set<(e: ChatEvent) => void>();
+/** Messages on branches that are not shown, by chat (the preview's copy of `otherMessages`). */
+const browserOther = new Map<string, Message[]>();
+let browserClock = 0;
+
+/** A time stamp that always moves forward, so versions of a message sort in the order they were made. */
+function tick(): string {
+  browserClock = Math.max(browserClock + 1, Date.now());
+  return new Date(browserClock).toISOString();
+}
+
+function withSiblings(chat: Chat): Chat {
+  const all = [...chat.messages, ...(browserOther.get(chat.id) ?? [])];
+  return {
+    ...chat,
+    messages: chat.messages.map((m) => {
+      const ids = all
+        .filter((x) => (x.parentId ?? null) === (m.parentId ?? null))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+        .map((x) => x.id);
+      return ids.length > 1 ? { ...m, siblings: ids } : { ...m };
+    }),
+  };
+}
+
+/** Shows the branch that holds `messageId` (the preview's version of `select_branch`). */
+function showBranch(chat: Chat, messageId: string): void {
+  if (chat.messages.some((m) => m.id === messageId)) return;
+  const all = [...chat.messages, ...(browserOther.get(chat.id) ?? [])];
+  const byId = new Map(all.map((m) => [m.id, m]));
+  const path: Message[] = [];
+  for (let m = byId.get(messageId); m && !path.includes(m); m = m.parentId ? byId.get(m.parentId) : undefined) path.unshift(m);
+  if (path.length === 0) throw new Error("That message isn't in this chat any more.");
+  for (;;) {
+    const last = path[path.length - 1];
+    const next = all
+      .filter((x) => (x.parentId ?? null) === last.id && !path.includes(x))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .pop();
+    if (!next) break;
+    path.push(next);
+  }
+  const ids = new Set(path.map((m) => m.id));
+  browserOther.set(chat.id, all.filter((m) => !ids.has(m.id)));
+  chat.messages = path;
+}
 let browserCounter = 0;
 
 function browserId(): string {
@@ -1086,7 +1150,7 @@ export async function getChat(id: string): Promise<Chat> {
   if (!isTauri()) {
     const c = browserChats.get(id);
     if (!c) throw new Error("That chat doesn't exist any more.");
-    return structuredClone(c);
+    return structuredClone(withSiblings(c));
   }
   return invoke<Chat>("get_chat", { id });
 }
@@ -1098,7 +1162,10 @@ export async function saveChat(chat: Chat): Promise<Chat> {
     const saved: Chat = chat.id
       ? { ...chat, updatedAt: stamp }
       : { ...chat, id: browserId(), createdAt: stamp, updatedAt: stamp };
-    browserChats.set(saved.id, structuredClone(saved));
+    const shown = new Set(saved.messages.map((m) => m.id));
+    const kept = [...(browserChats.get(saved.id)?.messages ?? []), ...(browserOther.get(saved.id) ?? [])].filter((m) => !shown.has(m.id));
+    browserOther.set(saved.id, structuredClone(kept));
+    browserChats.set(saved.id, structuredClone({ ...saved, messages: saved.messages.map((m) => ({ ...m, siblings: undefined })) }));
     return saved;
   }
   return invoke<Chat>("save_chat", { chat });
@@ -1136,7 +1203,6 @@ export async function sendMessage(chatId: string, parts: IncomingPart[], options
     if (!chat.messages.some((m) => m.role === "user") && (chat.title === "" || chat.title === "New chat")) {
       chat.title = titleFromMessage(text);
     }
-    const stamp = nowIso();
     chat.messages.push({
       id: browserId(),
       role: "user",
@@ -1144,20 +1210,11 @@ export async function sendMessage(chatId: string, parts: IncomingPart[], options
       model: null,
       stats: null,
       reasoning: null,
-      createdAt: stamp,
+      createdAt: tick(),
+      parentId: chat.messages.length ? chat.messages[chat.messages.length - 1].id : null,
     });
-    const reply = "This is a preview answer. Open the desktop app to chat with your AI.";
-    const messageId = browserId();
-    for (const word of reply.split(" ")) {
-      for (const h of browserChatListeners) h({ chatId, messageId, delta: `${word} `, reasoningDelta: "", done: false, stats: null, error: null });
-    }
-    const stats = { tokens: reply.split(" ").length, tokS: 200, ttftS: 0.1 };
-    for (const h of browserChatListeners) h({ chatId, messageId, delta: "", reasoningDelta: "", done: true, stats, error: null });
-    const message: Message = { id: messageId, role: "assistant", parts: [{ kind: "text", text: reply }], model: chat.model, stats, reasoning: null, createdAt: nowIso() };
-    chat.messages.push(message);
-    chat.updatedAt = nowIso();
     void options;
-    return message;
+    return browserAnswer(chat, chatId);
   }
   return invoke<Message>("send_message", { chatId, parts, options: options ?? null });
 }
@@ -1168,6 +1225,184 @@ export async function stopGeneration(chatId: string): Promise<void> {
     return;
   }
   return invoke<void>("stop_generation", { chatId });
+}
+
+/** The preview's streamed answer to the last message of the chat. */
+function browserAnswer(chat: Chat, chatId: string): Message {
+  const reply = "This is a preview answer. Open the desktop app to chat with your AI.";
+  const messageId = browserId();
+  for (const word of reply.split(" ")) {
+    for (const h of browserChatListeners) h({ chatId, messageId, delta: `${word} `, reasoningDelta: "", done: false, stats: null, error: null });
+  }
+  const stats = { tokens: reply.split(" ").length, tokS: 200, ttftS: 0.1 };
+  for (const h of browserChatListeners) h({ chatId, messageId, delta: "", reasoningDelta: "", done: true, stats, error: null });
+  const message: Message = { id: messageId, role: "assistant", parts: [{ kind: "text", text: reply }], model: chat.model, stats, reasoning: null, createdAt: tick(), parentId: chat.messages.length ? chat.messages[chat.messages.length - 1].id : null };
+  chat.messages.push(message);
+  chat.updatedAt = nowIso();
+  return message;
+}
+
+// ---- P31: edit, regenerate, branches, search, export ----
+
+/**
+ * Edits one of your messages: the new wording starts a new branch from that point and the answer is written
+ * again; the old branch is kept. Maps to `edit_message`.
+ */
+export async function editMessage(chatId: string, messageId: string, text: string, options?: ChatOptions): Promise<Message> {
+  if (!isTauri()) {
+    const chat = browserChats.get(chatId);
+    const old = chat?.messages.find((m) => m.id === messageId) ?? (browserOther.get(chatId) ?? []).find((m) => m.id === messageId);
+    if (!chat || !old || old.role !== "user") throw new Error("Only your own messages can be edited.");
+    if (!text.trim()) throw new Error("Type a message first.");
+    const all = [...chat.messages, ...(browserOther.get(chatId) ?? [])];
+    const mine: Message = { ...old, id: browserId(), parts: [{ kind: "text", text }, ...old.parts.filter((p) => p.kind !== "text")], createdAt: tick(), siblings: undefined };
+    const keep: Message[] = [];
+    for (let m = old.parentId ? all.find((x) => x.id === old.parentId) : undefined; m; m = m.parentId ? all.find((x) => x.id === m!.parentId) : undefined) keep.unshift(m);
+    const shown = new Set([...keep, mine].map((m) => m.id));
+    browserOther.set(chatId, all.filter((m) => !shown.has(m.id)));
+    chat.messages = [...keep, mine];
+    void options;
+    return browserAnswer(chat, chatId);
+  }
+  return invoke<Message>("edit_message", { chatId, messageId, text, options: options ?? null });
+}
+
+/** Writes another answer to the same question (a new alternative at that spot). Maps to `regenerate_message`. */
+export async function regenerateMessage(chatId: string, messageId: string, options?: ChatOptions): Promise<Message> {
+  if (!isTauri()) {
+    const chat = browserChats.get(chatId);
+    const all = [...(chat?.messages ?? []), ...(browserOther.get(chatId) ?? [])];
+    const old = all.find((m) => m.id === messageId);
+    if (!chat || !old || old.role !== "assistant" || !old.parentId) throw new Error("Only answers can be written again.");
+    const keep: Message[] = [];
+    for (let m = all.find((x) => x.id === old.parentId); m; m = m.parentId ? all.find((x) => x.id === m!.parentId) : undefined) keep.unshift(m);
+    const shown = new Set(keep.map((m) => m.id));
+    browserOther.set(chatId, all.filter((m) => !shown.has(m.id)));
+    chat.messages = keep;
+    void options;
+    return browserAnswer(chat, chatId);
+  }
+  return invoke<Message>("regenerate_message", { chatId, messageId, options: options ?? null });
+}
+
+/** Shows another branch (the one that holds this message). Nothing is deleted. Maps to `select_branch`. */
+export async function selectBranch(chatId: string, messageId: string): Promise<Chat> {
+  if (!isTauri()) {
+    const chat = browserChats.get(chatId);
+    if (!chat) throw new Error("That chat doesn't exist any more.");
+    showBranch(chat, messageId);
+    return structuredClone(withSiblings(chat));
+  }
+  return invoke<Chat>("select_branch", { chatId, messageId });
+}
+
+/** Searches every chat. Maps to `search_chats`. */
+export async function searchChats(query: string, limit = 50): Promise<SearchHit[]> {
+  if (!isTauri()) {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+    const hits: SearchHit[] = [];
+    for (const chat of browserChats.values()) {
+      for (const m of [...chat.messages, ...(browserOther.get(chat.id) ?? [])]) {
+        const text = m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("\n");
+        const low = text.toLowerCase();
+        if (!words.every((w) => low.includes(w))) continue;
+        const at = low.indexOf(words[0]);
+        hits.push({ chatId: chat.id, chatTitle: chat.title, messageId: m.id, role: m.role, before: text.slice(Math.max(0, at - 40), at), matched: text.slice(at, at + words[0].length), after: text.slice(at + words[0].length, at + words[0].length + 80), date: m.createdAt });
+      }
+    }
+    return hits.slice(0, limit);
+  }
+  return invoke<SearchHit[]>("search_chats", { query, limit });
+}
+
+/** A chat as a Markdown file or a print-friendly page. Maps to `export_chat`. */
+export async function exportChat(chatId: string, format: ExportFormat): Promise<ExportedFile> {
+  if (!isTauri()) {
+    const chat = browserChats.get(chatId);
+    if (!chat) throw new Error("That chat doesn't exist any more.");
+    const lines = chat.messages.map((m) => `## ${m.role === "user" ? "You" : "Assistant"}\n\n${m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")}\n`);
+    const body = `# ${chat.title}\n\n${lines.join("\n")}`;
+    return format === "markdown" ? { fileName: `${chat.title}.md`, mime: "text/markdown", content: body } : { fileName: `${chat.title}.html`, mime: "text/html", content: `<!doctype html><title>${chat.title}</title><pre>${body}</pre>` };
+  }
+  return invoke<ExportedFile>("export_chat", { chatId, format });
+}
+
+/**
+ * Asks where to save a file and writes it (computers only; a phone shares it instead). Returns the saved
+ * path, or null when cancelled. Always runs on this device. Maps to `save_export_file`.
+ */
+export async function saveExportFile(fileName: string, content: string): Promise<string | null> {
+  if (!isTauri() || isMobile()) throw new Error("Saving to a folder isn't available here.");
+  return invoke<string | null>("save_export_file", { fileName, content });
+}
+
+// ---- P32: saved instructions ----
+
+let browserInstructions: Instruction[] = [];
+
+/** All saved instructions. Maps to `list_instructions`. */
+export async function listInstructions(): Promise<Instruction[]> {
+  if (!isTauri()) return structuredClone(browserInstructions);
+  return invoke<Instruction[]>("list_instructions");
+}
+
+/** Saves an instruction (an empty id makes a new one; an unknown id is kept, which is how Undo works). Maps to `save_instruction`. */
+export async function saveInstruction(instruction: Instruction): Promise<Instruction> {
+  if (!isTauri()) {
+    if (!instruction.name.trim()) throw new Error("Give the instruction a name.");
+    const saved: Instruction = { ...instruction, id: instruction.id || browserId(), createdAt: instruction.createdAt || nowIso() };
+    browserInstructions = browserInstructions.some((i) => i.id === saved.id) ? browserInstructions.map((i) => (i.id === saved.id ? saved : i)) : [...browserInstructions, saved];
+    return structuredClone(saved);
+  }
+  return invoke<Instruction>("save_instruction", { instruction });
+}
+
+/** Deletes an instruction. Maps to `delete_instruction`. */
+export async function deleteInstruction(id: string): Promise<void> {
+  if (!isTauri()) {
+    browserInstructions = browserInstructions.filter((i) => i.id !== id);
+    return;
+  }
+  return invoke<void>("delete_instruction", { id });
+}
+
+/** Makes a copy of an instruction. Maps to `duplicate_instruction`. */
+export async function duplicateInstruction(id: string): Promise<Instruction> {
+  if (!isTauri()) {
+    const i = browserInstructions.find((x) => x.id === id);
+    if (!i) throw new Error("That instruction doesn't exist.");
+    return saveInstruction({ ...i, id: "", name: `${i.name} copy`, createdAt: "" });
+  }
+  return invoke<Instruction>("duplicate_instruction", { id });
+}
+
+/** One instruction as a shareable `.onyx-instructions.json` file. Maps to `export_instruction`. */
+export async function exportInstruction(id: string): Promise<ExportedFile> {
+  if (!isTauri()) {
+    const i = browserInstructions.find((x) => x.id === id);
+    if (!i) throw new Error("That instruction doesn't exist.");
+    const { name, text, defaultModel, thinking } = i;
+    return { fileName: `${name}.onyx-instructions.json`, mime: "application/json", content: JSON.stringify({ format: "onyx-instructions", version: 1, instructions: [{ name, text, defaultModel, thinking }] }, null, 2) };
+  }
+  return invoke<ExportedFile>("export_instruction", { id });
+}
+
+/** Adds the instructions in a shared file (checked first; nothing in it is run). Maps to `import_instructions`. */
+export async function importInstructions(content: string): Promise<Instruction[]> {
+  if (!isTauri()) {
+    let parsed: { format?: string; version?: number; instructions?: Array<{ name?: string; text?: string }> };
+    try {
+      parsed = JSON.parse(content);
+    } catch {
+      throw new Error("That isn't an Onyx Studio instructions file.");
+    }
+    if (parsed.format !== "onyx-instructions" || parsed.version !== 1 || !Array.isArray(parsed.instructions) || parsed.instructions.length === 0) throw new Error("That isn't an Onyx Studio instructions file.");
+    const saved: Instruction[] = [];
+    for (const i of parsed.instructions) saved.push(await saveInstruction({ id: "", name: String(i.name ?? ""), text: String(i.text ?? "") }));
+    return saved;
+  }
+  return invoke<Instruction[]>("import_instructions", { content });
 }
 
 // ---- P15: cloud providers ----
@@ -1615,4 +1850,118 @@ export async function adoptModels(folder: string, ids?: string[]): Promise<unkno
 export async function checkOfficialModel(id: string): Promise<boolean | null> {
   if (!isTauri()) return null;
   return invoke<boolean | null>("check_official_model", { id });
+}
+
+// ---- P28: model details, links and speed sharing ----
+
+/** The fit of every version of a model for this PC. Maps to `get_pack_fits`; the screen never waits on it. */
+export async function getPackFits(modelId: string): Promise<PackFit[]> {
+  if (!isTauri()) {
+    const model = referenceCatalog.find((m) => m.id === modelId) ?? referenceCatalog[0];
+    const base = referenceFits[model.id] ?? referenceFits["Qwen3.8-27B"];
+    // Sample dots: small versions fit the card, middle ones need RAM, huge ones won't run.
+    const badge = (bytes: number) => (bytes <= 14e9 ? "fits-gpu" : bytes <= 60e9 ? "ram-help" : "wont-run");
+    return model.packs.map((p, i) => ({ file: p.file, quant: p.quant, totalSize: p.totalSize, fit: { ...base, badge: badge(p.totalSize) } as Fit, recommended: i === 0 }));
+  }
+  return invoke<PackFit[]>("get_pack_fits", { modelId });
+}
+
+/** Downloads, likes, licence and model card from Hugging Face (kept 24 h). Maps to `get_hf_details`. */
+export async function getHfDetails(repo: string): Promise<HfDetails> {
+  if (!isTauri()) {
+    return {
+      info: {
+        repo,
+        downloads: 48_213,
+        likes: 312,
+        lastModified: "2026-12-10T09:41:07.000Z",
+        license: "apache-2.0",
+        parameters: 35_100_000_000,
+        baseModel: "Qwen/Qwen4-35B-A3B",
+        task: "Image-Text-to-Text",
+        abilities: ["text", "pictures", "reasoning", "tools"],
+      },
+      card: "# Sample model card\n\nThis is the preview card. [Hugging Face](https://huggingface.co/)",
+      fetchedAt: Math.floor(Date.now() / 1000),
+      stale: false,
+    };
+  }
+  return invoke<HfDetails>("get_hf_details", { repo });
+}
+
+// The "Don't ask again" sites live in the app's settings file (Rust side), not in browser storage. This copy lets
+// screens read the list without waiting; `loadTrustedSites` fills it from the app. In the browser preview it is
+// the whole store.
+let trustedSites: string[] = [];
+
+/** Reads the saved list from the app (call once when a screen that opens links starts). Maps to `get_trusted_link_sites`. */
+export async function loadTrustedSites(): Promise<string[]> {
+  if (isTauri()) trustedSites = await invoke<string[]>("get_trusted_link_sites");
+  return [...trustedSites];
+}
+
+/** The sites the person chose "Don't ask again" for (the last list read or changed). */
+export function getTrustedSites(): string[] {
+  return [...trustedSites];
+}
+
+/** Stops asking before opening links to this site. Maps to `add_trusted_link_site`. */
+export function trustSite(host: string): Promise<void> {
+  const h = host.trim().toLowerCase();
+  if (!trustedSites.includes(h)) trustedSites = [...trustedSites, h];
+  if (!isTauri()) return Promise.resolve();
+  return invoke<string[]>("add_trusted_link_site", { host }).then((all) => {
+    trustedSites = all;
+  });
+}
+
+/** Asks again for every site (Settings > General). Maps to `reset_trusted_link_sites`. */
+export function clearTrustedSites(): Promise<void> {
+  trustedSites = [];
+  if (!isTauri()) return Promise.resolve();
+  return invoke<void>("reset_trusted_link_sites");
+}
+
+/** Opens a web address in the browser (the screens ask first). Maps to `open_external_url`. */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauri()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("open_external_url", { url });
+}
+
+/** Puts text on the clipboard. */
+export async function copyText(text: string): Promise<void> {
+  await navigator.clipboard.writeText(text);
+}
+
+/** Share your speed, Measure: stops the AI, runs Basalt's community benchmark, restarts. Maps to `start_bench`. */
+export async function startBench(submitter: string, modelId?: string): Promise<BenchOutcome> {
+  if (!isTauri()) {
+    const row = { submitter, model: "Qwen4-35B-A3B", quant: "NVFP4", decode_tps: 201.4, prefill_16k_tps: 5120.3, prefill_64k_tps: 5400.9 };
+    const entry: BenchEntry = { row, id: "0123456789ab", model: "Qwen4-35B-A3B", submitter, decodeTps: 201.4, prefill16kTps: 5120.3, prefill64kTps: 5400.9 };
+    return { kind: "done", entry };
+  }
+  return invoke<BenchOutcome>("start_bench", { submitter, modelId: modelId ?? null });
+}
+
+/** Stops a running measurement. Maps to `cancel_bench`. */
+export async function cancelBench(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("cancel_bench");
+}
+
+/** The exact public file and GitHub's new-file link. Maps to `prepare_bench_share`. */
+export async function prepareBenchShare(entry: BenchEntry, notes: string): Promise<BenchShare> {
+  if (!isTauri()) {
+    const contents = JSON.stringify({ ...entry.row, ...(notes ? { notes } : {}) }, null, 2) + "\n";
+    return {
+      fileName: `${entry.id}.json`,
+      path: `docs/community/runs/${entry.model.toLowerCase()}/${entry.id}.json`,
+      contents,
+      newFileUrl: `https://github.com/jesdga95/basalt/new/main/docs/community/runs/${encodeURIComponent(entry.model.toLowerCase())}?filename=${encodeURIComponent(`${entry.id}.json`)}&value=${encodeURIComponent(contents)}`,
+    };
+  }
+  return invoke<BenchShare>("prepare_bench_share", { entry, notes });
 }

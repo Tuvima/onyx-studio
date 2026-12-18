@@ -84,6 +84,14 @@ pub struct Message {
     #[serde(default)]
     pub reasoning_ms: Option<u64>,
     pub created_at: String,
+    /// The message this one answers or follows. Missing in chats saved before branches existed (those are
+    /// one straight line; the order of `Chat::messages` gives the parents).
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    /// Ids of every version at this spot (this message and its alternatives), oldest first. Filled in when a
+    /// chat is read, only when there is more than one; never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siblings: Vec<String>,
 }
 
 /// A conversation.
@@ -96,7 +104,15 @@ pub struct Chat {
     pub created_at: String,
     pub updated_at: String,
     pub model: ModelRef,
+    /// The messages on the branch being shown, oldest first. A chat saved before branches existed is one branch.
     pub messages: Vec<Message>,
+    /// Messages on other branches (edited-away questions, earlier answers and what followed). Kept on disk so
+    /// no branch is ever lost; left out when a chat is read (see [`Message::siblings`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_messages: Vec<Message>,
+    /// The saved instruction (system prompt) chosen for this chat, if any.
+    #[serde(default)]
+    pub instruction_id: Option<String>,
 }
 
 /// A chat in the list (without its messages).
@@ -295,8 +311,16 @@ pub fn list_chats(app: &Path) -> Result<Vec<ChatSummary>> {
     Ok(out)
 }
 
-/// One chat with its messages.
+/// One chat with the messages on its shown branch. Where a message has other versions, its `siblings` lists them.
 pub fn get_chat(app: &Path, id: &str) -> Result<Chat> {
+    let mut chat = load_full(app, id)?;
+    fill_siblings(&mut chat);
+    chat.other_messages.clear();
+    Ok(chat)
+}
+
+/// A chat with every branch, as stored. Chats saved before branches existed come back as one branch.
+pub(crate) fn load_full(app: &Path, id: &str) -> Result<Chat> {
     check_id(id)?;
     let path = chat_file(app, id);
     if !path.exists() {
@@ -304,12 +328,54 @@ pub fn get_chat(app: &Path, id: &str) -> Result<Chat> {
             "That chat doesn't exist any more.".into(),
         ));
     }
-    load_json::<Option<Chat>>(&path)?
-        .ok_or_else(|| OnyxError::NotFound("That chat doesn't exist any more.".into()))
+    let mut chat = load_json::<Option<Chat>>(&path)?
+        .ok_or_else(|| OnyxError::NotFound("That chat doesn't exist any more.".into()))?;
+    link_path(&mut chat);
+    Ok(chat)
+}
+
+/// One writer of chat files at a time (see [`save_chat`]).
+static CHAT_WRITES: Mutex<()> = Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    CHAT_WRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Writes a chat exactly as given (every branch) and updates the search index. Hold [`write_lock`].
+fn write_full(app: &Path, chat: &mut Chat) -> Result<()> {
+    for m in chat
+        .messages
+        .iter_mut()
+        .chain(chat.other_messages.iter_mut())
+    {
+        m.siblings.clear();
+    }
+    save_json(&chat_file(app, &chat.id), &*chat)?;
+    crate::search::index_chat(app, chat);
+    Ok(())
 }
 
 /// Saves a chat. An empty id makes a new chat. Returns the saved chat.
-pub fn save_chat(app: &Path, mut chat: Chat) -> Result<Chat> {
+///
+/// `messages` is the branch to show. Every message already stored that is not on it is kept as another
+/// branch, so saving a chat (for example to change its model) can never lose a branch.
+pub fn save_chat(app: &Path, chat: Chat) -> Result<Chat> {
+    save_chat_with(app, chat, false)
+}
+
+/// Saves a chat whose shown branch is exactly `chat.messages` (used when sending, editing, answering again and
+/// finishing an answer). Unlike [`save_chat`], a shorter shown branch is not mistaken for a stale screen copy.
+fn save_chat_exact(app: &Path, chat: Chat) -> Result<Chat> {
+    save_chat_with(app, chat, true)
+}
+
+/// `exact` keeps the shown branch as given. Otherwise (the screen saving its copy), a message list that is only
+/// the start of the stored shown branch is a stale copy, for example saved when the person changed the model while
+/// an answer was still being written: the stored branch stays shown and only the chat's own details update.
+fn save_chat_with(app: &Path, mut chat: Chat, exact: bool) -> Result<Chat> {
+    // Read-merge-write must not interleave with another writer (for example an answer finishing while the
+    // screen or a paired device saves or picks a branch), or the other writer's messages would be lost.
+    let _w = write_lock();
     let stamp = now();
     if chat.id.is_empty() {
         chat.id = new_id();
@@ -323,12 +389,167 @@ pub fn save_chat(app: &Path, mut chat: Chat) -> Result<Chat> {
     }
     chat.updated_at = stamp;
     let stored: Option<Chat> = if chat_file(app, &chat.id).exists() {
-        load_json::<Option<Chat>>(&chat_file(app, &chat.id))?
+        load_json::<Option<Chat>>(&chat_file(app, &chat.id))?.map(|mut c| {
+            link_path(&mut c);
+            c
+        })
     } else {
         None
     };
+    for m in chat
+        .messages
+        .iter_mut()
+        .chain(chat.other_messages.iter_mut())
+    {
+        m.siblings.clear();
+    }
+    link_path(&mut chat);
+    if let Some(stored) = stored.as_ref().filter(|_| !exact) {
+        if chat.messages.len() < stored.messages.len()
+            && chat
+                .messages
+                .iter()
+                .zip(&stored.messages)
+                .all(|(a, b)| a.id == b.id)
+        {
+            chat.messages = stored.messages.clone();
+        }
+    }
     sanitize_file_parts(&mut chat, stored.as_ref())?;
-    save_json(&chat_file(app, &chat.id), &chat)?;
+    // Keep every stored message that is not on the branch being saved.
+    let mut kept: Vec<Message> = Vec::new();
+    let on_path = |id: &str, chat: &Chat| chat.messages.iter().any(|m| m.id == id);
+    let candidates = chat.other_messages.clone().into_iter().chain(
+        stored
+            .iter()
+            .flat_map(|c| c.messages.iter().chain(c.other_messages.iter()).cloned()),
+    );
+    for m in candidates {
+        if !on_path(&m.id, &chat) && !kept.iter().any(|k| k.id == m.id) {
+            kept.push(m);
+        }
+    }
+    chat.other_messages = kept;
+    if chat.instruction_id.as_deref().is_some_and(|i| i.is_empty()) {
+        chat.instruction_id = None;
+    }
+    write_full(app, &mut chat)?;
+    fill_siblings(&mut chat);
+    chat.other_messages.clear();
+    Ok(chat)
+}
+
+// ---------- branches ----------
+
+/// Gives each message on the shown branch its parent when it has none (chats saved before branches).
+fn link_path(chat: &mut Chat) {
+    let mut prev: Option<String> = None;
+    for m in &mut chat.messages {
+        if m.parent_id.is_none() {
+            m.parent_id = prev.clone();
+        }
+        prev = Some(m.id.clone());
+    }
+}
+
+fn arena(chat: &Chat) -> impl Iterator<Item = &Message> {
+    chat.messages.iter().chain(chat.other_messages.iter())
+}
+
+fn find_message<'a>(chat: &'a Chat, id: &str) -> Option<&'a Message> {
+    arena(chat).find(|m| m.id == id)
+}
+
+/// The versions at one spot, oldest first.
+fn children_of<'a>(chat: &'a Chat, parent: Option<&str>) -> Vec<&'a Message> {
+    let mut v: Vec<&Message> = arena(chat)
+        .filter(|m| m.parent_id.as_deref() == parent)
+        .collect();
+    v.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+    v
+}
+
+/// Ids from the first message down to `id`.
+fn ids_to(chat: &Chat, id: &str) -> Option<Vec<String>> {
+    let mut out = vec![find_message(chat, id)?.id.clone()];
+    while let Some(parent) =
+        find_message(chat, out.last().expect("not empty")).and_then(|m| m.parent_id.clone())
+    {
+        if out.contains(&parent) || find_message(chat, &parent).is_none() {
+            break;
+        }
+        out.push(parent);
+    }
+    out.reverse();
+    Some(out)
+}
+
+/// Makes the branch ending at `ids` the shown one; everything else stays as other branches.
+fn set_path(chat: &mut Chat, ids: &[String]) {
+    let all: Vec<Message> = chat
+        .messages
+        .drain(..)
+        .chain(chat.other_messages.drain(..))
+        .collect();
+    let mut shown = Vec::new();
+    for id in ids {
+        if let Some(m) = all.iter().find(|m| &m.id == id) {
+            shown.push(m.clone());
+        }
+    }
+    chat.other_messages = all.into_iter().filter(|m| !ids.contains(&m.id)).collect();
+    chat.messages = shown;
+}
+
+/// Shows the branch that contains `id`: from the first message to `id`, then on through the newest version
+/// at each later spot.
+fn show_message(chat: &mut Chat, id: &str) -> Result<()> {
+    if chat.messages.iter().any(|m| m.id == id) {
+        return Ok(());
+    }
+    let mut ids = ids_to(chat, id)
+        .ok_or_else(|| OnyxError::NotFound("That message isn't in this chat any more.".into()))?;
+    loop {
+        let last = ids.last().expect("not empty").clone();
+        let next = children_of(chat, Some(&last))
+            .last()
+            .map(|m| m.id.clone())
+            .filter(|n| !ids.contains(n));
+        match next {
+            Some(n) => ids.push(n),
+            None => break,
+        }
+    }
+    set_path(chat, &ids);
+    Ok(())
+}
+
+fn fill_siblings(chat: &mut Chat) {
+    let groups: Vec<(Option<String>, Vec<String>)> = chat
+        .messages
+        .iter()
+        .map(|m| {
+            let ids: Vec<String> = children_of(chat, m.parent_id.as_deref())
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            (m.parent_id.clone(), ids)
+        })
+        .collect();
+    for (m, (_, ids)) in chat.messages.iter_mut().zip(groups) {
+        m.siblings = if ids.len() > 1 { ids } else { Vec::new() };
+    }
+}
+
+/// Shows another branch: the one that contains the message `message_id` (an alternative of a shown message,
+/// or any message found by search). Nothing is deleted. Returns the chat.
+pub fn select_branch(app: &Path, chat_id: &str, message_id: &str) -> Result<Chat> {
+    let _w = write_lock();
+    let mut chat = load_full(app, chat_id)?;
+    show_message(&mut chat, message_id)?;
+    write_full(app, &mut chat)?;
+    fill_siblings(&mut chat);
+    chat.other_messages.clear();
     Ok(chat)
 }
 
@@ -350,9 +571,13 @@ fn valid_attachment_path(chat_id: &str, file: &str) -> bool {
 /// attachment of this chat, so a client can't make the host read arbitrary files.
 fn sanitize_file_parts(chat: &mut Chat, stored: Option<&Chat>) -> Result<()> {
     let chat_id = chat.id.clone();
-    for msg in &mut chat.messages {
+    for msg in chat
+        .messages
+        .iter_mut()
+        .chain(chat.other_messages.iter_mut())
+    {
         let old: Vec<&Part> = stored
-            .and_then(|c| c.messages.iter().find(|m| m.id == msg.id))
+            .and_then(|c| arena(c).find(|m| m.id == msg.id))
             .map(|m| {
                 m.parts
                     .iter()
@@ -400,7 +625,162 @@ pub fn delete_chat(app: &Path, id: &str) -> Result<()> {
     if files.is_dir() {
         std::fs::remove_dir_all(files)?;
     }
+    crate::search::remove_chat(app, id);
     Ok(())
+}
+
+// ---------- export ----------
+
+/// How to export a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExportFormat {
+    /// A Markdown file.
+    Markdown,
+    /// A print-friendly page (used to make the PDF; pictures are inside it).
+    Html,
+}
+
+/// A chat turned into a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedChat {
+    pub file_name: String,
+    pub mime: String,
+    pub content: String,
+}
+
+fn who(m: &Message) -> String {
+    match m.role {
+        Role::User => "You".into(),
+        Role::System => "Instructions".into(),
+        Role::Assistant => match &m.model {
+            Some(model) if !model.model.is_empty() => format!("Assistant ({})", model.model),
+            _ => "Assistant".into(),
+        },
+    }
+}
+
+fn attachment_name(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
+
+/// The chat as Markdown (the branch being shown). Pictures and files are listed by name only.
+pub fn chat_to_markdown(chat: &Chat) -> String {
+    let mut out = format!("# {}\n\n", chat.title.replace('\n', " "));
+    for m in &chat.messages {
+        out.push_str(&format!("## {}\n\n", who(m)));
+        for p in &m.parts {
+            match p {
+                Part::Text { text } => out.push_str(&format!("{}\n\n", text.trim_end())),
+                Part::Image { file, .. } => {
+                    out.push_str(&format!("_[Picture: {}]_\n\n", attachment_name(file)))
+                }
+                Part::Document { name, .. } => out.push_str(&format!("_[File: {name}]_\n\n")),
+            }
+        }
+    }
+    out
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Escaped text where ``` fenced blocks become code blocks and everything else keeps its line breaks.
+fn html_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            out.push_str(if in_code { "</pre>" } else { "<pre>" });
+            in_code = !in_code;
+            continue;
+        }
+        out.push_str(&esc(line));
+        out.push_str(if in_code { "\n" } else { "<br>" });
+    }
+    if in_code {
+        out.push_str("</pre>");
+    }
+    out
+}
+
+/// The chat as a self-contained, print-friendly page: light colours, pictures embedded, files by name.
+pub fn chat_to_html(app: &Path, chat: &Chat) -> String {
+    let mut body = String::new();
+    for m in &chat.messages {
+        body.push_str(&format!(
+            "<section class=\"{}\"><h2>{}</h2>",
+            match m.role {
+                Role::User => "user",
+                _ => "other",
+            },
+            esc(&who(m))
+        ));
+        for p in &m.parts {
+            match p {
+                Part::Text { text } => body.push_str(&format!("<p>{}</p>", html_text(text))),
+                Part::Image { file, mime } => {
+                    let shown = matches!(
+                        mime.as_str(),
+                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    );
+                    match read_inside_chats(app, file) {
+                        Ok(bytes) if shown => body.push_str(&format!(
+                            "<img alt=\"{}\" src=\"data:{};base64,{}\">",
+                            esc(attachment_name(file)),
+                            mime,
+                            b64(&bytes)
+                        )),
+                        _ => body.push_str(&format!(
+                            "<p class=\"file\">[Picture: {}]</p>",
+                            esc(attachment_name(file))
+                        )),
+                    }
+                }
+                Part::Document { name, .. } => {
+                    body.push_str(&format!("<p class=\"file\">[File: {}]</p>", esc(name)))
+                }
+            }
+        }
+        body.push_str("</section>");
+    }
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{t}</title><style>\
+         body{{font:14px/1.5 Inter,system-ui,sans-serif;color:#1c1917;background:#fff;max-width:760px;margin:24px auto;padding:0 16px}}\
+         h1{{font-size:22px}}h2{{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#78716c;margin:0 0 4px}}\
+         section{{margin:0 0 16px;padding:10px 14px;border-left:3px solid #d6d3d1;break-inside:avoid-page}}\
+         section.user{{border-left-color:#ff7900;background:#fafaf9}}p{{margin:0 0 8px}}\
+         pre{{background:#f5f5f4;padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-word;font:12px/1.4 ui-monospace,monospace}}\
+         img{{max-width:100%;max-height:420px;display:block;margin:6px 0}}.file{{color:#78716c;font-style:italic}}\
+         @media print{{body{{margin:0}}}}</style></head><body><h1>{t}</h1>{body}</body></html>",
+        t = esc(&chat.title),
+        body = body
+    )
+}
+
+/// The shown branch of a chat as a file (name, type and content).
+pub fn export_chat(app: &Path, id: &str, format: ExportFormat) -> Result<ExportedChat> {
+    let chat = get_chat(app, id)?;
+    let base = safe_name(&chat.title);
+    let base = base.trim_end_matches('.');
+    let base = if base.is_empty() { "chat" } else { base };
+    Ok(match format {
+        ExportFormat::Markdown => ExportedChat {
+            file_name: format!("{base}.md"),
+            mime: "text/markdown".into(),
+            content: chat_to_markdown(&chat),
+        },
+        ExportFormat::Html => ExportedChat {
+            file_name: format!("{base}.html"),
+            mime: "text/html".into(),
+            content: chat_to_html(app, &chat),
+        },
+    })
 }
 
 // ---------- projects ----------
@@ -457,6 +837,7 @@ pub fn delete_project(app: &Path, id: &str) -> Result<()> {
         if s.project_id.as_deref() == Some(id) {
             let mut chat = get_chat(app, &s.id)?;
             chat.project_id = None;
+            // Not `save_chat_exact`: this copy was read before the lock, so an answer saved meanwhile must stay shown.
             save_chat(app, chat)?;
         }
     }
@@ -551,9 +932,24 @@ pub fn build_wire(
     project: Option<&Project>,
     reads_images: bool,
 ) -> Vec<WireMessage> {
+    build_wire_with(app, chat, project, None, reads_images)
+}
+
+/// Like [`build_wire`], with the chat's own saved instruction added as a second system message after the
+/// project's.
+pub fn build_wire_with(
+    app: &Path,
+    chat: &Chat,
+    project: Option<&Project>,
+    instruction: Option<&str>,
+    reads_images: bool,
+) -> Vec<WireMessage> {
     let mut out = Vec::new();
     if let Some(p) = project.filter(|p| !p.instructions.trim().is_empty()) {
         out.push(WireMessage::text(WireRole::System, p.instructions.clone()));
+    }
+    if let Some(t) = instruction.filter(|t| !t.trim().is_empty()) {
+        out.push(WireMessage::text(WireRole::System, t.to_string()));
     }
     let mut first_user = true;
     for m in &chat.messages {
@@ -709,6 +1105,25 @@ impl ChatService {
         Ok(rel)
     }
 
+    /// Marks a chat as busy. Only one answer is written at a time per chat.
+    fn begin(&self, chat_id: &str) -> Result<(CancellationToken, ActiveGuard<'_>)> {
+        let token = CancellationToken::new();
+        let mut active = self.active.lock().unwrap();
+        if active.contains_key(chat_id) {
+            return Err(OnyxError::Invalid(
+                "Wait for the current answer to finish, or press Stop.".into(),
+            ));
+        }
+        active.insert(chat_id.to_string(), token.clone());
+        Ok((
+            token,
+            ActiveGuard {
+                svc: self,
+                chat_id: chat_id.to_string(),
+            },
+        ))
+    }
+
     /// Adds the user's message, streams the answer from the chat's model and saves it.
     /// Events go to `emit` (batched, at most one per 50 ms). Returns the saved answer.
     pub async fn send_message(
@@ -718,21 +1133,8 @@ impl ChatService {
         options: ChatOptions,
         emit: ChatEmitter,
     ) -> Result<Message> {
-        let mut chat = get_chat(&self.app, chat_id)?;
-        let token = CancellationToken::new();
-        {
-            let mut active = self.active.lock().unwrap();
-            if active.contains_key(chat_id) {
-                return Err(OnyxError::Invalid(
-                    "Wait for the current answer to finish, or press Stop.".into(),
-                ));
-            }
-            active.insert(chat_id.to_string(), token.clone());
-        }
-        let _guard = ActiveGuard {
-            svc: self,
-            chat_id: chat_id.to_string(),
-        };
+        let mut chat = load_full(&self.app, chat_id)?;
+        let (token, _guard) = self.begin(chat_id)?;
 
         let stored = self.store_incoming(chat_id, parts)?;
         if stored.is_empty() {
@@ -753,6 +1155,7 @@ impl ChatService {
                 .unwrap_or("");
             chat.title = title_from(first_text);
         }
+        let parent_id = chat.messages.last().map(|m| m.id.clone());
         chat.messages.push(Message {
             id: new_id(),
             role: Role::User,
@@ -762,16 +1165,137 @@ impl ChatService {
             reasoning: None,
             reasoning_ms: None,
             created_at: now(),
+            parent_id,
+            siblings: Vec::new(),
         });
-        let chat = save_chat(&self.app, chat)?;
+        save_chat_exact(&self.app, chat)?;
+        self.generate(chat_id, options, emit, token).await
+    }
 
+    /// Edits one of your own messages: the new wording starts a new branch from that point and the answer is
+    /// written again. The old wording, its answers and everything after it stay as another branch.
+    /// Pictures and files of the old message carry over.
+    pub async fn edit_message(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        text: &str,
+        options: ChatOptions,
+        emit: ChatEmitter,
+    ) -> Result<Message> {
+        let mut chat = load_full(&self.app, chat_id)?;
+        let (token, _guard) = self.begin(chat_id)?;
+        let old = find_message(&chat, message_id)
+            .filter(|m| m.role == Role::User)
+            .cloned()
+            .ok_or_else(|| OnyxError::Invalid("Only your own messages can be edited.".into()))?;
+        let mut parts: Vec<Part> = old
+            .parts
+            .iter()
+            .filter(|p| !matches!(p, Part::Text { .. }))
+            .cloned()
+            .collect();
+        if !text.trim().is_empty() {
+            parts.insert(
+                0,
+                Part::Text {
+                    text: text.to_string(),
+                },
+            );
+        }
+        if parts.is_empty() {
+            return Err(OnyxError::Invalid("Type a message first.".into()));
+        }
+        let new = Message {
+            id: new_id(),
+            role: Role::User,
+            parts,
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id: old.parent_id.clone(),
+            siblings: Vec::new(),
+        };
+        let mut ids = match &old.parent_id {
+            Some(p) => ids_to(&chat, p).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        ids.push(new.id.clone());
+        chat.other_messages.push(new);
+        set_path(&mut chat, &ids);
+        save_chat_exact(&self.app, chat)?;
+        self.generate(chat_id, options, emit, token).await
+    }
+
+    /// Writes another answer to the same question: a new alternative at that spot. The earlier answer (and
+    /// anything that followed it) stays as another branch. If no answer comes, the earlier branch is shown again.
+    pub async fn regenerate(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        options: ChatOptions,
+        emit: ChatEmitter,
+    ) -> Result<Message> {
+        let mut chat = load_full(&self.app, chat_id)?;
+        let (token, _guard) = self.begin(chat_id)?;
+        let old = find_message(&chat, message_id)
+            .filter(|m| m.role == Role::Assistant)
+            .cloned()
+            .ok_or_else(|| OnyxError::Invalid("Only answers can be written again.".into()))?;
+        let parent = old
+            .parent_id
+            .clone()
+            .ok_or_else(|| OnyxError::Invalid("There is no question to answer again.".into()))?;
+        let ids = ids_to(&chat, &parent).ok_or_else(|| {
+            OnyxError::NotFound("That message isn't in this chat any more.".into())
+        })?;
+        set_path(&mut chat, &ids);
+        save_chat_exact(&self.app, chat)?;
+        let result = self.generate(chat_id, options, emit, token).await;
+        let answered = load_full(&self.app, chat_id)
+            .map(|c| c.messages.last().is_some_and(|m| m.role == Role::Assistant))
+            .unwrap_or(true);
+        if !answered {
+            // Nothing came back: put the earlier answer back on screen.
+            let _w = write_lock();
+            if let Ok(mut c) = load_full(&self.app, chat_id) {
+                if show_message(&mut c, message_id).is_ok() {
+                    let _ = write_full(&self.app, &mut c);
+                }
+            }
+        }
+        result
+    }
+
+    /// Streams the answer to the last message of the shown branch and saves it as a new message after it.
+    async fn generate(
+        &self,
+        chat_id: &str,
+        options: ChatOptions,
+        emit: ChatEmitter,
+        token: CancellationToken,
+    ) -> Result<Message> {
+        let chat = load_full(&self.app, chat_id)?;
+        let leaf_id = chat.messages.last().map(|m| m.id.clone());
         let project = match &chat.project_id {
             Some(id) => list_projects(&self.app)?.into_iter().find(|p| &p.id == id),
             None => None,
         };
         let model_ref = chat.model.clone();
         let reads_images = provider_reads_images(&model_ref.provider, &model_ref.model);
-        let wire = build_wire(&self.app, &chat, project.as_ref(), reads_images);
+        let instruction = chat
+            .instruction_id
+            .as_deref()
+            .and_then(|id| crate::instructions::get(&self.app, id));
+        let wire = build_wire_with(
+            &self.app,
+            &chat,
+            project.as_ref(),
+            instruction.as_ref().map(|i| i.text.as_str()),
+            reads_images,
+        );
 
         let (provider, key, model_name): (Box<dyn Provider>, String, String) =
             if model_ref.provider == "local" {
@@ -890,7 +1414,7 @@ impl ChatService {
                 )),
             };
         }
-        let mut chat = get_chat(&self.app, chat_id)?;
+        let mut chat = load_full(&self.app, chat_id)?;
         let msg = Message {
             id: message_id.clone(),
             role: Role::Assistant,
@@ -900,9 +1424,16 @@ impl ChatService {
             reasoning: (!reasoning.is_empty()).then_some(reasoning),
             reasoning_ms,
             created_at: now(),
+            parent_id: leaf_id.clone(),
+            siblings: Vec::new(),
         };
-        chat.messages.push(msg.clone());
-        save_chat(&self.app, chat)?;
+        if chat.messages.last().map(|m| m.id.clone()) == leaf_id {
+            chat.messages.push(msg.clone());
+        } else {
+            // The screen moved to another branch while this was being written: keep it as an alternative.
+            chat.other_messages.push(msg.clone());
+        }
+        save_chat_exact(&self.app, chat)?;
         match result {
             Err(e) if !matches!(e, OnyxError::Cancelled) => Err(e),
             _ => Ok(msg),
@@ -926,6 +1457,8 @@ mod tests {
             updated_at: String::new(),
             model,
             messages: vec![],
+            other_messages: vec![],
+            instruction_id: None,
         }
     }
 
@@ -1138,6 +1671,8 @@ mod tests {
                 reasoning: None,
                 reasoning_ms: None,
                 created_at: String::new(),
+                parent_id: None,
+                siblings: vec![],
             },
             Message {
                 id: "2".into(),
@@ -1150,6 +1685,8 @@ mod tests {
                 reasoning: None,
                 reasoning_ms: None,
                 created_at: String::new(),
+                parent_id: None,
+                siblings: vec![],
             },
             Message {
                 id: "3".into(),
@@ -1162,6 +1699,8 @@ mod tests {
                 reasoning: None,
                 reasoning_ms: None,
                 created_at: String::new(),
+                parent_id: None,
+                siblings: vec![],
             },
         ];
         let wire = build_wire(dir.path(), &c, Some(&p), true);
@@ -1406,6 +1945,8 @@ mod tests {
             reasoning: None,
             reasoning_ms: None,
             created_at: String::new(),
+            parent_id: None,
+            siblings: vec![],
         }];
         c
     }
@@ -1456,5 +1997,418 @@ mod tests {
         let abs = dir.path().join("secret.txt");
         let w = file_part(dir.path(), abs.to_str().unwrap(), "s", "text/plain", false);
         assert!(matches!(w, WirePart::Text(_)));
+    }
+
+    // ---------- P31: branches, instructions, export ----------
+
+    fn emitter() -> ChatEmitter {
+        Arc::new(|_| {})
+    }
+
+    fn text(t: &str) -> Vec<IncomingPart> {
+        vec![IncomingPart::Text { text: t.into() }]
+    }
+
+    fn texts(c: &Chat) -> Vec<String> {
+        c.messages
+            .iter()
+            .map(|m| match &m.parts[0] {
+                Part::Text { text } => text.clone(),
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    /// Counts every message of a chat on disk, whichever branch it is on.
+    fn stored_count(dir: &Path, id: &str) -> usize {
+        let c = load_full(dir, id).unwrap();
+        c.messages.len() + c.other_messages.len()
+    }
+
+    #[test]
+    fn p31_old_linear_chat_loads_as_one_branch_and_keeps_working() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("chats")).unwrap();
+        // Exactly the shape written before branches existed: no parentId, no otherMessages.
+        std::fs::write(
+            dir.path().join("chats/old1.json"),
+            r#"{"id":"old1","title":"Old","projectId":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z",
+              "model":{"provider":"local","model":"q"},
+              "messages":[
+               {"id":"a","role":"user","parts":[{"kind":"text","text":"hi"}],"model":null,"stats":null,"reasoning":null,"createdAt":"2026-01-01T00:00:00.000Z"},
+               {"id":"b","role":"assistant","parts":[{"kind":"text","text":"hello"}],"model":null,"stats":null,"reasoning":null,"createdAt":"2026-01-01T00:00:01.000Z"},
+               {"id":"c","role":"user","parts":[{"kind":"text","text":"more"}],"model":null,"stats":null,"reasoning":null,"createdAt":"2026-01-01T00:00:02.000Z"}]}"#,
+        )
+        .unwrap();
+        let c = get_chat(dir.path(), "old1").unwrap();
+        assert_eq!(texts(&c), ["hi", "hello", "more"]);
+        assert!(
+            c.messages.iter().all(|m| m.siblings.is_empty()),
+            "one branch: no alternatives"
+        );
+        assert_eq!(c.messages[2].parent_id.as_deref(), Some("b"));
+        assert!(c.other_messages.is_empty());
+        // Saving it (for example to change the model) keeps everything.
+        let saved = save_chat(dir.path(), c).unwrap();
+        assert_eq!(saved.messages.len(), 3);
+        assert_eq!(stored_count(dir.path(), "old1"), 3);
+    }
+
+    #[tokio::test]
+    async fn p31_edit_and_regenerate_make_branches_and_no_branch_is_ever_lost() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["Hello ", "there"])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _) = service(dir.path(), server.uri());
+        let c = save_chat(dir.path(), chat(ModelRef::local("q"))).unwrap();
+        svc.send_message(&c.id, text("first"), ChatOptions::default(), emitter())
+            .await
+            .unwrap();
+        svc.send_message(&c.id, text("second"), ChatOptions::default(), emitter())
+            .await
+            .unwrap();
+        let before = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(before.messages.len(), 4);
+        let (q1, a1, q2) = (
+            before.messages[0].id.clone(),
+            before.messages[1].id.clone(),
+            before.messages[2].id.clone(),
+        );
+
+        // Edit the first question: a new branch starts there; the old one is kept.
+        svc.edit_message(
+            &c.id,
+            &q1,
+            "first, reworded",
+            ChatOptions::default(),
+            emitter(),
+        )
+        .await
+        .unwrap();
+        let edited = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(texts(&edited)[0], "first, reworded");
+        assert_eq!(
+            edited.messages.len(),
+            2,
+            "the new branch has the edit and its answer"
+        );
+        assert_eq!(edited.messages[0].siblings.len(), 2);
+        assert_eq!(
+            edited.messages[0].siblings[0], q1,
+            "the original is version 1"
+        );
+        assert!(
+            edited.other_messages.is_empty(),
+            "reading a chat does not send other branches"
+        );
+        assert_eq!(stored_count(dir.path(), &c.id), 6, "nothing lost");
+        // The model saw only the new branch.
+        let reqs = server.received_requests().await.unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&reqs.last().unwrap().body).unwrap();
+        assert_eq!(sent["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(sent["messages"][0]["content"], "first, reworded");
+
+        // Go back to the original branch: all four messages are back, including what followed.
+        let back = select_branch(dir.path(), &c.id, &q1).unwrap();
+        assert_eq!(texts(&back)[..3], ["first", "Hello there", "second"]);
+        assert_eq!(back.messages.len(), 4);
+        assert_eq!(stored_count(dir.path(), &c.id), 6);
+
+        // Regenerate the first answer: a second version at that spot; the old one keeps its follow-up.
+        svc.regenerate(&c.id, &a1, ChatOptions::default(), emitter())
+            .await
+            .unwrap();
+        let regen = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(regen.messages.len(), 2);
+        assert_eq!(regen.messages[1].siblings.len(), 2);
+        assert_eq!(regen.messages[1].siblings[0], a1);
+        assert_eq!(stored_count(dir.path(), &c.id), 7);
+        let old = select_branch(dir.path(), &c.id, &a1).unwrap();
+        assert!(
+            old.messages.iter().any(|m| m.id == q2),
+            "the follow-up question is still there"
+        );
+        assert_eq!(old.messages.len(), 4);
+
+        // Saving the chat as a screen holds it (only the shown branch, e.g. a model change) loses nothing.
+        let mut shown = get_chat(dir.path(), &c.id).unwrap();
+        shown.model = ModelRef::local("other");
+        save_chat(dir.path(), shown).unwrap();
+        assert_eq!(stored_count(dir.path(), &c.id), 7);
+        let mut stale = regen.clone();
+        stale.title = "Renamed".into();
+        save_chat(dir.path(), stale).unwrap();
+        assert_eq!(
+            stored_count(dir.path(), &c.id),
+            7,
+            "even a stale copy cannot drop a branch"
+        );
+    }
+
+    #[test]
+    fn a_stale_shorter_copy_from_the_screen_keeps_the_stored_shown_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = save_chat(dir.path(), chat(ModelRef::local("q"))).unwrap();
+        let mk = |id: &str, role: Role, parent: Option<&str>| Message {
+            id: id.into(),
+            role,
+            parts: vec![Part::Text { text: id.into() }],
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id: parent.map(String::from),
+            siblings: Vec::new(),
+        };
+        c.messages = vec![
+            mk("q1", Role::User, None),
+            mk("a1", Role::Assistant, Some("q1")),
+        ];
+        let c = save_chat(dir.path(), c).unwrap();
+        // The screen still holds the chat as it was before the next question and answer arrived.
+        let stale = c.clone();
+        let mut longer = c.clone();
+        longer.messages.push(mk("q2", Role::User, Some("a1")));
+        longer.messages.push(mk("a2", Role::Assistant, Some("q2")));
+        let longer = save_chat_exact(dir.path(), longer).unwrap();
+        assert_eq!(longer.messages.len(), 4);
+        // The person changed the model on that old copy: details update, the branch does not shrink.
+        let mut old = stale.clone();
+        old.model = ModelRef::local("other");
+        old.title = "Renamed".into();
+        let saved = save_chat(dir.path(), old).unwrap();
+        assert_eq!(saved.messages.len(), 4, "newer messages stay shown");
+        assert_eq!(saved.model, ModelRef::local("other"));
+        assert_eq!(saved.title, "Renamed");
+        let again = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(again.messages.len(), 4);
+        assert_eq!(again.messages[3].id, "a2");
+        // A copy that is not a prefix (another branch) is still taken as given.
+        let mut other = again.clone();
+        other.messages.truncate(2);
+        other.messages.push(mk("q3", Role::User, Some("a1")));
+        let saved = save_chat(dir.path(), other).unwrap();
+        assert_eq!(saved.messages.last().unwrap().id, "q3");
+    }
+
+    #[tokio::test]
+    async fn p31_only_your_messages_can_be_edited_and_only_answers_regenerated() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["ok"])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _) = service(dir.path(), server.uri());
+        let c = save_chat(dir.path(), chat(ModelRef::local("q"))).unwrap();
+        svc.send_message(&c.id, text("q"), ChatOptions::default(), emitter())
+            .await
+            .unwrap();
+        let got = get_chat(dir.path(), &c.id).unwrap();
+        let (q, a) = (got.messages[0].id.clone(), got.messages[1].id.clone());
+        assert!(svc
+            .edit_message(&c.id, &a, "x", ChatOptions::default(), emitter())
+            .await
+            .is_err());
+        assert!(svc
+            .regenerate(&c.id, &q, ChatOptions::default(), emitter())
+            .await
+            .is_err());
+        assert!(svc
+            .edit_message(&c.id, &q, "  ", ChatOptions::default(), emitter())
+            .await
+            .is_err());
+        assert_eq!(get_chat(dir.path(), &c.id).unwrap().messages.len(), 2);
+        assert!(
+            svc.active.lock().unwrap().is_empty(),
+            "a refused edit does not leave the chat busy"
+        );
+    }
+
+    #[tokio::test]
+    async fn p31_a_failed_regenerate_shows_the_earlier_answer_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["fine"])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _) = service(dir.path(), server.uri());
+        let c = save_chat(dir.path(), chat(ModelRef::local("q"))).unwrap();
+        svc.send_message(&c.id, text("q"), ChatOptions::default(), emitter())
+            .await
+            .unwrap();
+        let a = get_chat(dir.path(), &c.id).unwrap().messages[1].id.clone();
+        assert!(svc
+            .regenerate(&c.id, &a, ChatOptions::default(), emitter())
+            .await
+            .is_err());
+        let after = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(after.messages.len(), 2);
+        assert_eq!(
+            after.messages[1].id, a,
+            "the answer you had is back on screen"
+        );
+    }
+
+    #[test]
+    fn p31_a_chosen_instruction_is_added_after_the_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Project {
+            id: "p".into(),
+            name: "P".into(),
+            instructions: "Be formal".into(),
+            files: vec![],
+            default_model: None,
+            created_at: String::new(),
+        };
+        let mut c = chat(ModelRef::local("q"));
+        c.messages = vec![Message {
+            id: "1".into(),
+            role: Role::User,
+            parts: vec![Part::Text { text: "hi".into() }],
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: String::new(),
+            parent_id: None,
+            siblings: vec![],
+        }];
+        let wire = build_wire_with(dir.path(), &c, Some(&p), Some("Answer in French"), true);
+        assert_eq!(wire[0], WireMessage::text(WireRole::System, "Be formal"));
+        assert_eq!(
+            wire[1],
+            WireMessage::text(WireRole::System, "Answer in French")
+        );
+        assert_eq!(wire.len(), 3);
+        let plain = build_wire_with(dir.path(), &c, None, Some("  "), true);
+        assert_eq!(plain.len(), 1, "a blank instruction adds nothing");
+    }
+
+    #[tokio::test]
+    async fn p31_a_chat_remembers_its_instruction_and_it_reaches_the_model() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["ok"])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _) = service(dir.path(), server.uri());
+        let ins = crate::instructions::save(
+            dir.path(),
+            crate::instructions::Instruction {
+                id: String::new(),
+                name: "French".into(),
+                text: "Answer in French".into(),
+                default_model: None,
+                thinking: None,
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        let mut c = chat(ModelRef::local("q"));
+        c.instruction_id = Some(ins.id.clone());
+        let c = save_chat(dir.path(), c).unwrap();
+        svc.send_message(&c.id, text("hello"), ChatOptions::default(), emitter())
+            .await
+            .unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert_eq!(sent["messages"][0]["role"], "system");
+        assert_eq!(sent["messages"][0]["content"], "Answer in French");
+        assert_eq!(
+            get_chat(dir.path(), &c.id).unwrap().instruction_id,
+            Some(ins.id.clone())
+        );
+        // Deleting the instruction later just means the chat has none.
+        crate::instructions::delete(dir.path(), &ins.id).unwrap();
+        svc.send_message(&c.id, text("again"), ChatOptions::default(), emitter())
+            .await
+            .unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert_eq!(sent["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn p31_export_lists_files_by_name_and_embeds_pictures_only_in_the_print_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = chat(ModelRef::local("q"));
+        c.id = "c1".into();
+        c.title = "Cats <& dogs>".into();
+        std::fs::create_dir_all(dir.path().join("chats/attachments/c1")).unwrap();
+        std::fs::write(dir.path().join("chats/attachments/c1/cat.png"), b"PNGDATA").unwrap();
+        let mk = |id: &str, role: Role, parts: Vec<Part>| Message {
+            id: id.into(),
+            role,
+            parts,
+            model: (role == Role::Assistant).then_some(ModelRef::local("qwen")),
+            stats: None,
+            reasoning: Some("secret thoughts".into()),
+            reasoning_ms: None,
+            created_at: String::new(),
+            parent_id: None,
+            siblings: vec![],
+        };
+        c.messages = vec![
+            mk(
+                "1",
+                Role::User,
+                vec![
+                    Part::Text {
+                        text: "Look <b>here</b>".into(),
+                    },
+                    Part::Image {
+                        file: "attachments/c1/cat.png".into(),
+                        mime: "image/png".into(),
+                    },
+                    Part::Document {
+                        file: "attachments/c1/notes.txt".into(),
+                        name: "notes.txt".into(),
+                        mime: "text/plain".into(),
+                    },
+                ],
+            ),
+            mk(
+                "2",
+                Role::Assistant,
+                vec![Part::Text {
+                    text: "A cat:\n```rust\nlet x = 1 < 2;\n```".into(),
+                }],
+            ),
+        ];
+        let c = save_chat(dir.path(), c).unwrap();
+        let md = export_chat(dir.path(), &c.id, ExportFormat::Markdown).unwrap();
+        assert_eq!(md.file_name, "Cats _& dogs_.md");
+        assert!(md.content.starts_with("# Cats <& dogs>"));
+        assert!(md.content.contains("## You") && md.content.contains("## Assistant (qwen)"));
+        assert!(
+            md.content.contains("[Picture: cat.png]") && md.content.contains("[File: notes.txt]")
+        );
+        assert!(!md.content.contains("base64") && !md.content.contains("secret thoughts"));
+        let html = export_chat(dir.path(), &c.id, ExportFormat::Html).unwrap();
+        assert!(html.content.contains("data:image/png;base64,"));
+        assert!(
+            html.content.contains("Look &lt;b&gt;here&lt;/b&gt;"),
+            "text is escaped"
+        );
+        assert!(html.content.contains("<pre>") && html.content.contains("1 &lt; 2"));
+        assert!(!html.content.contains("secret thoughts"));
+        assert!(html.content.contains("[File: notes.txt]"));
     }
 }

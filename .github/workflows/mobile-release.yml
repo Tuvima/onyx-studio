@@ -1,0 +1,244 @@
+name: Phone store builds
+
+# Part 2 of the phone apps: test builds for Google Play (internal testing track) and TestFlight.
+# Nothing is uploaded until the store secrets exist. Each store has its own preflight check: when
+# its secrets are missing, that store is skipped with a notice and the other one still runs.
+# Publishing to the public stores is NOT automated; that is a separate, manual step (docs/RELEASING.md).
+# Every action is pinned to a full commit SHA.
+#
+# The desktop release workflow calls this one after it publishes (a release made with GITHUB_TOKEN does not
+# start other workflows by itself). It can also run by hand, or on a release published by a person.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+      PLAY_SERVICE_ACCOUNT_JSON:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_KEY_P8:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-store-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Same Android NDK as the pull-request check in mobile.yml.
+  ANDROID_NDK_VERSION: 27.2.12479018
+  # The app's identifier on both stores (must match tauri.conf.json "identifier").
+  APP_ID: com.tuvima.onyxstudio
+
+jobs:
+  check:
+    name: Read the version and check the store secrets
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      android: ${{ steps.secrets.outputs.android }}
+      ios: ${{ steps.secrets.outputs.ios }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Read the version and make the Android version code
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          # A pre-release suffix (0.3.0-beta.1) or build tag (+5) does not count towards the number.
+          core="${version%%[-+]*}"
+          IFS=. read -r major minor patch <<< "$core"
+          # Google Play needs a higher number on every upload: major*10000 + minor*100 + patch (0.2.1 -> 201).
+          code=$((major * 10000 + minor * 100 + patch))
+          echo "Version $version gives Android version code $code"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version_code=$code" >> "$GITHUB_OUTPUT"
+      - name: Check which store secrets exist
+        id: secrets
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          android=true
+          missing=""
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD PLAY_SERVICE_ACCOUNT_JSON; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            android=false
+            echo "::notice::Android (Google Play) build skipped. Add these repository secrets to turn it on:$missing (see docs/RELEASING.md)."
+          fi
+
+          ios=true
+          missing=""
+          for name in APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8 APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            ios=false
+            echo "::notice::iOS (TestFlight) build skipped. Add these repository secrets to turn it on:$missing (see docs/RELEASING.md)."
+          fi
+
+          {
+            echo "android=$android"
+            echo "ios=$ios"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Phone store builds"
+            echo "- Android (Google Play internal track): $([ "$android" = true ] && echo 'will run' || echo 'skipped, secrets missing')"
+            echo "- iOS (TestFlight): $([ "$ios" = true ] && echo 'will run' || echo 'skipped, secrets missing')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  android:
+    name: Android app bundle to Google Play (internal track)
+    needs: check
+    if: needs.check.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          # The action's default list includes the retired "tools" package, which sdkmanager no longer has.
+          packages: platform-tools
+      - name: Install the Android NDK
+        run: |
+          sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
+        with:
+          shared-key: android-store
+      - run: pnpm install --frozen-lockfile
+      - name: Unpack the upload key (kept in the runner's temporary folder, deleted at the end)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          key_path="$RUNNER_TEMP/upload-key.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key_path"
+          test -s "$key_path" || { echo "::error::The upload key secret did not decode to a file."; exit 1; }
+          echo "ANDROID_KEYSTORE_PATH=$key_path" >> "$GITHUB_ENV"
+      - name: Build the signed release bundle (AAB, arm64)
+        env:
+          ANDROID_VERSION_CODE: ${{ needs.check.outputs.version_code }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: pnpm tauri android build --aab --target aarch64 --ci
+      - name: Remove the unpacked upload key
+        if: always()
+        shell: bash
+        run: rm -f "${ANDROID_KEYSTORE_PATH:-/nonexistent}"
+      - name: Upload to the Google Play internal testing track
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: ${{ env.APP_ID }}
+          releaseFiles: src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
+          track: internal
+          status: completed
+
+  ios:
+    name: iOS app to TestFlight
+    needs: check
+    if: needs.check.outputs.ios == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
+        with:
+          shared-key: ios-store
+      - run: pnpm install --frozen-lockfile
+      # The Xcode project is made here (it needs macOS), as in the pull-request check in mobile.yml.
+      - name: Create the Xcode project
+        run: pnpm tauri ios init --ci
+      - name: Put the App Store Connect key where Apple's tools look for it
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          key_dir="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$key_dir"
+          printf '%s' "$APPLE_API_KEY_P8" > "$key_dir/AuthKey_${APPLE_API_KEY}.p8"
+          chmod 600 "$key_dir/AuthKey_${APPLE_API_KEY}.p8"
+          # The same key, in the runner's temporary folder, for Tauri's automatic signing (deleted at the end).
+          key_file="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s' "$APPLE_API_KEY_P8" > "$key_file"
+          chmod 600 "$key_file"
+          echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
+      - name: Build the App Store IPA (automatic signing)
+        env:
+          # The Apple Developer team ID; Tauri reads this variable for the signing team.
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          # Tauri's documented names for automatic signing with an App Store Connect API key on CI
+          # (APPLE_API_KEY_PATH was set by the previous step).
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        # --build-number appends the run number, so TestFlight always gets a new build number.
+        run: pnpm tauri ios build --export-method app-store-connect --build-number "$GITHUB_RUN_NUMBER" --ci
+      - name: Upload the IPA to TestFlight
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ipa=$(find src-tauri/gen/apple/build -name '*.ipa' -print -quit)
+          test -n "$ipa" || { echo "::error::No .ipa was built."; exit 1; }
+          echo "Uploading $ipa for $APP_ID"
+          xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+      - name: Remove the App Store Connect key from the runner
+        if: always()
+        shell: bash
+        run: rm -rf "$HOME/.appstoreconnect/private_keys" "${APPLE_API_KEY_PATH:-/nonexistent}"

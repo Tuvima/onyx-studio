@@ -11,7 +11,10 @@ use onyx_core::catalog::{self, AddedModel, CatalogModel, CatalogService, LinkIns
 use onyx_core::chat_stream::ChatOptions;
 #[cfg(not(client_only))]
 use onyx_core::chats::BASALT_KEY_ACCOUNT;
-use onyx_core::chats::{self, Chat, ChatService, ChatSummary, IncomingPart, Message, Project};
+use onyx_core::chats::{
+    self, Chat, ChatService, ChatSummary, ExportFormat, ExportedChat, IncomingPart, Message,
+    Project,
+};
 #[cfg(not(client_only))]
 use onyx_core::doctor::{self, DoctorReport};
 #[cfg(not(client_only))]
@@ -19,6 +22,7 @@ use onyx_core::download::{self, DownloadItem, DownloadRequest, LocalModel};
 use onyx_core::hardware::Role;
 #[cfg(not(client_only))]
 use onyx_core::hardware::{self, DriveInfo, HardwareReport};
+use onyx_core::instructions::{self, Instruction, InstructionExport};
 #[cfg(not(client_only))]
 use onyx_core::media::{self, FfmpegStatus};
 #[cfg(not(client_only))]
@@ -38,6 +42,7 @@ use onyx_core::remote::{self, FoundHost, PairedHost, RemoteClient};
 use onyx_core::remote::{DeviceInfo, Dispatcher, PairingInfo, RemoteHost, SharingStatus};
 #[cfg(not(client_only))]
 use onyx_core::runtime::{self, InstallStatus};
+use onyx_core::search::{self, SearchHit};
 #[cfg(not(client_only))]
 use onyx_core::secrets::KeyringStore;
 #[cfg(not(client_only))]
@@ -872,6 +877,27 @@ pub fn get_settings() -> Result<Settings, ApiError> {
     Ok(autoconfig::load_settings(&current_locations()?.app)?)
 }
 
+/// The sites whose links open without asking (phones open links too, so this is not host-only).
+#[tauri::command]
+pub fn get_trusted_link_sites() -> Result<Vec<String>, ApiError> {
+    Ok(onyx_core::autoconfig::get_trusted_link_sites(&app_dir()?)?)
+}
+
+/// Stops asking before opening links to this site.
+#[tauri::command]
+pub fn add_trusted_link_site(host: String) -> Result<Vec<String>, ApiError> {
+    Ok(onyx_core::autoconfig::add_trusted_link_site(
+        &app_dir()?,
+        &host,
+    )?)
+}
+
+/// Asks again for every site.
+#[tauri::command]
+pub fn reset_trusted_link_sites() -> Result<(), ApiError> {
+    Ok(onyx_core::autoconfig::reset_trusted_link_sites(&app_dir()?)?)
+}
+
 #[cfg(not(client_only))]
 /// Saves the settings.
 #[tauri::command]
@@ -1096,6 +1122,64 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
                 .stop_generation(&arg::<String>(&args, "chatId")?);
             Ok(Value::Null)
         }
+        // P31/P32: branches, search, export and saved instructions (the same functions the screens use).
+        "edit_message" => {
+            let options: Option<ChatOptions> = arg(&args, "options")?;
+            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            onyx_core::update::check_not_updating()?;
+            let _reply = onyx_core::update::ReplyGuard::begin();
+            out(services
+                .chats
+                .edit_message(
+                    &arg::<String>(&args, "chatId")?,
+                    &arg::<String>(&args, "messageId")?,
+                    &arg::<String>(&args, "text")?,
+                    options.unwrap_or_default(),
+                    crate::events::chat_emitter(app.clone()),
+                )
+                .await?)
+        }
+        "regenerate_message" => {
+            let options: Option<ChatOptions> = arg(&args, "options")?;
+            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            onyx_core::update::check_not_updating()?;
+            let _reply = onyx_core::update::ReplyGuard::begin();
+            out(services
+                .chats
+                .regenerate(
+                    &arg::<String>(&args, "chatId")?,
+                    &arg::<String>(&args, "messageId")?,
+                    options.unwrap_or_default(),
+                    crate::events::chat_emitter(app.clone()),
+                )
+                .await?)
+        }
+        "select_branch" => out(chats::select_branch(
+            &dir,
+            &arg::<String>(&args, "chatId")?,
+            &arg::<String>(&args, "messageId")?,
+        )?),
+        "search_chats" => out(search::search_chats(
+            &dir,
+            &arg::<String>(&args, "query")?,
+            arg::<Option<usize>>(&args, "limit")?.unwrap_or(50).min(200),
+        )?),
+        "export_chat" => out(chats::export_chat(
+            &dir,
+            &arg::<String>(&args, "chatId")?,
+            arg(&args, "format")?,
+        )?),
+        "list_instructions" => out(instructions::list(&dir)?),
+        "save_instruction" => out(instructions::save(&dir, arg(&args, "instruction")?)?),
+        "delete_instruction" => out(instructions::delete(&dir, &arg::<String>(&args, "id")?)?),
+        "duplicate_instruction" => {
+            out(instructions::duplicate(&dir, &arg::<String>(&args, "id")?)?)
+        }
+        "export_instruction" => out(instructions::export(&dir, &arg::<String>(&args, "id")?)?),
+        "import_instructions" => out(instructions::import(
+            &dir,
+            &arg::<String>(&args, "content")?,
+        )?),
         "list_providers" => out(remote::devices_list_or_empty(
             &dir,
             services.providers.list_providers()?,
@@ -1134,6 +1218,8 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "cancel_download" => out(cancel_download(app.state::<AppState>(), arg(&args, "id")?)?),
         "list_downloads" => out(list_downloads(app.state::<AppState>())?),
         "get_fit" => out(get_fit(arg(&args, "modelId")?).await?),
+        "get_pack_fits" => out(get_pack_fits(arg(&args, "modelId")?).await?),
+        "get_hf_details" => out(get_hf_details(arg(&args, "repo")?).await?),
         "recommend" => out(recommend(arg(&args, "goals")?).await?),
         _ => Err(ApiError {
             code: "unknown-command".into(),
@@ -1236,6 +1322,139 @@ pub async fn send_message(
 pub fn stop_generation(services: State<'_, Services>, chat_id: String) -> Result<(), ApiError> {
     services.chats.stop_generation(&chat_id);
     Ok(())
+}
+
+// ----- P31: branches, search, export -----
+
+/// Edits one of your messages: the new wording starts a new branch and the answer is written again.
+#[tauri::command]
+pub async fn edit_message(
+    app: AppHandle,
+    services: State<'_, Services>,
+    chat_id: String,
+    message_id: String,
+    text: String,
+    options: Option<ChatOptions>,
+) -> Result<Message, ApiError> {
+    onyx_core::update::check_not_updating()?;
+    let _reply = onyx_core::update::ReplyGuard::begin();
+    Ok(services
+        .chats
+        .edit_message(
+            &chat_id,
+            &message_id,
+            &text,
+            options.unwrap_or_default(),
+            crate::events::chat_emitter(app),
+        )
+        .await?)
+}
+
+/// Writes another answer to the same question (a new alternative at that spot).
+#[tauri::command]
+pub async fn regenerate_message(
+    app: AppHandle,
+    services: State<'_, Services>,
+    chat_id: String,
+    message_id: String,
+    options: Option<ChatOptions>,
+) -> Result<Message, ApiError> {
+    onyx_core::update::check_not_updating()?;
+    let _reply = onyx_core::update::ReplyGuard::begin();
+    Ok(services
+        .chats
+        .regenerate(
+            &chat_id,
+            &message_id,
+            options.unwrap_or_default(),
+            crate::events::chat_emitter(app),
+        )
+        .await?)
+}
+
+/// Shows another branch of a chat (the one containing the given message). Nothing is deleted.
+#[tauri::command]
+pub fn select_branch(chat_id: String, message_id: String) -> Result<Chat, ApiError> {
+    Ok(chats::select_branch(&app_dir()?, &chat_id, &message_id)?)
+}
+
+/// Searches every chat on this computer.
+#[tauri::command]
+pub fn search_chats(query: String, limit: Option<usize>) -> Result<Vec<SearchHit>, ApiError> {
+    Ok(search::search_chats(
+        &app_dir()?,
+        &query,
+        limit.unwrap_or(50).min(200),
+    )?)
+}
+
+/// A chat as a Markdown file or a print-friendly page (for the PDF).
+#[tauri::command]
+pub fn export_chat(chat_id: String, format: ExportFormat) -> Result<ExportedChat, ApiError> {
+    Ok(chats::export_chat(&app_dir()?, &chat_id, format)?)
+}
+
+#[cfg(not(client_only))]
+/// Asks where to save an exported file and writes it there; returns the saved path, or null when cancelled.
+/// (Phones share the file with the system share sheet from the screen instead.)
+#[tauri::command]
+pub async fn save_export_file(
+    app: AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<Option<String>, ApiError> {
+    use tauri_plugin_dialog::DialogExt;
+    let name = chats::safe_name(&file_name);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(name)
+        .save_file(move |path| {
+            let _ = tx.send(path.and_then(|p| p.into_path().ok()));
+        });
+    let Some(path) = rx.await.unwrap_or(None) else {
+        return Ok(None);
+    };
+    std::fs::write(&path, content.as_bytes()).map_err(OnyxError::from)?;
+    Ok(Some(path.display().to_string()))
+}
+
+// ----- P32: saved instructions -----
+
+/// All saved instructions.
+#[tauri::command]
+pub fn list_instructions() -> Result<Vec<Instruction>, ApiError> {
+    Ok(instructions::list(&app_dir()?)?)
+}
+
+/// Saves an instruction (an empty id makes a new one).
+#[tauri::command]
+pub fn save_instruction(instruction: Instruction) -> Result<Instruction, ApiError> {
+    Ok(instructions::save(&app_dir()?, instruction)?)
+}
+
+/// Deletes an instruction.
+#[tauri::command]
+pub fn delete_instruction(id: String) -> Result<(), ApiError> {
+    Ok(instructions::delete(&app_dir()?, &id)?)
+}
+
+/// Makes a copy of an instruction.
+#[tauri::command]
+pub fn duplicate_instruction(id: String) -> Result<Instruction, ApiError> {
+    Ok(instructions::duplicate(&app_dir()?, &id)?)
+}
+
+/// One instruction as a shareable `.onyx-instructions.json` file.
+#[tauri::command]
+pub fn export_instruction(id: String) -> Result<InstructionExport, ApiError> {
+    Ok(instructions::export(&app_dir()?, &id)?)
+}
+
+/// Adds the instructions in a shared file (checked first; nothing in it is run).
+#[tauri::command]
+pub fn import_instructions(content: String) -> Result<Vec<Instruction>, ApiError> {
+    Ok(instructions::import(&app_dir()?, &content)?)
 }
 
 // ----- cloud providers -----
@@ -1696,4 +1915,212 @@ pub async fn check_official_model(id: String) -> Result<Option<bool>, ApiError> 
     })
     .await?
     .map_err(Into::into)
+}
+
+// ---------- P28: model details and speed sharing ----------
+
+#[cfg(not(client_only))]
+static FIT_CACHE: std::sync::LazyLock<recommend::FitCache> =
+    std::sync::LazyLock::new(recommend::FitCache::default);
+
+#[cfg(not(client_only))]
+/// Measures downloaded versions with Basalt's memory planner; the others are estimated by `recommend::pack_fits`.
+struct InstalledPlanner {
+    basalt: Option<(PathBuf, Vec<(String, String)>)>,
+    local: Vec<LocalModel>,
+    kv: &'static str,
+    ctx: u64,
+}
+
+#[cfg(not(client_only))]
+#[async_trait::async_trait]
+impl recommend::PackPlanner for InstalledPlanner {
+    async fn measure(&self, pack: &onyx_core::catalog::Pack) -> Option<Fit> {
+        let (dir, env) = self.basalt.as_ref()?;
+        let local = self.local.iter().find(|l| l.file == pack.file)?;
+        let plan =
+            onyx_core::plan::run_plan_auto(dir, &local.path, self.kv, self.ctx, "0", None, env)
+                .await
+                .ok()?;
+        Some(onyx_core::plan::fit_from_plan(&plan))
+    }
+    fn state_key(&self, pack: &onyx_core::catalog::Pack) -> String {
+        if self.local.iter().any(|l| l.file == pack.file) {
+            "downloaded".into()
+        } else {
+            String::new()
+        }
+    }
+}
+
+#[cfg(not(client_only))]
+/// Every version of a model with a green, amber or red fit for this PC (measured when downloaded, else estimated).
+/// Answers are remembered, so opening the same model again is instant. The screen shows the list as soon as it
+/// has it and never waits on this.
+#[tauri::command]
+pub async fn get_pack_fits(model_id: String) -> Result<Vec<recommend::PackFit>, ApiError> {
+    let loc = current_locations()?;
+    let catalog = load_catalog(&loc).await?;
+    let model = catalog
+        .iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| OnyxError::NotFound("That model isn't in the list.".into()))?;
+    let hw = hardware_now().await?;
+    let simple = autoconfig::load_settings(&loc.app)?.simple;
+    let install = runtime::get_install_status(&loc.basalt);
+    let basalt = install
+        .path
+        .as_ref()
+        .map(|p| (p.clone(), runtime::runtime_env(p)));
+    let ctx = autoconfig::requested_context(&simple, model.max_context).min(131_072);
+    let kv = autoconfig::kv_for(&simple);
+    let planner = InstalledPlanner {
+        basalt,
+        local: local_models(&loc).await.unwrap_or_default(),
+        kv,
+        ctx,
+    };
+    Ok(recommend::pack_fits(model, &hw, &planner, &FIT_CACHE, &format!("{kv}|{ctx}")).await)
+}
+
+#[cfg(not(client_only))]
+/// Downloads, likes, licence and the model card of a Hugging Face repository (kept for 24 hours; an older copy
+/// when offline; an error when there is nothing, and then the screen shows the catalog text).
+#[tauri::command]
+pub async fn get_hf_details(repo: String) -> Result<onyx_core::hf::HfDetails, ApiError> {
+    let svc = onyx_core::hf::HfService::new(current_locations()?.app, Arc::new(KeyringStore))?;
+    Ok(svc.details(&repo).await?)
+}
+
+/// Opens a web address in the person's browser. The screens ask "Open this page in your browser?" first.
+/// Only `https://` addresses with a host name are opened. Works on computers and phones.
+#[tauri::command]
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), ApiError> {
+    use tauri_plugin_opener::OpenerExt;
+    let ok = url.len() <= 16_384
+        && url.starts_with("https://")
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && url
+            .trim_start_matches("https://")
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|h| h.contains('.') && !h.contains('@'));
+    if !ok {
+        return Err(onyx_core::OnyxError::Invalid(
+            "Onyx Studio only opens secure web addresses (https).".into(),
+        )
+        .into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| {
+        onyx_core::OnyxError::Invalid(format!("The page couldn't be opened: {e}")).into()
+    })
+}
+
+#[cfg(not(client_only))]
+static BENCH_CANCEL: Mutex<Option<CancellationToken>> = Mutex::new(None);
+
+#[cfg(not(client_only))]
+/// Share your speed, step 1 (Measure): stops the AI, runs Basalt's community benchmark, starts the AI again.
+/// Progress arrives as `onyx://progress` (job `bench`). Basalt's own refusal comes back as `refused`.
+#[tauri::command]
+pub async fn start_bench(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    services: State<'_, Services>,
+    submitter: String,
+    model_id: Option<String>,
+) -> Result<onyx_core::bench::BenchOutcome, ApiError> {
+    use onyx_core::server::ServerState;
+    let submitter = onyx_core::bench::validate_submitter(&submitter)?;
+    if services.chats.is_generating() {
+        return Err(OnyxError::Invalid(
+            "Wait for the reply that is being written to finish, then measure.".into(),
+        )
+        .into());
+    }
+    let token = CancellationToken::new();
+    {
+        let mut slot = BENCH_CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(
+                OnyxError::Invalid("A speed measurement is already running.".into()).into(),
+            );
+        }
+        *slot = Some(token.clone());
+    }
+    let result = async {
+        let loc = current_locations()?;
+        let install = runtime::get_install_status(&loc.basalt);
+        let basalt_dir = install
+            .path
+            .clone()
+            .ok_or_else(|| OnyxError::NotFound("Basalt isn't installed yet.".into()))?;
+        let model = resolve_model(&loc, model_id).await?;
+        let emit = progress_emitter(app.clone());
+        let was_on = matches!(
+            state.server.status().state,
+            ServerState::Running | ServerState::Asleep | ServerState::Starting
+        );
+        if was_on {
+            emit(onyx_core::Progress::new(
+                "bench",
+                "stopping",
+                0,
+                0,
+                "Stopping your AI so the graphics card is free…",
+            ));
+            state.server.stop_server().await?;
+        }
+        let env = runtime::runtime_env(&basalt_dir);
+        let outcome = onyx_core::bench::run_bench(
+            &basalt_dir,
+            std::path::Path::new(&model.path),
+            &submitter,
+            &loc.app.join("bench-community"),
+            &env,
+            &emit,
+            &token,
+        )
+        .await;
+        if was_on {
+            emit(onyx_core::Progress::new(
+                "bench",
+                "restarting",
+                0,
+                0,
+                "Starting your AI again…",
+            ));
+            // The speed result matters more than the restart: a failed restart is shown on the Dashboard.
+            let _ = start_server_impl(&state, None, false).await;
+        }
+        emit(onyx_core::Progress::new("bench", "done", 0, 0, ""));
+        Ok::<_, ApiError>(outcome?)
+    }
+    .await;
+    *BENCH_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+#[cfg(not(client_only))]
+/// Stops a running speed measurement (the AI is started again by `start_bench`).
+#[tauri::command]
+pub fn cancel_bench() -> Result<(), ApiError> {
+    if let Some(t) = BENCH_CANCEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        t.cancel();
+    }
+    Ok(())
+}
+
+#[cfg(not(client_only))]
+/// Share your speed, steps 2 and 3 (Review and Share): the exact public file and GitHub's new-file link.
+#[tauri::command]
+pub fn prepare_bench_share(
+    entry: onyx_core::bench::BenchEntry,
+    notes: String,
+) -> Result<onyx_core::bench::BenchShare, ApiError> {
+    Ok(onyx_core::bench::build_share(&entry, &notes)?)
 }

@@ -56,6 +56,17 @@ pub fn run() {
             commands::delete_chat,
             commands::send_message,
             commands::stop_generation,
+            commands::edit_message,
+            commands::regenerate_message,
+            commands::select_branch,
+            commands::search_chats,
+            commands::export_chat,
+            commands::list_instructions,
+            commands::save_instruction,
+            commands::delete_instruction,
+            commands::duplicate_instruction,
+            commands::export_instruction,
+            commands::import_instructions,
             commands::list_providers,
             commands::connect_provider,
             commands::disconnect_provider,
@@ -68,6 +79,10 @@ pub fn run() {
             commands::find_hosts,
             commands::remote_call,
             commands::remote_events,
+            commands::open_external_url,
+            commands::get_trusted_link_sites,
+            commands::add_trusted_link_site,
+            commands::reset_trusted_link_sites,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Onyx Studio");
@@ -114,10 +129,42 @@ mod tests {
             "check_official_model",
             "get_install_status",
             "install_ffmpeg",
+            "start_bench",
+            "cancel_bench",
+            "prepare_bench_share",
+            "save_export_file",
         ] {
-            assert!(!list.contains(host_only), "{host_only} must not be on the phone");
+            assert!(
+                !list.contains(host_only),
+                "{host_only} must not be on the phone"
+            );
+        }
+        // P31/P32: chat basics and saved instructions are client features and work on the phone.
+        for client in [
+            "edit_message",
+            "regenerate_message",
+            "select_branch",
+            "search_chats",
+            "export_chat",
+            "list_instructions",
+            "save_instruction",
+            "delete_instruction",
+            "duplicate_instruction",
+            "export_instruction",
+            "import_instructions",
+        ] {
+            assert!(list.contains(client), "{client} must be on the phone");
         }
         assert!(list.contains("pair_with_qr"));
         assert!(list.contains("remote_call"));
+        // Links open in the phone's own browser, after the "Open this page?" question.
+        assert!(list.contains("open_external_url"));
+        for c in [
+            "get_trusted_link_sites",
+            "add_trusted_link_site",
+            "reset_trusted_link_sites",
+        ] {
+            assert!(list.contains(c), "{c}");
+        }
     }
 }

@@ -1,0 +1,14 @@
+{
+  "_id": "6751f0c2a1b2c3d4e5f60718",
+  "id": "jesdga/Qwen4-35B-A3B-Basalt",
+  "modelId": "jesdga/Qwen4-35B-A3B-Basalt",
+  "author": "jesdga",
+  "downloads": 48213,
+  "likes": 312,
+  "lastModified": "2026-12-10T09:41:07.000Z",
+  "pipeline_tag": "image-text-to-text",
+  "library_name": "basalt",
+  "tags": ["basalt", "image-text-to-text", "reasoning", "tool-use", "license:apache-2.0", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"],
+  "cardData": { "license": "apache-2.0", "base_model": "Qwen/Qwen4-35B-A3B", "pipeline_tag": "image-text-to-text" },
+  "safetensors": { "total": 35100000000 }
+}

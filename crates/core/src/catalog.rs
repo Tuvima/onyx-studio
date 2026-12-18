@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 /// Basalt's own model list, embedded as a fallback.
 pub const EMBEDDED_BASALT_MODELS: &str = include_str!("../catalog/basalt-models.json");
+/// What Basalt's list does not say (thinking, tools, task, base model), embedded. P28.
+pub const EMBEDDED_OVERRIDES: &str = include_str!("../catalog/catalog-overrides.json");
 /// The Onyx picks, embedded as a fallback.
 pub const EMBEDDED_CATALOG: &str = include_str!("../catalog/catalog.json");
 /// Where a fresher copy of the Onyx picks lives.
@@ -49,6 +51,10 @@ pub enum Ability {
     Pictures,
     Video,
     LongDocuments,
+    /// Can think before it answers (Hugging Face: Reasoning).
+    Reasoning,
+    /// Can call tools (Hugging Face: Tools).
+    Tools,
 }
 
 /// Mixture-of-experts or dense.
@@ -96,6 +102,12 @@ pub struct CatalogModel {
     pub packs: Vec<Pack>,
     pub recommended_for_vram_gib: Option<u32>,
     pub guide_url: Option<String>,
+    /// The Hugging Face task in its own words, e.g. "Image-Text-to-Text" (from the overrides file).
+    #[serde(default)]
+    pub task: Option<String>,
+    /// The model this one was made from, e.g. "Qwen/Qwen4-35B-A3B" (from the overrides file).
+    #[serde(default)]
+    pub base_model: Option<String>,
 }
 
 /// One entry of Basalt's `models.json`.
@@ -135,6 +147,39 @@ pub struct OnyxPick {
     /// Known packs (used until a Hugging Face listing is available). A missing `sha256` means "look it up first".
     #[serde(default)]
     pub packs: Vec<PickPack>,
+}
+
+/// Extra facts about one model that Basalt's `models.json` does not carry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOverride {
+    /// The model can think before answering (Reasoning).
+    #[serde(default)]
+    pub reasoning: bool,
+    /// The model can call tools (Tools).
+    #[serde(default)]
+    pub tools: bool,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub base_model: Option<String>,
+}
+
+/// The overrides file (`catalog-overrides.json`), keyed by model id.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overrides {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub models: BTreeMap<String, ModelOverride>,
+}
+
+impl Overrides {
+    /// The embedded overrides.
+    pub fn embedded() -> Overrides {
+        serde_json::from_str(EMBEDDED_OVERRIDES).unwrap_or_default()
+    }
 }
 
 /// A pack named in the Onyx picks file.
@@ -235,6 +280,35 @@ pub fn abilities_for(input: &[String], max_context: u64) -> Vec<Ability> {
     }
     if max_context >= 262_144 {
         a.push(Ability::LongDocuments);
+    }
+    a
+}
+
+/// Maps Hugging Face's own labels (the `pipeline_tag` and the repository `tags`) to abilities, for models that
+/// have no entry in the overrides file (community and added models). Text is always there.
+pub fn abilities_from_hf(pipeline_tag: Option<&str>, tags: &[String]) -> Vec<Ability> {
+    let lower: Vec<String> = tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    let has = |names: &[&str]| lower.iter().any(|t| names.contains(&t.as_str()));
+    let task = pipeline_tag.unwrap_or("").to_ascii_lowercase();
+    let mut a = vec![Ability::Text];
+    if matches!(task.as_str(), "image-text-to-text" | "any-to-any")
+        || has(&["vision", "multimodal", "image-text-to-text"])
+    {
+        a.push(Ability::Pictures);
+    }
+    if matches!(task.as_str(), "video-text-to-text" | "any-to-any")
+        || has(&["video", "video-text-to-text"])
+    {
+        a.push(Ability::Video);
+    }
+    if has(&["long-context", "long_context"]) {
+        a.push(Ability::LongDocuments);
+    }
+    if has(&["reasoning", "thinking", "chain-of-thought"]) {
+        a.push(Ability::Reasoning);
+    }
+    if has(&["tool-use", "tools", "function-calling", "tool-calling"]) {
+        a.push(Ability::Tools);
     }
     a
 }
@@ -442,6 +516,8 @@ pub struct BuildInput {
     pub community_repos: Vec<String>,
     pub added: Vec<AddedModel>,
     pub sources: Sources,
+    /// Extra facts per model id (reasoning, tools, task, base model).
+    pub overrides: Overrides,
 }
 
 /// Merges all sources. Onyx picks override Basalt's name and description.
@@ -499,7 +575,19 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
             packs,
             recommended_for_vram_gib: None,
             guide_url: b.guide.as_ref().map(|g| format!("{GUIDE_BASE}{g}")),
+            task: None,
+            base_model: None,
         };
+        if let Some(o) = input.overrides.models.get(&b.id) {
+            if o.reasoning {
+                m.abilities.push(Ability::Reasoning);
+            }
+            if o.tools {
+                m.abilities.push(Ability::Tools);
+            }
+            m.task = o.task.clone();
+            m.base_model = o.base_model.clone();
+        }
         if let Some(p) = pick {
             m.source = Source::OnyxPick;
             m.name = p.name.clone();
@@ -603,6 +691,8 @@ fn simple_model(
         packs,
         recommended_for_vram_gib: None,
         guide_url: None,
+        task: None,
+        base_model: None,
     }
 }
 
@@ -918,6 +1008,7 @@ impl CatalogService {
             community_repos,
             added,
             sources,
+            overrides: Overrides::embedded(),
         }))
     }
 
@@ -1098,6 +1189,55 @@ mod tests {
             ]
         );
         assert!(!abilities_for(&s(&["text"]), 262_143).contains(&Ability::LongDocuments));
+    }
+
+    #[test]
+    fn p28_hugging_face_tags_map_to_the_chips() {
+        let t = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            abilities_from_hf(Some("text-generation"), &t(&[])),
+            vec![Ability::Text]
+        );
+        assert_eq!(
+            abilities_from_hf(
+                Some("image-text-to-text"),
+                &t(&["Reasoning", "tool-use", "long-context"])
+            ),
+            vec![
+                Ability::Text,
+                Ability::Pictures,
+                Ability::LongDocuments,
+                Ability::Reasoning,
+                Ability::Tools
+            ]
+        );
+        assert!(abilities_from_hf(Some("video-text-to-text"), &t(&[])).contains(&Ability::Video));
+        assert!(abilities_from_hf(None, &t(&["function-calling"])).contains(&Ability::Tools));
+        assert!(!abilities_from_hf(None, &t(&["unrelated"])).contains(&Ability::Pictures));
+    }
+
+    #[test]
+    fn p28_the_overrides_add_reasoning_tools_task_and_base_for_the_current_catalog() {
+        let o = Overrides::embedded();
+        // Every model in Basalt's list has an entry, so no chip is silently missing.
+        for m in basalt_list() {
+            assert!(o.models.contains_key(&m.id), "{} has no override", m.id);
+        }
+        let cat = build_catalog(&BuildInput {
+            basalt: basalt_list(),
+            overrides: o,
+            ..Default::default()
+        });
+        let q = cat.iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
+        assert!(q.abilities.contains(&Ability::Reasoning) && q.abilities.contains(&Ability::Tools));
+        assert_eq!(q.task.as_deref(), Some("Image-Text-to-Text"));
+        assert_eq!(q.base_model.as_deref(), Some("Qwen/Qwen4-35B-A3B"));
+        let json = serde_json::to_value(q).unwrap();
+        assert!(json["abilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "reasoning"));
     }
 
     fn basalt_list() -> Vec<BasaltModel> {

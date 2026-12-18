@@ -184,6 +184,96 @@ pub fn recommend(
     rows.into_iter().map(|r| r.3).collect()
 }
 
+// ---------- P28: one dot per version ----------
+
+/// One version (pack) of a model with how it would run on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackFit {
+    pub file: String,
+    pub quant: String,
+    pub total_size: u64,
+    pub fit: Fit,
+    /// The version Onyx Studio would pick for this PC.
+    pub recommended: bool,
+}
+
+/// Measures a downloaded version with Basalt's memory planner (`plan.rs`). Tests use a fake.
+#[async_trait::async_trait]
+pub trait PackPlanner: Send + Sync {
+    /// The measured fit of the version with this first-part file name, or None when it isn't on this PC
+    /// (or Basalt can't answer), in which case the size estimate is used.
+    async fn measure(&self, pack: &Pack) -> Option<Fit>;
+    /// Anything about the planner's state that changes its answer for this version (for example "downloaded").
+    fn state_key(&self, _pack: &Pack) -> String {
+        String::new()
+    }
+}
+
+/// Remembers fits so a version is planned once (a plan can take seconds). Key: version, its size and the
+/// machine and settings it was planned for.
+#[derive(Default)]
+pub struct FitCache(std::sync::Mutex<std::collections::HashMap<String, Fit>>);
+
+impl FitCache {
+    fn get(&self, key: &str) -> Option<Fit> {
+        self.0.lock().ok()?.get(key).cloned()
+    }
+    fn put(&self, key: String, fit: Fit) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(key, fit);
+        }
+    }
+    /// Forgets everything (after a download finishes or the settings change).
+    pub fn clear(&self) {
+        if let Ok(mut m) = self.0.lock() {
+            m.clear();
+        }
+    }
+}
+
+/// The fit of every version of `model`: measured when the version is downloaded, else estimated from its size.
+/// `settings_key` names the settings the plan was made for (so a change doesn't reuse an old answer).
+pub async fn pack_fits(
+    model: &CatalogModel,
+    hardware: &HardwareReport,
+    planner: &dyn PackPlanner,
+    cache: &FitCache,
+    settings_key: &str,
+) -> Vec<PackFit> {
+    let (vram, ram, _) = machine(hardware);
+    let mmap_ok = has_fast_drive(hardware);
+    let best = best_pack(model, vram, ram, mmap_ok).map(|(p, _)| p.file);
+    let mut rows = Vec::new();
+    for p in &model.packs {
+        let key = format!(
+            "{}|{}|{vram}|{ram}|{settings_key}|{}",
+            p.file,
+            p.total_size,
+            planner.state_key(p)
+        );
+        let fit = match cache.get(&key) {
+            Some(f) => f,
+            None => {
+                let f = match planner.measure(p).await {
+                    Some(f) => f,
+                    None => estimate_fit_with(p.total_size, vram, ram, mmap_ok),
+                };
+                cache.put(key, f.clone());
+                f
+            }
+        };
+        rows.push(PackFit {
+            file: p.file.clone(),
+            quant: p.quant.clone(),
+            total_size: p.total_size,
+            recommended: best.as_deref() == Some(p.file.as_str()),
+            fit,
+        });
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +500,59 @@ mod tests {
         m.packs.remove(1);
         let (p, _) = best_pack(&m, 16_303 * MIB, 13 * GIB, true).unwrap();
         assert_eq!(p.file, "a.basalt");
+    }
+
+    struct FakePlanner(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl PackPlanner for FakePlanner {
+        async fn measure(&self, pack: &Pack) -> Option<Fit> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (pack.quant == "MEASURED").then(|| Fit {
+                badge: FitBadge::RamHelp,
+                estimate: false,
+                why: "measured".into(),
+                largest_context: Default::default(),
+                split: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn every_version_gets_a_dot_a_recommendation_and_is_planned_once() {
+        let mut m = catalog()
+            .into_iter()
+            .find(|m| m.id == "Qwen4-35B-A3B")
+            .unwrap();
+        m.packs = vec![
+            pack("small.basalt", 8 * GIB, "Q2"),
+            pack("mid.basalt", 20 * GIB, "MEASURED"),
+            pack("huge.basalt", 400 * GIB, "BF16"),
+        ];
+        let planner = FakePlanner(Default::default());
+        let cache = FitCache::default();
+        let rows = pack_fits(&m, &reference_hw(), &planner, &cache, "k").await;
+        let badges: Vec<_> = rows.iter().map(|r| r.fit.badge).collect();
+        assert_eq!(
+            badges,
+            vec![FitBadge::FitsGpu, FitBadge::RamHelp, FitBadge::WontRun]
+        );
+        assert!(
+            !rows[1].fit.estimate,
+            "the downloaded one is measured, not estimated"
+        );
+        assert_eq!(rows.iter().filter(|r| r.recommended).count(), 1);
+        assert!(
+            rows[0].recommended,
+            "the largest version that fits the card is recommended"
+        );
+        let again = pack_fits(&m, &reference_hw(), &planner, &cache, "k").await;
+        assert_eq!(rows, again);
+        assert_eq!(
+            planner.0.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "cached: planned once each"
+        );
+        pack_fits(&m, &reference_hw(), &planner, &cache, "other settings").await;
+        assert_eq!(planner.0.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 }

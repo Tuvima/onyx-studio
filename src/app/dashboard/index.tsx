@@ -8,6 +8,7 @@ import type { HardwareReport, Metrics, ServerStatus, SpeedResult } from "../../l
 import { aliasFrom, baseUrlFor, curlExample, describeState, formatContextShare, formatMib, formatRate, formatSeconds, formatTokensPerSecond, sharePercent, speedTestBlocker, vramSplit, wordsNote, wordsPerSecondNote } from "./format";
 import { useStreamStore } from "../chat/streamStore";
 import { BasaltUpdateBanner } from "./BasaltUpdate";
+import { ShareSpeedCard } from "./ShareSpeed";
 import { usePageVisible } from "./usePageVisible";
 
 /** Metrics refresh every 1.5 s, and only while the window is visible. */
@@ -101,6 +102,8 @@ export function DashboardPage() {
       </header>
       {speedTest.isError ? <ShownError error={speedTest.error} onRetry={() => speedTest.mutate()} /> : null}
       {live || (speedHistory.data && speedHistory.data.length > 0) ? <SpeedTests result={speedTest.data} history={speedHistory.data ?? []} directory={directory} /> : null}
+
+      <ShareSpeedCard />
 
       <BasaltUpdateBanner />
 

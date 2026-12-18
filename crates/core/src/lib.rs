@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod autoconfig;
+pub mod bench;
 pub mod catalog;
 pub mod chat_stream;
 pub mod chats;
@@ -10,6 +11,8 @@ pub mod doctor;
 pub mod download;
 pub mod error;
 pub mod hardware;
+pub mod hf;
+pub mod instructions;
 pub mod media;
 pub mod metrics;
 pub mod pairqr;
@@ -21,6 +24,7 @@ pub mod recommend;
 pub mod release;
 pub mod remote;
 pub mod runtime;
+pub mod search;
 pub mod secrets;
 pub mod server;
 pub mod speedtest;

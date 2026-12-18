@@ -34,8 +34,8 @@ describe("Models screen (browser preview API)", () => {
     expect(within(pc).getByText(/RAM .* GB .* free/)).toBeTruthy();
     expect(within(pc).getByText(/Models drive/)).toBeTruthy();
     // what it can do and collapsed technical details
-    const can = within(page).getByRole("list", { name: "Abilities" });
-    for (const t of ["Text", "Sees images", "Watches videos", "Long documents"]) expect(within(can).getByText(t)).toBeTruthy();
+    const tags = within(page).getByRole("list", { name: "Tags" });
+    for (const t of ["Vision", "Video", "Reasoning", "Tools", "Long context"]) expect(within(tags).getByText(t)).toBeTruthy();
     expect(within(page).queryByText("Repository")).toBeNull();
     await userEvent.click(within(page).getByRole("button", { name: "Technical details" }));
     expect(within(page).getByText("Repository")).toBeTruthy();
@@ -69,10 +69,10 @@ describe("Models screen (browser preview API)", () => {
     renderWithProviders(<ModelsPage />, "/models");
     const l = await list();
     const chips = screen.getByRole("group", { name: "Filter by what a model can do" });
-    await userEvent.click(within(chips).getByRole("button", { name: "Watches videos" }));
+    await userEvent.click(within(chips).getByRole("button", { name: "Video" }));
     expect(within(l).queryByText("Gemma 4 (12B)")).toBeNull();
     expect(within(l).getByText("Qwen4 (35B)")).toBeTruthy();
-    await userEvent.click(within(chips).getByRole("button", { name: "Watches videos" }));
+    await userEvent.click(within(chips).getByRole("button", { name: "Video" }));
     await userEvent.click(within(chips).getByRole("button", { name: "Fits my PC" }));
     expect(within(chips).getByRole("button", { name: "Fits my PC" }).getAttribute("aria-pressed")).toBe("true");
     await userEvent.click(within(chips).getByRole("button", { name: "Fits my PC" }));

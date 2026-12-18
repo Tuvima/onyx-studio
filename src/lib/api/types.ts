@@ -141,7 +141,7 @@ export interface FfmpegStatus {
 // ---- P5: catalog ----
 
 export type ModelSource = "onyx-pick" | "basalt-official" | "community" | "added-by-me";
-export type Ability = "text" | "pictures" | "video" | "long-documents";
+export type Ability = "text" | "pictures" | "video" | "long-documents" | "reasoning" | "tools";
 
 export interface PackFile {
   name: string;
@@ -171,6 +171,10 @@ export interface CatalogModel {
   packs: Pack[];
   recommendedForVramGib: number | null;
   guideUrl: string | null;
+  /** P28: Hugging Face's task in its own words, e.g. "Image-Text-to-Text". */
+  task?: string | null;
+  /** P28: the model this one was made from, e.g. "Qwen/Qwen4-35B-A3B". */
+  baseModel?: string | null;
 }
 
 export interface LinkInspection {
@@ -241,6 +245,8 @@ export interface MemorySplit {
   conversation: number;
   free: number;
   sentence: string;
+  /** P28: the part that is not on the card is read from the SSD, not kept in RAM. */
+  fromSsd?: boolean;
 }
 
 export interface Fit {
@@ -386,6 +392,10 @@ export interface Message {
   /** How long the model thought, in milliseconds. Missing on chats saved before it was recorded. */
   reasoningMs?: number | null;
   createdAt: string;
+  /** The message this one answers or follows (missing on chats saved before branches existed). */
+  parentId?: string | null;
+  /** Ids of every version at this spot, oldest first (only present when there is more than one). */
+  siblings?: string[];
 }
 
 export interface Chat {
@@ -395,7 +405,42 @@ export interface Chat {
   createdAt: string;
   updatedAt: string;
   model: ModelRef;
+  /** The messages on the branch being shown. */
   messages: Message[];
+  /** The saved instruction chosen for this chat, if any. */
+  instructionId?: string | null;
+}
+
+/** One search result across all chats (P31). The match is `before` + `matched` + `after`. */
+export interface SearchHit {
+  chatId: string;
+  chatTitle: string;
+  /** The message to open; null when only the chat's title matched. */
+  messageId: string | null;
+  role: string;
+  before: string;
+  matched: string;
+  after: string;
+  date: string;
+}
+
+export type ExportFormat = "markdown" | "html";
+
+/** A chat (or instruction) turned into a file. */
+export interface ExportedFile {
+  fileName: string;
+  mime: string;
+  content: string;
+}
+
+/** A saved instruction (system prompt) (P32). */
+export interface Instruction {
+  id: string;
+  name: string;
+  text: string;
+  defaultModel?: ModelRef | null;
+  thinking?: "off" | "quick" | "deep" | null;
+  createdAt?: string;
 }
 
 export interface ChatSummary {
@@ -596,3 +641,60 @@ export type AdoptOutcome =
   | { kind: "needs-parts"; version: string; missing: string[]; path: string }
   | { kind: "not-ready"; version: string; problem: string }
   | { kind: "not-usable"; message: string };
+
+// ---- P28: model details and speed sharing ----
+
+/** One version (pack) of a model with its fit for this PC. Maps to `get_pack_fits`. */
+export interface PackFit {
+  file: string;
+  quant: string;
+  totalSize: number;
+  fit: Fit;
+  /** The version Onyx Studio would pick for this PC. */
+  recommended: boolean;
+}
+
+export interface HfInfo {
+  repo: string;
+  downloads: number | null;
+  likes: number | null;
+  lastModified: string | null;
+  license: string | null;
+  parameters: number | null;
+  baseModel: string | null;
+  task: string | null;
+  abilities: Ability[];
+}
+
+/** Hugging Face's facts and model card. Maps to `get_hf_details`. */
+export interface HfDetails {
+  info: HfInfo | null;
+  /** Markdown; always passed through the safe renderer before it is shown. */
+  card: string | null;
+  fetchedAt: number;
+  /** An older copy, because Hugging Face couldn't be reached. */
+  stale: boolean;
+}
+
+/** A finished community benchmark: Basalt's row as it wrote it. */
+export interface BenchEntry {
+  row: Record<string, unknown>;
+  id: string;
+  model: string;
+  submitter: string;
+  decodeTps: number;
+  prefill16kTps: number;
+  prefill64kTps: number;
+}
+
+export type BenchOutcome = { kind: "done"; entry: BenchEntry } | { kind: "refused"; message: string };
+
+/** What the Share step needs. Maps to `prepare_bench_share`. */
+export interface BenchShare {
+  fileName: string;
+  path: string;
+  /** The exact text that becomes public. */
+  contents: string;
+  /** GitHub's new-file page in Basalt's repository, with the name and contents filled in. */
+  newFileUrl: string;
+}
