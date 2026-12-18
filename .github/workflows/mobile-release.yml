@@ -6,14 +6,14 @@ name: Phone store builds
 # Publishing to the public stores is NOT automated; that is a separate, manual step (docs/RELEASING.md).
 # Every action is pinned to a full commit SHA.
 #
-# Note: a release created by the desktop release workflow uses GITHUB_TOKEN, and GitHub does not
-# start other workflows for those events. Run this one by hand (Actions > Phone store builds > Run workflow)
-# after a desktop release, or after a manual release, until it is chained to the release workflow.
+# The desktop release workflow calls this one after it publishes (a release made with GITHUB_TOKEN does not
+# start other workflows by itself). It can also run by hand, or on a release published by a person.
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
