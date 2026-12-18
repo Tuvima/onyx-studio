@@ -22,6 +22,7 @@ pub mod runtime;
 pub mod secrets;
 pub mod server;
 pub mod store;
+pub mod uninstall;
 
 use serde::{Deserialize, Serialize};
 

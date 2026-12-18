@@ -201,6 +201,10 @@ export interface DownloadItem {
   /** Moving average, bytes per second. */
   speedBps: number;
   etaSecs: number | null;
+  /** Which file of the pack is being fetched, from 1 (0 before the first starts). */
+  fileIndex: number;
+  /** How many files the pack has. */
+  fileCount: number;
   error: string | null;
   destDir: string;
 }

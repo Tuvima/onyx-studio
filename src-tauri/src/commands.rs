@@ -67,6 +67,14 @@ pub fn get_locations() -> Result<Locations, ApiError> {
     current_locations()
 }
 
+// ---- P27: install folder ----
+
+/// The folder Onyx Studio was installed in, when its data, engine and models default to living there.
+#[tauri::command]
+pub fn get_install_dir() -> Option<String> {
+    onyx_core::paths::install_dir().map(|p| p.display().to_string())
+}
+
 /// Creates and remembers the Basalt and models folders chosen in setup.
 #[tauri::command]
 pub fn set_locations(basalt: String, models: String) -> Result<Locations, ApiError> {

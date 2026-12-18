@@ -279,6 +279,20 @@ mod tests {
     }
 
     #[test]
+    fn p27_without_goals_the_pc_check_alone_picks_the_model() {
+        let recs = recommend(&[], &reference_hw(), &catalog());
+        assert_eq!(recs[0].model_id, "Qwen4-35B-A3B");
+        assert_eq!(
+            recs[0].reason,
+            "A good all-rounder that runs well on your RTX 5080 with help from your RAM."
+        );
+        // the same first pick as when the user used to tick "chat"
+        let chat = recommend(&[Goal::Chat], &reference_hw(), &catalog());
+        assert_eq!(recs[0].model_id, chat[0].model_id);
+        assert!(recs.len() >= chat.len());
+    }
+
+    #[test]
     fn sixteen_gb_picks_qwen4_first() {
         let recs = recommend(&[Goal::Chat], &reference_hw(), &catalog());
         assert_eq!(recs[0].model_id, "Qwen4-35B-A3B");

@@ -229,6 +229,19 @@ describe("This computer", () => {
     move.mockRestore();
   });
 
+  it("changes the engine folder (keeping the models folder) and says it will be set up again", async () => {
+    const set = vi.spyOn(api, "setLocations");
+    renderWithProviders(<SettingsPage />, "/settings?tab=computer");
+    await userEvent.click(await screen.findByRole("button", { name: "Change engine folder" }));
+    const dialog = await screen.findByRole("dialog", { name: "Change the engine folder" });
+    expect(within(dialog).getByText(/set the AI engine up again/)).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText("New folder"), "D:\\Engine");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Use this folder" }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith("D:\\Engine", "E:\\Onyx Studio Models"));
+    expect(await within(dialog).findByText(/The engine is being set up/)).toBeTruthy();
+    set.mockRestore();
+  });
+
   it("shows recent log lines", async () => {
     renderWithProviders(<SettingsPage />, "/settings?tab=computer");
     await userEvent.click(await screen.findByRole("button", { name: "Show recent lines" }));
