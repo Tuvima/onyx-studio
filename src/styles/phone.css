@@ -1,0 +1,6 @@
+/* Phone app: while the camera scans a QR code the page must be see-through (the camera is drawn behind it). */
+html.onyx-scanning,
+html.onyx-scanning body,
+html.onyx-scanning #root {
+  background: transparent !important;
+}

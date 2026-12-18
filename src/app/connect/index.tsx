@@ -1,13 +1,17 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Monitor, RefreshCw } from "lucide-react";
-import { connectProvider, findHosts, getHardwareReport, getPairedHost, listProviders, pairWithHost } from "../../lib/api";
+import { connectProvider, findHosts, getHardwareReport, getPairedHost, isMobile, listProviders, pairWithHost } from "../../lib/api";
 import type { FoundHost, ProviderKind } from "../../lib/api";
 import { Badge, Button, Dialog, ErrorState, Progress, cx, toShownError } from "../../components";
 import type { ShownError } from "../../components";
 import { SetupShell, Title } from "../setup/SetupShell";
 import { saveSetupState } from "../setup/setupApi";
+import { CodeInput } from "./CodeInput";
+import { PhoneConnect } from "./PhoneConnect";
+
+export { CodeInput };
 import { SETUP_STATE_KEY } from "../setup/useNeedsSetup";
 
 const PROVIDERS: { kind: ProviderKind; label: string; keyHelp: string }[] = [
@@ -17,47 +21,12 @@ const PROVIDERS: { kind: ProviderKind; label: string; keyHelp: string }[] = [
   { kind: "openrouter", label: "OpenRouter", keyHelp: "openrouter.ai, under Keys" },
 ];
 
-/** Six one-digit boxes that also accept a pasted code. */
-export function CodeInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const refs = useRef<(HTMLInputElement | null)[]>([]);
-  const digits = Array.from({ length: 6 }, (_, i) => value[i] ?? "");
-
-  function set(i: number, raw: string) {
-    const clean = raw.replace(/\D/g, "");
-    if (clean.length === 0) {
-      onChange(digits.map((d, j) => (j === i ? "" : d)).join("").replace(/\s/g, ""));
-      return;
-    }
-    const next = (value.slice(0, i) + clean).slice(0, 6);
-    onChange(next);
-    refs.current[Math.min(next.length, 5)]?.focus();
-  }
-
-  return (
-    <div className="flex flex-wrap gap-2">
-      {digits.map((d, i) => (
-        <input
-          key={i}
-          ref={(el) => {
-            refs.current[i] = el;
-          }}
-          value={d}
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          aria-label={`Digit ${i + 1}`}
-          onChange={(e) => set(i, e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Backspace" && !d && i > 0) refs.current[i - 1]?.focus();
-          }}
-          className="h-[60px] w-[52px] rounded-lg border border-stone-700 bg-stone-950 text-center text-2xl text-stone-50"
-        />
-      ))}
-    </div>
-  );
-}
-
 /** Client screen (route `/connect`): connect to a host PC with a pairing code, or add a cloud AI key. */
 export function ConnectRoute() {
+  return isMobile() ? <PhoneConnect /> : <ComputerConnect />;
+}
+
+function ComputerConnect() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const report = useQuery({ queryKey: ["hardware-report"], queryFn: () => getHardwareReport() });

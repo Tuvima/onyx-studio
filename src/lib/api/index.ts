@@ -70,6 +70,7 @@ const LOCAL_ONLY = new Set([
   "set_devices_cloud",
   "start_pairing",
   "pair_with_host",
+  "pair_with_qr",
   "get_paired_host",
   "forget_host",
   "list_devices",
@@ -128,6 +129,29 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
 /** True when running inside the Tauri desktop shell (false in a plain browser, e.g. `pnpm dev`). */
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+let mobileOverride: "android" | "ios" | null | undefined;
+
+/** Which phone system this is running on, or null on a computer. */
+export function mobilePlatform(): "android" | "ios" | null {
+  if (mobileOverride !== undefined) return mobileOverride;
+  if (typeof navigator === "undefined") return null;
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return "android";
+  // iPadOS pretends to be a Mac; a Mac has no touch screen.
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return "ios";
+  return null;
+}
+
+/** True in the Android and iOS apps: a client that never runs the AI itself (screens hide host-only features). */
+export function isMobile(): boolean {
+  return mobilePlatform() !== null;
+}
+
+/** Tests and the browser preview can pretend to be a phone (or a computer, with null). Pass `undefined` to undo. */
+export function setMobilePlatformForTests(platform: "android" | "ios" | null | undefined): void {
+  mobileOverride = platform;
 }
 
 const browserAppInfo: AppInfo = {
@@ -209,8 +233,27 @@ export const referenceHardwareReport: HardwareReport = {
   ],
 };
 
+function phoneHardwareReport(platform: "android" | "ios"): HardwareReport {
+  return {
+    os: { family: platform, name: platform === "ios" ? "iPhone" : "Android", version: "", arch: "" },
+    cpu: { name: "", cores: 0, threads: 0, avx2: false },
+    ram: { totalBytes: 0, availableBytes: 0 },
+    gpus: [],
+    glibc: null,
+    drives: [],
+    role: "client",
+    roleReason: "Phones use an AI that runs on your PC or in the cloud.",
+    checks: [],
+  };
+}
+
 /** Checks this computer and decides host or client. Maps to `get_hardware_report`. */
 export async function getHardwareReport(minDriver?: number): Promise<HardwareReport> {
+  const phone = mobilePlatform();
+  if (phone) {
+    // A phone is always a client and has nothing to check (the command does not exist in the phone apps).
+    return phoneHardwareReport(phone);
+  }
   if (!isTauri()) {
     return referenceHardwareReport;
   }
@@ -1237,7 +1280,14 @@ export async function setDevicesCloud(allowed: boolean): Promise<SharingStatus> 
 export async function startPairing(): Promise<PairingInfo> {
   if (!isTauri()) {
     if (!browserSharing.enabled) throw new Error('Turn on "Let other devices use this PC" first.');
-    return { code: "482913", expiresInSecs: 300, fingerprint: "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12" };
+    const fingerprint = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
+    return {
+      code: "482913",
+      expiresInSecs: 300,
+      fingerprint,
+      uri: `onyx://pair?host=192.168.1.20&port=47600&fp=${fingerprint}&code=482913`,
+      qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="1" height="1" fill="#000"/></svg>',
+    };
   }
   return invoke<PairingInfo>("start_pairing");
 }
@@ -1252,6 +1302,60 @@ export async function pairWithHost(address: string, code: string, deviceName: st
   const host = await invoke<PairedHost>("pair_with_host", { address, code, deviceName, fingerprintHint: fingerprintHint ?? null });
   await initTransport();
   return host;
+}
+
+/** What the pairing QR code on the host's screen says, when the text is one of ours (`onyx://pair?…`). */
+export function looksLikePairingCode(text: string): boolean {
+  return text.trim().startsWith("onyx://pair?");
+}
+
+/** On a phone: pairs with the PC named in a scanned QR code. Maps to `pair_with_qr`. */
+export async function pairWithQr(text: string, deviceName: string): Promise<PairedHost> {
+  if (!looksLikePairingCode(text)) {
+    throw { code: "invalid", message: "That isn't an Onyx Studio pairing code. Scan the code shown on your PC under Settings, then Devices.", fix: "Try again" };
+  }
+  if (!isTauri()) {
+    browserHost = { address: "192.168.1.20:47600", fingerprint: "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12", hostName: "Desktop PC", deviceName };
+    return browserHost;
+  }
+  const host = await invoke<PairedHost>("pair_with_qr", { text, deviceName });
+  await initTransport();
+  return host;
+}
+
+/**
+ * Opens the camera and reads one QR code (phone apps only). Asks for camera permission first. Returns the
+ * text, or null if the person cancelled. The screen under the camera must be see-through while it runs.
+ */
+export async function scanPairingCode(): Promise<string | null> {
+  const scanner = await import("@tauri-apps/plugin-barcode-scanner");
+  let permission = await scanner.checkPermissions();
+  if (permission !== "granted") permission = await scanner.requestPermissions();
+  if (permission !== "granted") {
+    throw {
+      code: "camera-denied",
+      message: "Onyx Studio needs the camera to scan the code on your PC.",
+      fix: "Allow the camera for Onyx Studio in your phone's settings, or type the 6-digit code instead.",
+    };
+  }
+  try {
+    const result = await scanner.scan({ windowed: true, formats: [scanner.Format.QRCode] });
+    return result.content;
+  } catch (e) {
+    if (scanCancelled) return null;
+    throw e;
+  } finally {
+    scanCancelled = false;
+  }
+}
+
+let scanCancelled = false;
+
+/** Stops the camera started by `scanPairingCode`. */
+export async function cancelScan(): Promise<void> {
+  scanCancelled = true;
+  const scanner = await import("@tauri-apps/plugin-barcode-scanner");
+  await scanner.cancel();
 }
 
 /** On a client: the host this device is paired with. Maps to `get_paired_host`. */
