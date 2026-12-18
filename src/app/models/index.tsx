@@ -26,6 +26,7 @@ import { ABILITY_LABELS, buildRows, matchesSearch, passesQuick, sortRows } from 
 import type { ModelRow, QuickFilter } from "./modelRows";
 import { ModelDetail, Monogram } from "./ModelDetail";
 import { parentFolder } from "./openFolder";
+import { FoundModels } from "./FoundModels";
 
 /** Short fit wording for list rows. */
 const FIT_SHORT = { "fits-gpu": "Full speed", "ram-help": "RAM help", "wont-run": "Won't run" } as const;
@@ -127,7 +128,7 @@ export function ModelsPage() {
     onError: fail,
   });
   const remove = useMutation({
-    mutationFn: (r: ModelRow) => deleteModel(r.local?.id ?? ""),
+    mutationFn: (r: ModelRow) => deleteModel(r.local?.id ?? "", r.local?.adopted === true),
     onSuccess: () => {
       setConfirmDelete(null);
       refresh();
@@ -236,6 +237,7 @@ export function ModelsPage() {
             <ErrorState message={error.message} details={error.details} fixLabel={error.fix ?? "OK"} onFix={() => setError(null)} />
           </div>
         ) : null}
+        <FoundModels />
         {note ? (
           <p role="status" className="mx-4 mb-2 rounded-lg bg-stone-900 p-3 text-text-secondary">
             {note}
@@ -291,6 +293,7 @@ export function ModelsPage() {
                       <span className="flex items-center gap-2">
                         <span className="truncate font-semibold text-stone-50">{r.name}</span>
                         {r.best ? <Badge tone="ember">Best fit</Badge> : null}
+                        {r.local?.adopted ? <Badge tone="neutral">Yours</Badge> : null}
                       </span>
                       <span className="truncate text-xs text-text-secondary">{r.catalog?.description || r.maker}</span>
                       <span className="flex flex-wrap items-center gap-x-2 text-xs text-text-secondary">
@@ -334,7 +337,11 @@ export function ModelsPage() {
         open={confirmDelete !== null}
         onClose={() => setConfirmDelete(null)}
         title={`Delete ${confirmDelete?.name ?? "this model"}?`}
-        description={`This removes the ${confirmDelete ? formatBytes(confirmDelete.bytes) : ""} file from your computer. You can download it again later.`}
+        description={
+          confirmDelete?.local?.adopted
+            ? `This deletes the file from your disk. It's a model you added yourself (${formatBytes(confirmDelete.bytes)}), so Onyx Studio can't download it again.`
+            : `This removes the ${confirmDelete ? formatBytes(confirmDelete.bytes) : ""} file from your computer. You can download it again later.`
+        }
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirmDelete(null)}>

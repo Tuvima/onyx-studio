@@ -127,7 +127,9 @@ fn remove_file(path: &Path) -> bool {
     }
 }
 
-fn remove_models(root: &Path, report: &mut Report) {
+fn remove_models(root: &Path, data: &Path, report: &mut Report) {
+    // Models the user already had and Onyx only uses (P29) are never removed, even if listed.
+    let adopted = crate::discover::adopted_model_files(data);
     if !usable_root(root) {
         report.skipped.push(format!(
             "models folder {} (not a safe folder)",
@@ -140,6 +142,12 @@ fn remove_models(root: &Path, report: &mut Report) {
             report.skipped.push(format!("{rel} (not a safe path)"));
             continue;
         };
+        if adopted.contains(&std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone())) {
+            report
+                .skipped
+                .push(format!("{rel} (a model you added yourself)"));
+            continue;
+        }
         let mut part = file.clone().into_os_string();
         part.push(".part");
         let part = PathBuf::from(part);
@@ -193,7 +201,7 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
 /// The Basalt folder may be any folder the user picked (it can hold their own things), so only what Onyx's
 /// install created there goes: each version folder, `current.json`, unfinished unpacking folders. The folder
 /// itself goes only if that leaves it empty.
-fn remove_basalt(root: &Path, report: &mut Report) {
+fn remove_basalt(root: &Path, data: &Path, report: &mut Report) {
     if !usable_root(root) || !root.join(crate::release::CURRENT_FILE).is_file() {
         report.skipped.push(format!(
             "Basalt folder {} (not Onyx Studio's)",
@@ -203,7 +211,18 @@ fn remove_basalt(root: &Path, report: &mut Report) {
     }
     stop_processes_under(root);
     let mut failed = false;
-    for entry in crate::release::owned_entries(root) {
+    // A Basalt the user already had (P29) is never Onyx's, wherever it is.
+    let mut protected: Vec<PathBuf> = crate::discover::load_record(data)
+        .basalt
+        .map(|b| b.path)
+        .into_iter()
+        .collect();
+    protected.extend(
+        crate::release::read_current(root)
+            .filter(|c| c.adopted)
+            .map(|c| c.path),
+    );
+    for entry in crate::release::owned_entries_except(root, &protected) {
         match remove_entry(&entry) {
             Ok(()) => report.removed.push(entry.display().to_string()),
             Err(e) => {
@@ -290,10 +309,10 @@ pub fn cleanup_with(
 ) -> Report {
     let mut report = Report::default();
     if choices.models {
-        remove_models(&folders.models, &mut report);
+        remove_models(&folders.models, &folders.data, &mut report);
     }
     if choices.basalt {
-        remove_basalt(&folders.basalt, &mut report);
+        remove_basalt(&folders.basalt, &folders.data, &mut report);
     }
     if choices.data {
         let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -682,5 +701,98 @@ mod tests {
             Some(2)
         );
         assert_eq!(manifest_read(&s.f.models), Vec::<String>::new());
+    }
+
+    // ----- P29: things the user already had are never removed -----
+
+    fn record_adopted(f: &Folders, basalt: Option<&Path>, files: &[PathBuf]) {
+        let rec = crate::discover::AdoptedRecord {
+            basalt: basalt.map(|p| crate::discover::AdoptedBasalt {
+                path: p.to_path_buf(),
+                version: "0.8.0".into(),
+                exe_sha256: None,
+                adopted_at: "now".into(),
+            }),
+            models: files
+                .iter()
+                .map(|f| crate::discover::AdoptedModel {
+                    id: f.display().to_string(),
+                    files: vec![f.clone()],
+                    size: 1,
+                    catalog_id: None,
+                    name: None,
+                    official: None,
+                })
+                .collect(),
+        };
+        crate::store::save_json(&crate::discover::record_file(&f.data), &rec).unwrap();
+    }
+
+    #[test]
+    fn p29_uninstall_leaves_an_adopted_basalt_that_sits_in_the_engine_folder() {
+        let s = setup();
+        // a Basalt the user had, which looks exactly like a version folder Onyx made
+        let theirs = s.f.basalt.join("0.7.0");
+        put(
+            &s.f.basalt,
+            &format!("0.7.0/bin/{}", crate::release::basalt_exe()),
+        );
+        record_adopted(&s.f, Some(&theirs), &[]);
+        cleanup(
+            &s.f,
+            Choices {
+                basalt: true,
+                ..Default::default()
+            },
+        );
+        assert!(theirs
+            .join("bin")
+            .join(crate::release::basalt_exe())
+            .exists());
+        assert!(
+            !s.f.basalt.join("0.8.0").exists(),
+            "Onyx's own version still goes"
+        );
+        assert!(!s.f.basalt.join("current.json").exists());
+    }
+
+    #[test]
+    fn p29_uninstall_never_touches_an_adopted_basalt_elsewhere() {
+        let s = setup();
+        let theirs = s._tmp.path().join("shy-basalt");
+        put(&theirs, &format!("bin/{}", crate::release::basalt_exe()));
+        put(&theirs, "my-notes.txt");
+        crate::release::write_current_adopted(&s.f.basalt, "0.8.0", &theirs, None).unwrap();
+        record_adopted(&s.f, Some(&theirs), &[]);
+        cleanup(
+            &s.f,
+            Choices {
+                basalt: true,
+                data: true,
+                models: true,
+            },
+        );
+        assert!(theirs
+            .join("bin")
+            .join(crate::release::basalt_exe())
+            .exists());
+        assert!(theirs.join("my-notes.txt").exists());
+        assert!(!theirs.join("current.json").exists());
+    }
+
+    #[test]
+    fn p29_uninstall_skips_an_adopted_model_even_if_the_list_names_it() {
+        let s = setup();
+        let mine = s.f.models.join("Qwen-Basalt/Qwen-01.basalt");
+        record_adopted(&s.f, None, std::slice::from_ref(&mine));
+        let r = cleanup(
+            &s.f,
+            Choices {
+                models: true,
+                ..Default::default()
+            },
+        );
+        assert!(mine.exists(), "{r:?}");
+        assert!(!s.f.models.join("Qwen-Basalt/Qwen-02.basalt").exists());
     }
 }

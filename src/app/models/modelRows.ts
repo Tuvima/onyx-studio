@@ -120,7 +120,7 @@ export function buildRows({ catalog, local, downloads, fits, sources, status, be
     if (usedLocal.has(l.id)) continue;
     rows.push({
       id: l.id,
-      name: l.file.replace(/\.basalt$/i, ""),
+      name: l.name || l.file.replace(/\.basalt$/i, ""),
       maker: "On this PC",
       source: "added-by-me",
       abilities: ["text"],

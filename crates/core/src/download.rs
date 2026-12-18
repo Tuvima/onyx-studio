@@ -941,6 +941,15 @@ pub struct LocalModel {
     pub size: u64,
     /// The catalog model it matches, if any.
     pub catalog_id: Option<String>,
+    /// P29: a model the user already had and Onyx Studio only uses ("yours"): deleting it needs a clear confirm.
+    #[serde(default)]
+    pub adopted: bool,
+    /// P29: what to call an adopted model that is not in the catalog ("Added by me").
+    #[serde(default)]
+    pub name: Option<String>,
+    /// P29: `Some(true)` once the files were checked against the official pack.
+    #[serde(default)]
+    pub official: Option<bool>,
 }
 
 fn walk_basalt(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -992,6 +1001,9 @@ pub fn list_local_models(models_dir: &Path, catalog: &[CatalogModel]) -> Vec<Loc
                 path: f,
                 size,
                 catalog_id,
+                adopted: false,
+                name: None,
+                official: None,
             },
         ));
     }
@@ -1020,6 +1032,97 @@ fn match_catalog(file_name: &str, catalog: &[CatalogModel]) -> Option<String> {
         .filter(|m| n.starts_with(&norm(&m.id)))
         .max_by_key(|m| m.id.len())
         .map(|m| m.id.clone())
+}
+
+/// The models in Onyx's models folder plus the ones the user adopted from other folders (P29).
+/// A model in the models folder that was adopted is marked `adopted` too.
+pub fn list_local_models_adopted(
+    app: &Path,
+    models_dir: &Path,
+    catalog: &[CatalogModel],
+) -> Vec<LocalModel> {
+    let mut out = list_local_models(models_dir, catalog);
+    let rec = crate::discover::load_record(app);
+    for a in &rec.models {
+        let first = PathBuf::from(&a.id);
+        if !first.is_file() {
+            continue;
+        }
+        if let Some(m) = out.iter_mut().find(|m| m.path == first) {
+            m.adopted = true;
+            m.name = a.name.clone();
+            m.official = a.official;
+            continue;
+        }
+        out.push(LocalModel {
+            id: a.id.clone(),
+            file: first
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            path: first,
+            size: a
+                .files
+                .iter()
+                .map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
+                .sum(),
+            catalog_id: a.catalog_id.clone(),
+            adopted: true,
+            name: a.name.clone(),
+            official: a.official,
+        });
+    }
+    out
+}
+
+/// Deletes a model. An adopted ("yours") model is deleted only when `confirmed` says the person
+/// accepted "This deletes the file from your disk"; only the files Onyx recorded are removed and
+/// the folders around them are left alone.
+pub fn delete_model_checked(
+    app: &Path,
+    models_dir: &Path,
+    id: &str,
+    confirmed: bool,
+) -> Result<()> {
+    let rec = crate::discover::load_record(app);
+    let as_path = {
+        let p = Path::new(id);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            models_dir.join(id)
+        }
+    };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let wanted = canon(&as_path);
+    let Some(a) = rec
+        .models
+        .iter()
+        .find(|m| m.files.iter().any(|f| canon(f) == wanted))
+    else {
+        return delete_model(models_dir, id);
+    };
+    if !confirmed {
+        return Err(OnyxError::Invalid(
+            "This deletes the file from your disk. Confirm to delete it.".into(),
+        ));
+    }
+    let rels: Vec<String> = a
+        .files
+        .iter()
+        .filter_map(|f| f.strip_prefix(models_dir).ok())
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .collect();
+    for f in &a.files {
+        match std::fs::remove_file(f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let _ = manifest_remove(models_dir, &rels);
+    crate::discover::forget_model(app, &a.id.clone())
 }
 
 /// Deletes a model's files (all parts) and its folder if that is left empty.
@@ -1957,5 +2060,39 @@ mod tests {
         assert_eq!(manifest_read(&new), ["R-Basalt/a.basalt"]);
         assert!(manifest_read(&old).is_empty());
         assert!(new.join("R-Basalt/a.basalt").is_file());
+    }
+
+    // ----- P29: models the user already had -----
+
+    #[test]
+    fn p29_deleting_an_adopted_model_needs_the_confirm_and_only_removes_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (app, models, theirs) = (
+            tmp.path().join("app"),
+            tmp.path().join("models"),
+            tmp.path().join("E/Onyx Models/Q"),
+        );
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        let (a, b) = (theirs.join("Q-01.basalt"), theirs.join("Q-02.basalt"));
+        std::fs::write(&a, b"aa").unwrap();
+        std::fs::write(&b, b"bb").unwrap();
+        std::fs::write(theirs.join("notes.txt"), b"mine").unwrap();
+        crate::discover::adopt_models_in(&app, &tmp.path().join("E/Onyx Models"), None, &[])
+            .unwrap();
+        let listed = list_local_models_adopted(&app, &models, &[]);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].adopted);
+        // no confirm: nothing is deleted
+        let id = listed[0].id.clone();
+        assert!(delete_model_checked(&app, &models, &id, false).is_err());
+        assert!(a.exists() && b.exists());
+        delete_model_checked(&app, &models, &id, true).unwrap();
+        assert!(!a.exists() && !b.exists());
+        assert!(
+            theirs.join("notes.txt").exists(),
+            "their folder and other files stay"
+        );
+        assert!(list_local_models_adopted(&app, &models, &[]).is_empty());
     }
 }

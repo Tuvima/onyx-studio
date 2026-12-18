@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getInstallStatus, getRole, installBasalt, onProgress } from "../../lib/api";
+import { getInstallStatus, getRole, installBasalt, onProgress, scanExisting } from "../../lib/api";
 import type { Progress as ProgressEvent } from "../../lib/api";
 import { Button, Progress, toShownError } from "../../components";
 import type { ShownError } from "../../components";
+import { FoundBasalt } from "./FoundBasalt";
 
 /**
  * A slim banner while the Basalt engine installs by itself (a host's first launch, or after an interrupted install).
@@ -18,6 +19,9 @@ export function EngineBanner() {
   const [details, setDetails] = useState(false);
   const [error, setError] = useState<ShownError | null>(null);
   const started = useRef(false);
+  // P29: before installing, look (without running anything) for a Basalt that is already here.
+  const [freshChosen, setFreshChosen] = useState(false);
+  const found = useQuery({ queryKey: ["scan-existing"], queryFn: () => scanExisting(), enabled: isHost, staleTime: Infinity, retry: false });
 
   const install = useMutation({
     mutationFn: installBasalt,
@@ -36,12 +40,14 @@ export function EngineBanner() {
 
   const needed = isHost && !!status.data && !(status.data.installed && status.data.doctorOk);
 
+  const waitingForScan = needed && !freshChosen && (found.isPending || (found.data?.basalt.length ?? 0) > 0);
+
   useEffect(() => {
-    if (needed && !started.current) {
+    if (needed && !waitingForScan && !started.current) {
       started.current = true;
       install.mutate();
     }
-  }, [needed, install]);
+  }, [needed, waitingForScan, install]);
 
   useEffect(() => {
     if (!install.isPending) return;
@@ -60,6 +66,16 @@ export function EngineBanner() {
   }, [install.isPending]);
 
   if (!needed && !install.isPending) return null;
+
+  if (waitingForScan && found.data && found.data.basalt.length > 0 && !install.isPending) {
+    return (
+      <FoundBasalt
+        candidate={found.data.basalt[0]}
+        onFresh={() => setFreshChosen(true)}
+        onUsed={() => void qc.invalidateQueries({ queryKey: ["install-status"] })}
+      />
+    );
+  }
 
   const percent = progress && progress.total > 0 ? Math.min(100, Math.floor((progress.done / progress.total) * 100)) : null;
 
