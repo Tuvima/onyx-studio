@@ -3,8 +3,8 @@
 use super::openai::get_json_with;
 use super::{http_client, CloudModel, Provider};
 use crate::chat_stream::{
-    check_status, drive_sse, ChatOptions, Delta, DeltaFn, StreamOutcome, WireMessage, WirePart,
-    WireRole,
+    check_status, drive_sse, ChatOptions, Delta, DeltaFn, StreamOutcome, ToolCall, WireMessage,
+    WirePart, WireRole,
 };
 use crate::error::{OnyxError, Result};
 use async_trait::async_trait;
@@ -70,6 +70,8 @@ pub fn to_anthropic(messages: &[WireMessage]) -> (Option<String>, Vec<Value>) {
                     Some(text) => json!({"type": "text", "text": format!("[file: {name}]\n{text}")}),
                     None => json!({"type": "text", "text": format!("[document: {name}, not shown to this model]")}),
                 }),
+                WirePart::ToolCall(c) => Some(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": serde_json::from_str::<Value>(&c.arguments).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))})),
+                WirePart::ToolResult { call_id, content, .. } => Some(json!({"type": "tool_result", "tool_use_id": call_id, "content": content})),
             })
             .collect();
         if blocks.is_empty() {
@@ -97,13 +99,23 @@ fn thinking_budget(effort: &str) -> Option<u32> {
 /// The request body.
 pub fn build_body(model: &str, messages: &[WireMessage], options: &ChatOptions) -> Value {
     let (system, msgs) = to_anthropic(messages);
+    // Thinking blocks would have to be sent back with every tool result; they are not kept, so thinking is
+    // left off while tools are in use.
     let budget = options
         .reasoning_effort
         .as_deref()
-        .and_then(thinking_budget);
+        .and_then(thinking_budget)
+        .filter(|_| options.tools.is_empty());
     let mut body = json!({"model": model, "max_tokens": 8192 + budget.unwrap_or(0), "stream": true, "messages": msgs});
     if let Some(s) = system {
         body["system"] = json!(s);
+    }
+    if !options.tools.is_empty() {
+        body["tools"] = json!(options
+            .tools
+            .iter()
+            .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
+            .collect::<Vec<_>>());
     }
     if let Some(b) = budget {
         body["thinking"] = json!({"type": "enabled", "budget_tokens": b});
@@ -160,6 +172,8 @@ impl Provider for Anthropic {
         };
         let resp = check_status("Anthropic", resp).await?;
         let mut tokens = None;
+        // Tool calls arrive as a start block (id, name) then pieces of JSON text, per block index.
+        let mut tools: std::collections::BTreeMap<u64, ToolCall> = std::collections::BTreeMap::new();
         drive_sse(resp, cancel, |ev| {
             let v: Value = serde_json::from_str(&ev.data).map_err(|_| {
                 OnyxError::Provider("Anthropic sent something Onyx Studio couldn't read.".into())
@@ -169,6 +183,22 @@ impl Provider for Anthropic {
                 .or(ev.event.as_deref())
                 .unwrap_or_default()
             {
+                "content_block_start" if v["content_block"]["type"] == "tool_use" => {
+                    let b = &v["content_block"];
+                    tools.insert(
+                        v["index"].as_u64().unwrap_or(0),
+                        ToolCall {
+                            id: b["id"].as_str().unwrap_or_default().into(),
+                            name: b["name"].as_str().unwrap_or_default().into(),
+                            arguments: String::new(),
+                        },
+                    );
+                }
+                "content_block_delta" if v["delta"]["type"] == "input_json_delta" => {
+                    if let Some(c) = tools.get_mut(&v["index"].as_u64().unwrap_or(0)) {
+                        c.arguments.push_str(v["delta"]["partial_json"].as_str().unwrap_or_default());
+                    }
+                }
                 "content_block_delta" => {
                     let d = &v["delta"];
                     let delta = Delta {
@@ -194,7 +224,10 @@ impl Provider for Anthropic {
             Ok(true)
         })
         .await?;
-        Ok(StreamOutcome { tokens })
+        Ok(StreamOutcome {
+            tokens,
+            tool_calls: tools.into_values().filter(|c| !c.name.is_empty()).collect(),
+        })
     }
 }
 
@@ -251,6 +284,7 @@ mod tests {
             &ChatOptions {
                 reasoning_effort: Some("medium".into()),
                 temperature: Some(0.2),
+                ..Default::default()
             },
         );
         assert_eq!(b["thinking"]["budget_tokens"], 8192);
@@ -262,6 +296,7 @@ mod tests {
             &ChatOptions {
                 reasoning_effort: None,
                 temperature: Some(0.2),
+                ..Default::default()
             },
         );
         assert!(b["temperature"].as_f64().unwrap() > 0.19 && b.get("thinking").is_none());
@@ -314,4 +349,28 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(*got.lock().unwrap(), ("Hi".to_string(), "hm".to_string()));
         assert_eq!(out.tokens, Some(9));
     }
+
+    #[test]
+    fn p33_tools_use_the_anthropic_shapes_and_thinking_stays_off() {
+        use crate::chat_stream::{ToolCall, ToolSpec};
+        let o = ChatOptions {
+            reasoning_effort: Some("high".into()),
+            tools: vec![ToolSpec { name: "calculator".into(), description: "d".into(), parameters: json!({"type":"object"}) }],
+            ..Default::default()
+        };
+        let msgs = vec![
+            WireMessage::text(WireRole::User, "hi"),
+            WireMessage { role: WireRole::Assistant, parts: vec![WirePart::ToolCall(ToolCall { id: "t1".into(), name: "calculator".into(), arguments: "{\"expression\":\"1\"}".into() })] },
+            WireMessage { role: WireRole::Tool, parts: vec![WirePart::ToolResult { call_id: "t1".into(), name: "calculator".into(), content: "1".into() }] },
+        ];
+        let b = build_body("m", &msgs, &o);
+        assert_eq!(b["tools"][0]["input_schema"]["type"], "object");
+        assert!(b.get("thinking").is_none());
+        assert_eq!(b["messages"][1]["content"][0]["type"], "tool_use");
+        assert_eq!(b["messages"][1]["content"][0]["input"]["expression"], "1");
+        assert_eq!(b["messages"][2]["role"], "user");
+        assert_eq!(b["messages"][2]["content"][0]["type"], "tool_result");
+        assert_eq!(b["messages"][2]["content"][0]["tool_use_id"], "t1");
+    }
+
 }

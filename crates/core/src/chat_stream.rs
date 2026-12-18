@@ -32,6 +32,10 @@ pub struct ChatEvent {
     pub done: bool,
     pub stats: Option<Stats>,
     pub error: Option<ApiError>,
+    /// A tool the AI wants to use, or what became of it (P33). Carried on the same event channel so a
+    /// paired phone sees the same approval card as this PC.
+    #[serde(default)]
+    pub tool: Option<crate::tools::ToolEvent>,
 }
 
 /// Per-message options from the chat box.
@@ -41,6 +45,30 @@ pub struct ChatOptions {
     /// `low`, `medium`, `high` (Basalt also takes its own tiers); `None` lets the model decide.
     pub reasoning_effort: Option<String>,
     pub temperature: Option<f32>,
+    /// The person turned "Tools" on for this chat (chat box > Tools). Tools still need to be on in Settings.
+    #[serde(default)]
+    pub use_tools: bool,
+    /// The tools offered to the model for this request. Filled in by the chat service from this PC's own
+    /// settings, never read from a screen or another device.
+    #[serde(skip)]
+    pub tools: Vec<ToolSpec>,
+}
+
+/// A tool described to the model (name, plain description and the shape of its arguments).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the arguments.
+    pub parameters: serde_json::Value,
+}
+
+/// A tool call the model asked for. `arguments` is the JSON text exactly as the model wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
 }
 
 /// Who wrote a message.
@@ -50,6 +78,8 @@ pub enum WireRole {
     System,
     User,
     Assistant,
+    /// Results of tool calls.
+    Tool,
 }
 
 /// One piece of a message, ready to send (files already read and base64-encoded).
@@ -65,6 +95,14 @@ pub enum WirePart {
         name: String,
         mime: String,
         data: String,
+    },
+    /// A tool call the assistant made.
+    ToolCall(ToolCall),
+    /// What a tool call returned (or why it did not run).
+    ToolResult {
+        call_id: String,
+        name: String,
+        content: String,
     },
 }
 
@@ -114,6 +152,8 @@ impl Delta {
 pub struct StreamOutcome {
     /// Tokens written, when the provider says.
     pub tokens: Option<u64>,
+    /// Tools the model asked to use, in order (empty for an ordinary answer).
+    pub tool_calls: Vec<ToolCall>,
 }
 
 /// Callback receiving each parsed piece.

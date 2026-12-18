@@ -3,8 +3,8 @@
 use super::openai::get_json_with;
 use super::{http_client, CloudModel, Provider};
 use crate::chat_stream::{
-    check_status, drive_sse, ChatOptions, Delta, DeltaFn, StreamOutcome, WireMessage, WirePart,
-    WireRole,
+    check_status, drive_sse, ChatOptions, Delta, DeltaFn, StreamOutcome, ToolCall, WireMessage,
+    WirePart, WireRole,
 };
 use crate::error::{OnyxError, Result};
 use async_trait::async_trait;
@@ -49,6 +49,8 @@ pub fn to_gemini(messages: &[WireMessage]) -> (Option<Value>, Vec<Value>) {
                 WirePart::Image { mime, data, .. } | WirePart::Document { mime, data, .. } => {
                     Some(json!({"inline_data": {"mime_type": mime, "data": data}}))
                 }
+                WirePart::ToolCall(c) => Some(json!({"functionCall": {"name": c.name, "args": serde_json::from_str::<Value>(&c.arguments).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))}})),
+                WirePart::ToolResult { name, content, .. } => Some(json!({"functionResponse": {"name": name, "response": {"content": content}}})),
             })
             .collect();
         if parts.is_empty() {
@@ -68,6 +70,13 @@ pub fn build_body(messages: &[WireMessage], options: &ChatOptions) -> Value {
     let mut body = json!({"contents": contents});
     if let Some(s) = system {
         body["systemInstruction"] = s;
+    }
+    if !options.tools.is_empty() {
+        body["tools"] = json!([{"functionDeclarations": options
+            .tools
+            .iter()
+            .map(|t| json!({"name": t.name, "description": t.description, "parameters": t.parameters}))
+            .collect::<Vec<_>>()}]);
     }
     let mut gen = json!({});
     if let Some(t) = options.temperature {
@@ -144,6 +153,7 @@ impl Provider for Gemini {
         };
         let resp = check_status("Google Gemini", resp).await?;
         let mut tokens = None;
+        let mut calls: Vec<ToolCall> = Vec::new();
         drive_sse(resp, cancel, |ev| {
             let v: Value = serde_json::from_str(&ev.data).map_err(|_| {
                 OnyxError::Provider(
@@ -161,6 +171,15 @@ impl Provider for Gemini {
                 .into_iter()
                 .flatten()
             {
+                if let Some(fc) = part.get("functionCall") {
+                    // Gemini gives no call ids, so one is made up.
+                    calls.push(ToolCall {
+                        id: format!("call-{}", calls.len() + 1),
+                        name: fc["name"].as_str().unwrap_or_default().into(),
+                        arguments: fc["args"].to_string(),
+                    });
+                    continue;
+                }
                 let text = part["text"].as_str().unwrap_or_default();
                 if part["thought"].as_bool() == Some(true) {
                     delta.reasoning.push_str(text);
@@ -178,7 +197,10 @@ impl Provider for Gemini {
             Ok(true)
         })
         .await?;
-        Ok(StreamOutcome { tokens })
+        Ok(StreamOutcome {
+            tokens,
+            tool_calls: calls,
+        })
     }
 }
 
@@ -211,6 +233,7 @@ mod tests {
             &ChatOptions {
                 reasoning_effort: Some("low".into()),
                 temperature: Some(0.3),
+                ..Default::default()
             },
         );
         assert_eq!(b["systemInstruction"]["parts"][0]["text"], "Rules");
@@ -267,4 +290,20 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMet
         let reqs = server.received_requests().await.unwrap();
         assert!(reqs.iter().all(|r| !r.url.as_str().contains("key=")));
     }
+
+    #[test]
+    fn p33_tools_use_function_declarations_and_responses() {
+        use crate::chat_stream::{ToolCall, ToolSpec};
+        let o = ChatOptions { tools: vec![ToolSpec { name: "current_time".into(), description: "d".into(), parameters: json!({"type":"object"}) }], ..Default::default() };
+        let msgs = vec![
+            WireMessage { role: WireRole::Assistant, parts: vec![WirePart::ToolCall(ToolCall { id: "call-1".into(), name: "current_time".into(), arguments: "{}".into() })] },
+            WireMessage { role: WireRole::Tool, parts: vec![WirePart::ToolResult { call_id: "call-1".into(), name: "current_time".into(), content: "noon".into() }] },
+        ];
+        let b = build_body(&msgs, &o);
+        assert_eq!(b["tools"][0]["functionDeclarations"][0]["name"], "current_time");
+        assert_eq!(b["contents"][0]["parts"][0]["functionCall"]["name"], "current_time");
+        assert_eq!(b["contents"][1]["role"], "user");
+        assert_eq!(b["contents"][1]["parts"][0]["functionResponse"]["response"]["content"], "noon");
+    }
+
 }
