@@ -76,6 +76,8 @@ Each store checks its own secrets first. If they are missing, that store is skip
 | `APPLE_API_KEY_P8` | secret | TestFlight. The contents of the `.p8` key file. (Also used by the Mac notarisation step.) |
 | `APPLE_TEAM_ID` | secret | TestFlight. The 10-character Apple Developer team ID. |
 
+The desktop release passes only these nine secrets to the phone workflow (not every secret), so a new store secret must also be added to the `phones` job in `release.yml`. A pre-release version such as `0.3.0-beta.1` gets the same Android version code as `0.3.0`.
+
 ### What Shy sets up in Google Play Console
 
 1. **Create the app** with the package name `com.tuvima.onyxstudio`. Play only accepts a first upload into an app that already exists.

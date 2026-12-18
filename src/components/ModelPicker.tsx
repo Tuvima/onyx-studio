@@ -37,6 +37,8 @@ export interface ModelPickerProps {
   placeholder?: string;
   /** Which side the list opens towards. Default `right`. */
   align?: "left" | "right";
+  /** Greys the button out (for example while an answer is being written). */
+  disabled?: boolean;
 }
 
 const ABILITY_WORDS: Record<Ability, string> = {
@@ -68,7 +70,7 @@ const HF_LINK = /^https?:\/\/huggingface\.co\//i;
  * The model chooser: a button that opens a list with three tabs — On this PC, Get models, Cloud.
  * Local and cloud choices call `onChange` with a `ModelRef`; downloads start from the Get models tab.
  */
-export function ModelPicker({ value, onChange, variant = "header", placeholder = "Choose a model", align = "right" }: ModelPickerProps) {
+export function ModelPicker({ value, onChange, variant = "header", placeholder = "Choose a model", align = "right", disabled }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("pc");
   const root = useRef<HTMLDivElement>(null);
@@ -106,9 +108,10 @@ export function ModelPicker({ value, onChange, variant = "header", placeholder =
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-haspopup="dialog"
+        disabled={disabled}
         onClick={() => setOpen(!open)}
         className={cx(
-          "inline-flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 text-stone-50",
+          "inline-flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 text-stone-50 disabled:cursor-not-allowed disabled:opacity-50",
           variant === "header" ? "bg-stone-850" : "min-h-11 w-full justify-between bg-stone-950",
           open && variant === "header" ? "border-ember-500" : variant === "header" ? "border-stone-700" : "border-transparent",
         )}

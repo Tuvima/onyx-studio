@@ -1885,27 +1885,37 @@ export async function getHfDetails(repo: string): Promise<HfDetails> {
   return invoke<HfDetails>("get_hf_details", { repo });
 }
 
-const TRUSTED_SITES_KEY = "onyx.trusted-sites";
+// The "Don't ask again" sites live in the app's settings file (Rust side), not in browser storage. This copy lets
+// screens read the list without waiting; `loadTrustedSites` fills it from the app. In the browser preview it is
+// the whole store.
+let trustedSites: string[] = [];
 
-/** The sites the person chose "Don't ask again" for (this device only). */
+/** Reads the saved list from the app (call once when a screen that opens links starts). Maps to `get_trusted_link_sites`. */
+export async function loadTrustedSites(): Promise<string[]> {
+  if (isTauri()) trustedSites = await invoke<string[]>("get_trusted_link_sites");
+  return [...trustedSites];
+}
+
+/** The sites the person chose "Don't ask again" for (the last list read or changed). */
 export function getTrustedSites(): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(TRUSTED_SITES_KEY) ?? "[]") as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
+  return [...trustedSites];
 }
 
-/** Stops asking before opening links to this site. */
-export function trustSite(host: string): void {
-  const all = getTrustedSites();
-  if (!all.includes(host)) localStorage.setItem(TRUSTED_SITES_KEY, JSON.stringify([...all, host]));
+/** Stops asking before opening links to this site. Maps to `add_trusted_link_site`. */
+export function trustSite(host: string): Promise<void> {
+  const h = host.trim().toLowerCase();
+  if (!trustedSites.includes(h)) trustedSites = [...trustedSites, h];
+  if (!isTauri()) return Promise.resolve();
+  return invoke<string[]>("add_trusted_link_site", { host }).then((all) => {
+    trustedSites = all;
+  });
 }
 
-/** Asks again for every site (Settings > General). */
-export function clearTrustedSites(): void {
-  localStorage.removeItem(TRUSTED_SITES_KEY);
+/** Asks again for every site (Settings > General). Maps to `reset_trusted_link_sites`. */
+export function clearTrustedSites(): Promise<void> {
+  trustedSites = [];
+  if (!isTauri()) return Promise.resolve();
+  return invoke<void>("reset_trusted_link_sites");
 }
 
 /** Opens a web address in the browser (the screens ask first). Maps to `open_external_url`. */
@@ -1946,7 +1956,7 @@ export async function prepareBenchShare(entry: BenchEntry, notes: string): Promi
       fileName: `${entry.id}.json`,
       path: `docs/community/runs/${entry.model.toLowerCase()}/${entry.id}.json`,
       contents,
-      newFileUrl: `https://github.com/jesdga95/basalt/new/main/docs/community/runs/${entry.model.toLowerCase()}?filename=${entry.id}.json&value=${encodeURIComponent(contents)}`,
+      newFileUrl: `https://github.com/jesdga95/basalt/new/main/docs/community/runs/${encodeURIComponent(entry.model.toLowerCase())}?filename=${encodeURIComponent(`${entry.id}.json`)}&value=${encodeURIComponent(contents)}`,
     };
   }
   return invoke<BenchShare>("prepare_bench_share", { entry, notes });

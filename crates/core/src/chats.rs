@@ -359,7 +359,20 @@ fn write_full(app: &Path, chat: &mut Chat) -> Result<()> {
 ///
 /// `messages` is the branch to show. Every message already stored that is not on it is kept as another
 /// branch, so saving a chat (for example to change its model) can never lose a branch.
-pub fn save_chat(app: &Path, mut chat: Chat) -> Result<Chat> {
+pub fn save_chat(app: &Path, chat: Chat) -> Result<Chat> {
+    save_chat_with(app, chat, false)
+}
+
+/// Saves a chat whose shown branch is exactly `chat.messages` (used when sending, editing, answering again and
+/// finishing an answer). Unlike [`save_chat`], a shorter shown branch is not mistaken for a stale screen copy.
+fn save_chat_exact(app: &Path, chat: Chat) -> Result<Chat> {
+    save_chat_with(app, chat, true)
+}
+
+/// `exact` keeps the shown branch as given. Otherwise (the screen saving its copy), a message list that is only
+/// the start of the stored shown branch is a stale copy, for example saved when the person changed the model while
+/// an answer was still being written: the stored branch stays shown and only the chat's own details update.
+fn save_chat_with(app: &Path, mut chat: Chat, exact: bool) -> Result<Chat> {
     // Read-merge-write must not interleave with another writer (for example an answer finishing while the
     // screen or a paired device saves or picks a branch), or the other writer's messages would be lost.
     let _w = write_lock();
@@ -391,6 +404,17 @@ pub fn save_chat(app: &Path, mut chat: Chat) -> Result<Chat> {
         m.siblings.clear();
     }
     link_path(&mut chat);
+    if let Some(stored) = stored.as_ref().filter(|_| !exact) {
+        if chat.messages.len() < stored.messages.len()
+            && chat
+                .messages
+                .iter()
+                .zip(&stored.messages)
+                .all(|(a, b)| a.id == b.id)
+        {
+            chat.messages = stored.messages.clone();
+        }
+    }
     sanitize_file_parts(&mut chat, stored.as_ref())?;
     // Keep every stored message that is not on the branch being saved.
     let mut kept: Vec<Message> = Vec::new();
@@ -813,7 +837,7 @@ pub fn delete_project(app: &Path, id: &str) -> Result<()> {
         if s.project_id.as_deref() == Some(id) {
             let mut chat = get_chat(app, &s.id)?;
             chat.project_id = None;
-            save_chat(app, chat)?;
+            save_chat_exact(app, chat)?;
         }
     }
     Ok(())
@@ -1143,7 +1167,7 @@ impl ChatService {
             parent_id,
             siblings: Vec::new(),
         });
-        save_chat(&self.app, chat)?;
+        save_chat_exact(&self.app, chat)?;
         self.generate(chat_id, options, emit, token).await
     }
 
@@ -1200,7 +1224,7 @@ impl ChatService {
         ids.push(new.id.clone());
         chat.other_messages.push(new);
         set_path(&mut chat, &ids);
-        save_chat(&self.app, chat)?;
+        save_chat_exact(&self.app, chat)?;
         self.generate(chat_id, options, emit, token).await
     }
 
@@ -1227,7 +1251,7 @@ impl ChatService {
             OnyxError::NotFound("That message isn't in this chat any more.".into())
         })?;
         set_path(&mut chat, &ids);
-        save_chat(&self.app, chat)?;
+        save_chat_exact(&self.app, chat)?;
         let result = self.generate(chat_id, options, emit, token).await;
         let answered = load_full(&self.app, chat_id)
             .map(|c| c.messages.last().is_some_and(|m| m.role == Role::Assistant))
@@ -1408,7 +1432,7 @@ impl ChatService {
             // The screen moved to another branch while this was being written: keep it as an alternative.
             chat.other_messages.push(msg.clone());
         }
-        save_chat(&self.app, chat)?;
+        save_chat_exact(&self.app, chat)?;
         match result {
             Err(e) if !matches!(e, OnyxError::Cancelled) => Err(e),
             _ => Ok(msg),
@@ -2122,6 +2146,53 @@ mod tests {
             7,
             "even a stale copy cannot drop a branch"
         );
+    }
+
+    #[test]
+    fn a_stale_shorter_copy_from_the_screen_keeps_the_stored_shown_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = save_chat(dir.path(), chat(ModelRef::local("q"))).unwrap();
+        let mk = |id: &str, role: Role, parent: Option<&str>| Message {
+            id: id.into(),
+            role,
+            parts: vec![Part::Text { text: id.into() }],
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id: parent.map(String::from),
+            siblings: Vec::new(),
+        };
+        c.messages = vec![
+            mk("q1", Role::User, None),
+            mk("a1", Role::Assistant, Some("q1")),
+        ];
+        let c = save_chat(dir.path(), c).unwrap();
+        // The screen still holds the chat as it was before the next question and answer arrived.
+        let stale = c.clone();
+        let mut longer = c.clone();
+        longer.messages.push(mk("q2", Role::User, Some("a1")));
+        longer.messages.push(mk("a2", Role::Assistant, Some("q2")));
+        let longer = save_chat_exact(dir.path(), longer).unwrap();
+        assert_eq!(longer.messages.len(), 4);
+        // The person changed the model on that old copy: details update, the branch does not shrink.
+        let mut old = stale.clone();
+        old.model = ModelRef::local("other");
+        old.title = "Renamed".into();
+        let saved = save_chat(dir.path(), old).unwrap();
+        assert_eq!(saved.messages.len(), 4, "newer messages stay shown");
+        assert_eq!(saved.model, ModelRef::local("other"));
+        assert_eq!(saved.title, "Renamed");
+        let again = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(again.messages.len(), 4);
+        assert_eq!(again.messages[3].id, "a2");
+        // A copy that is not a prefix (another branch) is still taken as given.
+        let mut other = again.clone();
+        other.messages.truncate(2);
+        other.messages.push(mk("q3", Role::User, Some("a1")));
+        let saved = save_chat(dir.path(), other).unwrap();
+        assert_eq!(saved.messages.last().unwrap().id, "q3");
     }
 
     #[tokio::test]

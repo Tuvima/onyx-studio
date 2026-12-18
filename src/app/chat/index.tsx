@@ -387,8 +387,8 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         </div>
         <div className="flex items-center gap-2">
           {described.cloud ? <Badge>Paid · leaves this PC</Badge> : null}
-          <InstructionPicker instructions={instructions} value={instructionId} onChange={(id) => void chooseInstruction(id)} onManage={() => void navigate("/settings?tab=instructions")} />
-          <ModelPicker value={model} onChange={(ref) => void switchModel(ref)} />
+          <InstructionPicker disabled={generating} instructions={instructions} value={instructionId} onChange={(id) => void chooseInstruction(id)} onManage={() => void navigate("/settings?tab=instructions")} />
+          <ModelPicker disabled={generating} value={model} onChange={(ref) => void switchModel(ref)} />
           {chatId ? (
             <Menu
               align="right"

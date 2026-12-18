@@ -62,7 +62,10 @@ describe("version picker with fit dots", () => {
 });
 
 describe("Models detail (browser preview API)", () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(async () => {
+    localStorage.clear();
+    await api.clearTrustedSites();
+  });
 
   it("shows the Hugging Face tags, facts and a link that asks before leaving", async () => {
     const open = vi.spyOn(api, "openExternalUrl").mockResolvedValue();
@@ -98,7 +101,7 @@ describe("Models detail (browser preview API)", () => {
     await userEvent.click(within(page).getByRole("button", { name: "Open on Hugging Face" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(open).toHaveBeenCalledTimes(1);
-    api.clearTrustedSites();
+    await api.clearTrustedSites();
     expect(api.getTrustedSites()).toEqual([]);
   });
 

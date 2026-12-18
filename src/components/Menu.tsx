@@ -23,10 +23,12 @@ export interface MenuProps {
   className?: string;
   /** Replace the default trigger look (for icon buttons). */
   triggerClassName?: string;
+  /** Greys the button out and keeps the menu closed. */
+  disabled?: boolean;
 }
 
 /** A small button that opens a menu of actions. Esc and clicking outside close it. */
-export function Menu({ label, ariaLabel, items, align = "left", up, className, triggerClassName }: MenuProps) {
+export function Menu({ label, ariaLabel, items, align = "left", up, className, triggerClassName, disabled }: MenuProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -49,12 +51,13 @@ export function Menu({ label, ariaLabel, items, align = "left", up, className, t
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={ariaLabel}
+        disabled={disabled}
         onClick={() => setOpen(!open)}
-        className={cx("inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-lg border-0 px-3 bg-stone-850 text-stone-200 hover:bg-stone-800", triggerClassName)}
+        className={cx("inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-50 rounded-lg border-0 px-3 bg-stone-850 text-stone-200 hover:bg-stone-800", triggerClassName)}
       >
         {label}
       </button>
-      {open ? (
+      {open && !disabled ? (
         <div
           role="menu"
           className={cx(

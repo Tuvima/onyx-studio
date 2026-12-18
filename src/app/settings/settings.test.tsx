@@ -330,8 +330,8 @@ describe("This computer", () => {
 
 describe("General: links (P28)", () => {
   it("lists the sites that open without asking and forgets them on request", async () => {
-    localStorage.clear();
-    api.trustSite("huggingface.co");
+    await api.clearTrustedSites();
+    await api.trustSite("huggingface.co");
     renderWithProviders(<SettingsPage />, "/settings?tab=general");
     const card = await screen.findByLabelText("Links");
     expect(within(card).getByText(/Opens without asking: huggingface\.co/)).toBeTruthy();
