@@ -11,6 +11,8 @@ export interface ToolCardProps {
   args: string;
   status: ToolStatus;
   result?: string | null;
+  /** The MCP connection the tool comes from (P34). Missing for the built-in tools. */
+  server?: string | null;
   /** Given while the card is waiting for an answer. */
   onAnswer?: (d: ToolDecision) => void;
 }
@@ -33,7 +35,7 @@ function Icon({ status }: { status: ToolStatus }) {
 }
 
 /** One tool the AI wants to use or used: plain words, the three choices while it waits, details on request. */
-export function ToolCard({ summary, name, args, status, result, onAnswer }: ToolCardProps) {
+export function ToolCard({ summary, name, args, status, result, server, onAnswer }: ToolCardProps) {
   const [open, setOpen] = useState(false);
   const asking = status === "asking" && !!onAnswer;
   return (
@@ -47,6 +49,7 @@ export function ToolCard({ summary, name, args, status, result, onAnswer }: Tool
           {WORDS[status]}
         </span>
       </div>
+      {server ? <span className="text-[13px] text-text-secondary">From the connection “{server}”, a program or service you added.</span> : null}
       {asking ? (
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" onClick={() => onAnswer?.("once")}>

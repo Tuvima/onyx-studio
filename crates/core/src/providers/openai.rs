@@ -3,7 +3,7 @@
 
 use super::{guess_reads_images, http_client, CloudModel, Provider};
 use crate::chat_stream::{
-    check_status, drive_sse, ChatOptions, Delta, DeltaFn, StreamOutcome, ToolCall, WireMessage,
+    check_status, drive_sse, http_error, ChatOptions, Delta, DeltaFn, StreamOutcome, ToolCall, WireMessage,
     WirePart, WireRole,
 };
 use crate::error::{OnyxError, Result};
@@ -122,6 +122,9 @@ pub fn build_body(
             .iter()
             .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
             .collect::<Vec<_>>());
+    } else if let Some(f) = &options.response_format {
+        // P36: the exact answer format. Not combined with tools, which some servers refuse.
+        body["response_format"] = f.openai_value();
     }
     body
 }
@@ -234,7 +237,23 @@ pub(crate) async fn stream_openai_format(
         _ = cancel.cancelled() => return Err(OnyxError::Cancelled),
         r = req.send() => r.map_err(|e| OnyxError::Provider(format!("Couldn't reach {who}: {}", e.without_url())))?,
     };
-    let resp = check_status(who, resp).await?;
+    let resp = if !resp.status().is_success()
+        && body.get("response_format").is_some()
+        && matches!(resp.status().as_u16(), 400 | 422)
+    {
+        // The server turned the request down and the only unusual thing in it is the answer format.
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let detail = match http_error(who, status, &text) {
+            OnyxError::Provider(m) => m,
+            other => other.message(),
+        };
+        return Err(OnyxError::Provider(format!(
+            "{who} refused the exact answer format you chose. Switch Answer format back to Text (Settings > Advanced) or pick another model. {detail}"
+        )));
+    } else {
+        check_status(who, resp).await?
+    };
     let mut tokens = None;
     let mut frags: Vec<ToolFragment> = Vec::new();
     drive_sse(resp, cancel, |ev| {
@@ -696,4 +715,17 @@ mod tests {
         assert_eq!(out.tool_calls[0].arguments, "{\"expression\":\"2*3\"}");
     }
 
+
+    #[test]
+    fn p36_response_format_goes_in_the_body_but_not_with_tools() {
+        use crate::chat_stream::ResponseFormat;
+        let f = Flavor { usage: false, reasoning_effort: false, nested_reasoning: false };
+        let o = ChatOptions { response_format: Some(ResponseFormat::Json), ..Default::default() };
+        assert_eq!(build_body("m", &[], &o, f)["response_format"]["type"], "json_object");
+        let o = ChatOptions { response_format: Some(ResponseFormat::Schema(json!({"type":"object"}))), ..Default::default() };
+        assert_eq!(build_body("m", &[], &o, f)["response_format"]["json_schema"]["schema"]["type"], "object");
+        let o = ChatOptions { response_format: Some(ResponseFormat::Json), tools: vec![spec()], ..Default::default() };
+        assert!(build_body("m", &[], &o, f).get("response_format").is_none());
+        assert!(build_body("m", &[], &ChatOptions::default(), f).get("response_format").is_none());
+    }
 }

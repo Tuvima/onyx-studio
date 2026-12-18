@@ -169,6 +169,11 @@ impl Provider for Anthropic {
         cb: DeltaFn<'_>,
         cancel: &CancellationToken,
     ) -> Result<StreamOutcome> {
+        if options.response_format.is_some() && options.tools.is_empty() {
+            return Err(OnyxError::Invalid(
+                "Claude can't be held to an exact answer format from Onyx Studio. Set Answer format to Text in Settings > Advanced, or choose another model.".into(),
+            ));
+        }
         let req = self
             .client
             .post(format!("{}/v1/messages", self.base))
@@ -389,4 +394,12 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert!(sent.contains("[Used tool calculator:") && sent.contains("[Result of calculator: 1]"), "{sent}");
     }
 
+
+    #[tokio::test]
+    async fn p36_claude_says_it_cannot_hold_an_exact_format_before_any_request() {
+        let p = Anthropic::new(Some("http://127.0.0.1:1".into()));
+        let o = ChatOptions { response_format: Some(crate::chat_stream::ResponseFormat::Json), ..Default::default() };
+        let e = p.stream_chat("k", "m", &[], &o, &|_| {}, &CancellationToken::new()).await.unwrap_err();
+        assert!(e.message().contains("exact answer format"), "{}", e.message());
+    }
 }

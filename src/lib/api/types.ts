@@ -490,6 +490,8 @@ export interface ToolEvent {
   arguments: string;
   status: ToolStatus;
   result: string | null;
+  /** The MCP connection the tool comes from (P34). Missing for the built-in tools. */
+  server?: string | null;
 }
 
 /** Settings > Tools. Everything is off until turned on; no folders until added. */
@@ -541,6 +543,8 @@ export interface ChatEvent {
   error: ApiErrorShape | null;
   /** A tool card update (P33). */
   tool?: ToolEvent | null;
+  /** Which answer of a comparison this belongs to: 0 is the chat's own model, 1 the one compared with (P36). */
+  side?: number | null;
 }
 
 export interface ApiErrorShape {
@@ -758,4 +762,97 @@ export interface BenchShare {
   contents: string;
   /** GitHub's new-file page in Basalt's repository, with the name and contents filled in. */
   newFileUrl: string;
+}
+
+// ---- P34: MCP connections ----
+
+export type McpKind = "stdio" | "http";
+export type McpStatus = "not-checked" | "ready" | "running" | "error";
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  /** "Allow without asking" for this tool; off means "Ask every time" (the default). */
+  allowWithoutAsking: boolean;
+}
+
+/** A saved connection. Secrets are never part of it. */
+export interface McpServer {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: McpKind;
+  command: string;
+  args: string[];
+  envNames: string[];
+  url: string;
+  hasToken: boolean;
+  tools: McpToolInfo[];
+  status: McpStatus;
+  error: string | null;
+  /** Exactly what runs (or the address), shown before and after adding. */
+  commandLine: string;
+}
+
+export interface McpEnvVar {
+  name: string;
+  value: string;
+}
+
+export interface NewMcpServer {
+  name: string;
+  kind: McpKind;
+  command: string;
+  args: string[];
+  env: McpEnvVar[];
+  url: string;
+  token?: string | null;
+  /** The command line the person was shown; it has to match. */
+  confirmedCommand: string;
+}
+
+/** A connection found in an mcp.json, checked but not added. */
+export interface McpImportCandidate {
+  name: string;
+  kind: McpKind;
+  command: string;
+  args: string[];
+  env: McpEnvVar[];
+  url: string;
+  token: string | null;
+  commandLine: string;
+  /** Why it can't be added. */
+  problem: string | null;
+}
+
+export interface McpSummary {
+  servers: number;
+  tools: number;
+}
+
+// ---- P36: answer format and compare ----
+
+export type AnswerFormatMode = "text" | "json" | "schema";
+
+export interface AnswerFormat {
+  mode: AnswerFormatMode;
+  /** The JSON Schema text (kept while another mode is chosen). */
+  schema: string;
+}
+
+export interface CompareAnswer {
+  /** 0 is the chat's own model, 1 the one compared with. */
+  side: number;
+  model: ModelRef;
+  message: Message | null;
+  error: ApiErrorShape | null;
+}
+
+export interface CompareOutcome {
+  userMessageId: string;
+  answers: CompareAnswer[];
+  /** The two models took turns (both are local and don't fit together). */
+  sequential: boolean;
+  note: string | null;
 }

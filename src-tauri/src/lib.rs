@@ -251,6 +251,17 @@ pub fn run() {
             commands::answer_tool_call,
             commands::pending_tool_calls,
             commands::get_tool_settings,
+            commands::get_mcp_summary,
+            commands::list_mcp_servers,
+            commands::add_mcp_server,
+            commands::remove_mcp_server,
+            commands::set_mcp_enabled,
+            commands::set_mcp_tool_policy,
+            commands::check_mcp_server,
+            commands::preview_mcp_import,
+            commands::get_answer_format,
+            commands::save_answer_format,
+            commands::compare_message,
             commands::save_tool_settings,
             commands::get_connect_info,
             commands::write_connect_config,
@@ -301,6 +312,10 @@ pub fn run() {
             // Stop the AI we started when the app quits.
             if let Some(state) = handle.try_state::<AppState>() {
                 let _ = tauri::async_runtime::block_on(state.server.stop_server());
+            }
+            // Programs started for MCP connections stop with the app.
+            if let Some(services) = handle.try_state::<commands::Services>() {
+                tauri::async_runtime::block_on(services.chats.mcp().stop_all());
             }
         }
     });

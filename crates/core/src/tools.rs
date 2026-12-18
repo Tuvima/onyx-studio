@@ -199,6 +199,9 @@ pub struct ToolEvent {
     pub arguments: String,
     pub status: ToolStatus,
     pub result: Option<String>,
+    /// The connection the tool comes from (P34), shown on the card. `None` for the built-in tools.
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
 /// The person's answer on a card.
@@ -216,6 +219,8 @@ struct Card {
     tool: String,
     summary: String,
     arguments: String,
+    /// The MCP connection the tool comes from (P34).
+    server: Option<String>,
     tx: tokio::sync::oneshot::Sender<Decision>,
 }
 
@@ -237,6 +242,7 @@ impl Approvals {
         tool: &str,
         summary: &str,
         arguments: &str,
+        server: Option<String>,
     ) -> tokio::sync::oneshot::Receiver<Decision> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending.lock().unwrap().insert(
@@ -245,6 +251,7 @@ impl Approvals {
                 tool: tool.into(),
                 summary: summary.into(),
                 arguments: arguments.into(),
+                server,
                 tx,
             },
         );
@@ -266,6 +273,7 @@ impl Approvals {
                 arguments: card.arguments.clone(),
                 status: ToolStatus::Asking,
                 result: None,
+                server: card.server.clone(),
             })
             .collect();
         out.sort_by(|a, b| a.call_id.cmp(&b.call_id));

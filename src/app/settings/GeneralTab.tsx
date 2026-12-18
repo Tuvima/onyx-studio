@@ -20,6 +20,7 @@ import {
   showRow,
   withOverride,
 } from "./advanced";
+import { AnswerFormatRow } from "./AnswerFormatRow";
 import { BasaltUpdateAdvanced } from "./BasaltUpdateAdvanced";
 import { MemorySplitBar } from "./MemorySplitBar";
 import { Choice, SwitchRow, inputClass } from "./ui";
@@ -256,6 +257,7 @@ export function GeneralTab() {
                 );
               })}
               <BasaltUpdateAdvanced />
+              <AnswerFormatRow />
               <div className="flex flex-wrap items-center gap-4 border-b border-stone-850 px-5 py-3.5">
                 <div className="flex min-w-[220px] flex-[1_1_260px] flex-col gap-0.5">
                   <span className="font-semibold text-stone-50">Sharing on your network</span>

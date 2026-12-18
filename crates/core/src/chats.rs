@@ -12,6 +12,7 @@ use crate::tools::{
     ToolStatus,
 };
 use crate::error::{ApiError, OnyxError, Result};
+use crate::mcp::{ExposedTool, McpManager};
 use crate::providers::openai::Local;
 use crate::providers::{guess_reads_images, Provider, ProviderService};
 use crate::secrets::SecretStore;
@@ -1102,6 +1103,32 @@ fn provider_reads_images(provider: &str, model: &str) -> bool {
 
 // ---------- sending ----------
 
+/// One side of a comparison (P36).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareAnswer {
+    /// 0 is the chat's own model, 1 the one chosen with "Compare with…".
+    pub side: u8,
+    pub model: ModelRef,
+    /// The saved answer, or `None` if this side gave none.
+    pub message: Option<Message>,
+    pub error: Option<ApiError>,
+}
+
+/// What a comparison produced.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareOutcome {
+    pub user_message_id: String,
+    pub answers: Vec<CompareAnswer>,
+    /// The two models took turns (both are local and don't fit together).
+    pub sequential: bool,
+    pub note: Option<String>,
+}
+
+/// Says whether two local models fit on this PC together.
+pub type BothFit = Arc<dyn Fn(&ModelRef, &ModelRef) -> bool + Send + Sync>;
+
 /// Callback receiving chat events.
 pub type ChatEmitter = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 
@@ -1116,6 +1143,8 @@ pub struct ChatService {
     /// Where the tool settings are read from for each call (the saved file; tests swap it).
     settings_source: Arc<dyn Fn(&Path) -> ToolSettings + Send + Sync>,
     runner: Arc<dyn ToolRunner>,
+    mcp: Arc<McpManager>,
+    both_fit: BothFit,
 }
 
 struct ActiveGuard<'a> {
@@ -1160,6 +1189,7 @@ impl ChatService {
         ChatService {
             app: app.to_path_buf(),
             providers,
+            mcp: Arc::new(McpManager::new(app, secrets.clone())),
             secrets,
             local_base,
             active: Mutex::new(HashMap::new()),
@@ -1167,6 +1197,7 @@ impl ChatService {
             // A settings file that can't be read counts as "everything off": the call is refused, not run.
             settings_source: Arc::new(|app| tools::load_tool_settings(app).unwrap_or_default()),
             runner: Arc::new(BuiltinTools),
+            both_fit: Arc::new(|_, _| false),
         }
     }
 
@@ -1194,6 +1225,21 @@ impl ChatService {
         delete_chat(&self.app, id)?;
         self.approvals.forget_chat(id);
         Ok(())
+    }
+
+    /// Tells Compare whether two local models fit on this PC at the same time (the memory planner's answer).
+    /// Until something says so, two local models take turns.
+    pub fn with_both_fit(
+        mut self,
+        f: BothFit,
+    ) -> Self {
+        self.both_fit = f;
+        self
+    }
+
+    /// The MCP connections (P34). Managing them is a PC-only job.
+    pub fn mcp(&self) -> &Arc<McpManager> {
+        &self.mcp
     }
 
     /// The person's answer on a tool card (from this PC's screen or a paired phone).
@@ -1423,27 +1469,7 @@ impl ChatService {
     ) -> Result<Message> {
         let chat = load_full(&self.app, chat_id)?;
         let model_ref = chat.model.clone();
-        let (provider, key, model_name): (Box<dyn Provider>, String, String) =
-            if model_ref.provider == "local" {
-                let p = Local::new(&(self.local_base)());
-                let key = self.secrets.get(BASALT_KEY_ACCOUNT).unwrap_or_default();
-                let name = if model_ref.model.is_empty() {
-                    p.list_models(&key)
-                        .await?
-                        .into_iter()
-                        .next()
-                        .map(|m| m.id)
-                        .ok_or_else(|| {
-                            OnyxError::Server("Your AI isn't running. Start it first.".into())
-                        })?
-                } else {
-                    model_ref.model.clone()
-                };
-                (Box::new(p), key, name)
-            } else {
-                let (p, key) = self.providers.resolve(&model_ref.provider)?;
-                (p, key, model_ref.model.clone())
-            };
+        let (provider, key, model_name) = self.resolve_model(&model_ref).await?;
         // Tools are offered only when this PC's own settings and the chat's switch are both on.
         let settings = if options.use_tools {
             tools::load_tool_settings(&self.app)?
@@ -1464,6 +1490,263 @@ impl ChatService {
         .await
     }
 
+    /// Finds the provider, key and model name for a model (starting point of every answer).
+    async fn resolve_model(&self, model_ref: &ModelRef) -> Result<(Box<dyn Provider>, String, String)> {
+        if model_ref.provider == "local" {
+            let p = Local::new(&(self.local_base)());
+            let key = self.secrets.get(BASALT_KEY_ACCOUNT).unwrap_or_default();
+            let name = if model_ref.model.is_empty() {
+                p.list_models(&key)
+                    .await?
+                    .into_iter()
+                    .next()
+                    .map(|m| m.id)
+                    .ok_or_else(|| OnyxError::Server("Your AI isn't running. Start it first.".into()))?
+            } else {
+                model_ref.model.clone()
+            };
+            Ok((Box::new(p), key, name))
+        } else {
+            let (p, key) = self.providers.resolve(&model_ref.provider)?;
+            Ok((p, key, model_ref.model.clone()))
+        }
+    }
+
+    /// **Compare (P36).** Sends your message to the chat's model and to `other` at the same time (one after
+    /// the other when both are local and the planner says they don't fit together). Both answers are saved as
+    /// two answers to the same message, the chat's own model shown, the other kept as an alternative; choosing
+    /// "Keep this one" is `select_branch` on the answer you want. No tools are used while comparing.
+    pub async fn compare_message(
+        &self,
+        chat_id: &str,
+        parts: Vec<IncomingPart>,
+        other: ModelRef,
+        options: ChatOptions,
+        emit: ChatEmitter,
+    ) -> Result<CompareOutcome> {
+        let mut chat = load_full(&self.app, chat_id)?;
+        let (token, _guard) = self.begin(chat_id)?;
+        let first = chat.model.clone();
+        if first == other {
+            return Err(OnyxError::Invalid("Pick a different model to compare with.".into()));
+        }
+        let stored = self.store_incoming(chat_id, parts)?;
+        if stored.is_empty() {
+            return Err(OnyxError::Invalid("Type a message first.".into()));
+        }
+        if chat.messages.iter().all(|m| m.role != Role::User)
+            && (chat.title.trim().is_empty() || chat.title == "New chat")
+        {
+            let t = stored.iter().find_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None });
+            chat.title = title_from(t.unwrap_or(""));
+        }
+        let user_id = new_id();
+        let parent_id = chat.messages.last().map(|m| m.id.clone());
+        chat.messages.push(Message {
+            id: user_id.clone(),
+            role: Role::User,
+            parts: stored,
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id,
+            siblings: Vec::new(),
+        });
+        save_chat_exact(&self.app, chat)?;
+
+        let models = [first, other];
+        let sequential = models.iter().all(|m| m.provider == "local") && !(self.both_fit)(&models[0], &models[1]);
+        let mut resolved = Vec::new();
+        for m in &models {
+            resolved.push(self.resolve_model(m).await);
+        }
+        let chat = load_full(&self.app, chat_id)?;
+        let project = match &chat.project_id {
+            Some(id) => list_projects(&self.app)?.into_iter().find(|p| &p.id == id),
+            None => None,
+        };
+        let instruction = chat.instruction_id.as_deref().and_then(|id| crate::instructions::get(&self.app, id));
+        let mut opts = options.clone();
+        opts.tools = Vec::new();
+        opts.response_format = crate::answer_format::load(&self.app).ok().and_then(|f| f.to_request());
+        let wire_for = |m: &ModelRef| {
+            build_wire_with(
+                &self.app,
+                &chat,
+                project.as_ref(),
+                instruction.as_ref().map(|i| i.text.as_str()),
+                provider_reads_images(&m.provider, &m.model),
+            )
+        };
+        let run = |side: u8| {
+            let (model, resolved, wire) = (&models[side as usize], &resolved[side as usize], wire_for(&models[side as usize]));
+            let (opts, emit, token, user_id) = (&opts, &emit, &token, &user_id);
+            async move {
+                match resolved {
+                    Ok((p, key, name)) => self.compare_side(side, p.as_ref(), key, name, model, &wire, opts, chat_id, user_id, emit, token).await,
+                    Err(e) => {
+                        let err = ApiError { code: e.code().into(), message: e.message(), fix: e.fix() };
+                        emit(ChatEvent {
+                            chat_id: chat_id.into(),
+                            message_id: String::new(),
+                            delta: String::new(),
+                            reasoning_delta: String::new(),
+                            done: true,
+                            stats: None,
+                            error: Some(err),
+                            tool: None,
+                            side: Some(side),
+                        });
+                        Err(OnyxError::Provider(e.message()))
+                    }
+                }
+            }
+        };
+        let results: Vec<std::result::Result<Message, OnyxError>> = if sequential {
+            let a = run(0).await;
+            let b = run(1).await;
+            vec![a, b]
+        } else {
+            let (a, b) = tokio::join!(run(0), run(1));
+            vec![a, b]
+        };
+
+        // Save: the first answer that arrived is shown, the other is kept beside it.
+        let mut chat = load_full(&self.app, chat_id)?;
+        let mut shown = false;
+        let mut answers = Vec::new();
+        for (side, r) in results.into_iter().enumerate() {
+            match r {
+                Ok(m) => {
+                    if shown {
+                        chat.other_messages.push(m.clone());
+                    } else {
+                        chat.messages.push(m.clone());
+                        shown = true;
+                    }
+                    answers.push(CompareAnswer { side: side as u8, model: models[side].clone(), message: Some(m), error: None });
+                }
+                Err(OnyxError::Cancelled) => {
+                    answers.push(CompareAnswer { side: side as u8, model: models[side].clone(), message: None, error: None });
+                }
+                Err(e) => answers.push(CompareAnswer {
+                    side: side as u8,
+                    model: models[side].clone(),
+                    message: None,
+                    error: Some(ApiError { code: e.code().into(), message: e.message(), fix: e.fix() }),
+                }),
+            }
+        }
+        save_chat_exact(&self.app, chat)?;
+        Ok(CompareOutcome {
+            user_message_id: user_id,
+            answers,
+            sequential,
+            note: sequential.then(|| "Both models run on this PC and don't fit in memory together, so they took turns.".to_string()),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn compare_side(
+        &self,
+        side: u8,
+        provider: &dyn Provider,
+        key: &str,
+        model_name: &str,
+        model_ref: &ModelRef,
+        wire: &[WireMessage],
+        opts: &ChatOptions,
+        chat_id: &str,
+        parent: &str,
+        emit: &ChatEmitter,
+        token: &CancellationToken,
+    ) -> std::result::Result<Message, OnyxError> {
+        let message_id = new_id();
+        let started = Instant::now();
+        let acc = Mutex::new(Acc::default());
+        let event = |d: Delta, done: bool, stats: Option<Stats>, error: Option<ApiError>| ChatEvent {
+            chat_id: chat_id.into(),
+            message_id: message_id.clone(),
+            delta: d.text,
+            reasoning_delta: d.reasoning,
+            done,
+            stats,
+            error,
+            tool: None,
+            side: Some(side),
+        };
+        let result = provider
+            .stream_chat(key, model_name, wire, opts, &|d: Delta| {
+                let ready = {
+                    let mut a = acc.lock().unwrap();
+                    a.first.get_or_insert_with(Instant::now);
+                    a.pieces += 1;
+                    if !d.reasoning.is_empty() {
+                        a.first_reasoning.get_or_insert_with(Instant::now);
+                    }
+                    if !d.text.is_empty() {
+                        a.first_text.get_or_insert_with(Instant::now);
+                    }
+                    a.text.push_str(&d.text);
+                    a.reasoning.push_str(&d.reasoning);
+                    a.batcher.push(d)
+                };
+                if let Some(d) = ready {
+                    emit(event(d, false, None, None));
+                }
+            }, token)
+            .await;
+        let (rest, text, reasoning, first, pieces, reasoning_ms) = {
+            let mut a = acc.lock().unwrap();
+            (
+                a.batcher.flush(),
+                std::mem::take(&mut a.text),
+                std::mem::take(&mut a.reasoning),
+                a.first,
+                a.pieces,
+                reasoning_duration_ms(a.first_reasoning, a.first_text),
+            )
+        };
+        let tokens = match &result {
+            Ok(o) => o.tokens.unwrap_or(pieces),
+            Err(_) => pieces,
+        };
+        let stats = first.map(|f| Stats {
+            tokens,
+            tok_s: tokens as f64 / f.elapsed().as_secs_f64().max(0.001),
+            ttft_s: f.duration_since(started).as_secs_f64(),
+        });
+        let failure = match &result {
+            Err(e) if !matches!(e, OnyxError::Cancelled) => {
+                Some(ApiError { code: e.code().into(), message: e.message(), fix: e.fix() })
+            }
+            _ => None,
+        };
+        emit(event(rest.unwrap_or_default(), true, stats.clone(), failure));
+        if let Err(e) = result {
+            if text.is_empty() {
+                return Err(e);
+            }
+        }
+        if text.is_empty() && reasoning.is_empty() {
+            return Err(OnyxError::Provider("The model sent back an empty answer.".into()));
+        }
+        Ok(Message {
+            id: message_id,
+            role: Role::Assistant,
+            parts: vec![Part::Text { text }],
+            model: Some(model_ref.clone()),
+            stats,
+            reasoning: (!reasoning.is_empty()).then_some(reasoning),
+            reasoning_ms,
+            created_at: now(),
+            parent_id: Some(parent.to_string()),
+            siblings: Vec::new(),
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn reply_loop(
         &self,
@@ -1481,6 +1764,10 @@ impl ChatService {
         // The last tool round this reply wrote (its question and its results), so the loop notices when the
         // screen or another device moved the chat to another branch in the meantime.
         let mut last_round: Option<(Message, String)> = None;
+        // P34: tools of MCP connections (read from the saved lists; nothing is started here).
+        let mcp_tools: Vec<ExposedTool> = if options.use_tools { self.mcp.offered() } else { Vec::new() };
+        // P36: the exact answer format chosen in Settings > Advanced (this PC's own setting).
+        let response_format = crate::answer_format::load(&self.app).ok().and_then(|f| f.to_request());
         loop {
             let chat = load_full(&self.app, chat_id)?;
             let leaf_id = chat.messages.last().map(|m| m.id.clone());
@@ -1496,6 +1783,7 @@ impl ChatService {
                         stats: None,
                         error: None,
                         tool: None,
+                        side: None,
                     });
                     return Ok(ask.clone());
                 }
@@ -1519,10 +1807,13 @@ impl ChatService {
             let mut opts = options.clone();
             // After the last allowed call the AI is not offered tools, so it has to answer.
             opts.tools = if used < tools::MAX_TOOL_CALLS {
-                tools::enabled_specs(&settings)
+                let mut specs = tools::enabled_specs(&settings);
+                specs.extend(mcp_tools.iter().map(ExposedTool::spec));
+                specs
             } else {
                 Vec::new()
             };
+            opts.response_format = response_format.clone();
 
             let message_id = new_id();
             let started = Instant::now();
@@ -1537,6 +1828,7 @@ impl ChatService {
                     stats: None,
                     error: None,
                     tool: None,
+                    side: None,
                 });
             };
             let result = provider
@@ -1617,6 +1909,7 @@ impl ChatService {
                 stats: stats.clone(),
                 error: failure.clone(),
                 tool: None,
+                side: None,
             };
             // A round that ends in tool calls is not the end of the reply: the screen keeps waiting.
             emit(finish(rest.unwrap_or_default(), !tool_round));
@@ -1666,9 +1959,7 @@ impl ChatService {
                 parts.push(Part::Text { text });
             }
             for c in &calls {
-                let summary = tools::prepare(c, &settings)
-                    .map(|p| p.summary)
-                    .unwrap_or_else(|_| format!("Use the tool {}", c.name));
+                let summary = describe_call(c, &settings, &mcp_tools).0;
                 parts.push(Part::ToolCall {
                     id: c.id.clone(),
                     name: c.name.clone(),
@@ -1718,7 +2009,7 @@ impl ChatService {
                 } else {
                     used += 1;
                     match self
-                        .handle_call(chat_id, &message_id, c, &emit, &token)
+                        .handle_call(chat_id, &message_id, c, &mcp_tools, &emit, &token)
                         .await
                     {
                         Some(r) => r,
@@ -1741,13 +2032,13 @@ impl ChatService {
                         tool: Some(ToolEvent {
                             call_id: c.id.clone(),
                             name: c.name.clone(),
-                            summary: tools::prepare(c, &settings)
-                                .map(|p| p.summary)
-                                .unwrap_or_else(|_| format!("Use the tool {}", c.name)),
+                            summary: describe_call(c, &settings, &mcp_tools).0,
                             arguments: c.arguments.clone(),
                             status,
                             result: Some(shorten(&content)),
+                            server: describe_call(c, &settings, &mcp_tools).1,
                         }),
+                        side: None,
                     });
                 }
                 results.push(Part::ToolResult {
@@ -1806,6 +2097,7 @@ impl ChatService {
                     stats: None,
                     error: None,
                     tool: None,
+                    side: None,
                 });
                 return Ok(ask_msg);
             }
@@ -1815,17 +2107,20 @@ impl ChatService {
 
     /// Asks the person (unless they said "always" for this chat), then runs one call with a time limit.
     /// `None` means the reply was stopped while waiting.
+    #[allow(clippy::too_many_arguments)]
     async fn handle_call(
         &self,
         chat_id: &str,
         message_id: &str,
         call: &ToolCall,
+        mcp_tools: &[ExposedTool],
         emit: &ChatEmitter,
         token: &CancellationToken,
     ) -> Option<(ToolStatus, String, Option<tools::ToolAttachment>)> {
         // Read again for every call: removing a folder or turning a tool off applies to the rest of a running
         // reply, "Always allow" included.
         let settings = &(self.settings_source)(&self.app);
+        let server = describe_call(call, settings, mcp_tools).1;
         let event = |status: ToolStatus, summary: &str, result: Option<String>| ChatEvent {
             chat_id: chat_id.into(),
             message_id: message_id.into(),
@@ -1841,15 +2136,60 @@ impl ChatService {
                 arguments: call.arguments.clone(),
                 status,
                 result,
+                server: server.clone(),
             }),
+            side: None,
         };
+        // An MCP connection's tool: the same card, naming the connection. Asked every time unless the person
+        // chose "Allow without asking" for this one tool, or "Always allow for this chat" on an earlier card.
+        if mcp_tools.iter().any(|t| t.exposed == call.name) {
+            // The saved lists are read again for every call (like the built-in tools' settings above): a tool or
+            // connection turned off since this reply began is not run, and a tool switched back to "Ask every
+            // time" asks again, even if the AI was offered it as "Allow without asking".
+            let current = self.mcp.offered();
+            let Some(t) = current.iter().find(|t| t.exposed == call.name) else {
+                return Some((ToolStatus::Failed, "That tool was turned off.".to_string(), None));
+            };
+            let summary = t.summary(&call.arguments);
+            if !t.allow_without_asking && !self.approvals.is_always(chat_id, &call.name) {
+                let waiting = self.approvals.ask(chat_id, &call.id, &call.name, &summary, &call.arguments, server.clone());
+                emit(event(ToolStatus::Asking, &summary, None));
+                let decision = tokio::select! {
+                    _ = token.cancelled() => {
+                        self.approvals.forget(chat_id, &call.id);
+                        return None;
+                    }
+                    d = waiting => d.unwrap_or(Decision::Deny),
+                    // Nobody answered: counts as "Don't allow".
+                    _ = tokio::time::sleep(tools::APPROVAL_TIMEOUT) => {
+                        self.approvals.forget(chat_id, &call.id);
+                        return Some((ToolStatus::Declined, tools::UNANSWERED.to_string(), None));
+                    }
+                };
+                if decision == Decision::Deny {
+                    return Some((ToolStatus::Declined, tools::DECLINED.to_string(), None));
+                }
+            }
+            emit(event(ToolStatus::Running, &summary, None));
+            let ran = tokio::select! {
+                _ = token.cancelled() => return None,
+                r = tools::run_with_timeout(crate::mcp::MCP_TIMEOUT + std::time::Duration::from_secs(45), self.mcp.call(t, &call.arguments)) => r,
+            };
+            return Some(match ran {
+                Ok(ToolOutput { text, attachment }) => {
+                    emit(event(ToolStatus::Done, &summary, Some(shorten(&text))));
+                    (ToolStatus::Done, text, attachment)
+                }
+                Err(why) => (ToolStatus::Failed, why, None),
+            });
+        }
         // Checked first, with no disk access: a call that can never run is not worth a question.
         let prepared = match tools::prepare(call, settings) {
             Ok(p) => p,
             Err(why) => return Some((ToolStatus::Failed, why, None)),
         };
         if !self.approvals.is_always(chat_id, &call.name) {
-            let waiting = self.approvals.ask(chat_id, &call.id, &call.name, &prepared.summary, &call.arguments);
+            let waiting = self.approvals.ask(chat_id, &call.id, &call.name, &prepared.summary, &call.arguments, None);
             emit(event(ToolStatus::Asking, &prepared.summary, None));
             let decision = tokio::select! {
                 _ = token.cancelled() => {
@@ -1892,6 +2232,19 @@ impl ChatService {
         std::fs::write(abs, bytes)?;
         Ok(rel)
     }
+}
+
+/// The card's sentence for a call and the connection it comes from (if any).
+fn describe_call(call: &ToolCall, settings: &ToolSettings, mcp_tools: &[ExposedTool]) -> (String, Option<String>) {
+    if let Some(t) = mcp_tools.iter().find(|t| t.exposed == call.name) {
+        return (t.summary(&call.arguments), Some(t.server_name.clone()));
+    }
+    (
+        tools::prepare(call, settings)
+            .map(|p| p.summary)
+            .unwrap_or_else(|_| format!("Use the tool {}", call.name)),
+        None,
+    )
 }
 
 /// What a card shows of a result (the whole result still goes to the AI).
@@ -2897,6 +3250,112 @@ mod tests {
         assert!(!html.content.contains("secret thoughts"));
         assert!(html.content.contains("[File: notes.txt]"));
     }
+
+    // ---------- P36: exact answer format ----------
+
+    #[tokio::test]
+    async fn p36_the_chosen_format_is_sent_and_a_refusing_server_is_explained() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["{}"]))).mount(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _) = service(dir.path(), server.uri());
+        crate::answer_format::save(dir.path(), crate::answer_format::AnswerFormat {
+            mode: crate::answer_format::FormatMode::Schema,
+            schema: r#"{"type":"object","properties":{"a":{"type":"integer"}}}"#.into(),
+        }).unwrap();
+        let c = save_chat(dir.path(), chat(ModelRef::local("m"))).unwrap();
+        let emit: ChatEmitter = Arc::new(|_| {});
+        svc.send_message(&c.id, text("give json"), ChatOptions::default(), emit.clone()).await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let req: serde_json::Value = serde_json::from_slice(&reqs.iter().find(|r| r.method.as_str() == "POST").unwrap().body).unwrap();
+        assert_eq!(req["response_format"]["type"], "json_schema");
+        assert_eq!(req["response_format"]["json_schema"]["schema"]["type"], "object");
+
+        let bad = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error":{"message":"unknown field"}}))).mount(&bad).await;
+        let dir2 = tempfile::tempdir().unwrap();
+        let (svc2, _) = service(dir2.path(), bad.uri());
+        crate::answer_format::save(dir2.path(), crate::answer_format::AnswerFormat { mode: crate::answer_format::FormatMode::Json, schema: String::new() }).unwrap();
+        let c2 = save_chat(dir2.path(), chat(ModelRef::local("m"))).unwrap();
+        let err = svc2.send_message(&c2.id, text("x"), ChatOptions::default(), emit).await.unwrap_err();
+        assert!(err.message().contains("refused the exact answer format"), "{}", err.message());
+    }
+
+    // ---------- P36: compare ----------
+
+    async fn compare_rig() -> (tempfile::TempDir, ChatService, MockServer, MockServer, String) {
+        let local = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["local ", "answer"]))).mount(&local).await;
+        let cloud = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["cloud answer"]))).mount(&cloud).await;
+        Mock::given(method("GET")).and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":[{"id":"gpt-4o"}]}))).mount(&cloud).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _) = service(dir.path(), local.uri());
+        svc.providers.connect_provider(crate::providers::ProviderKind::Openai, "", Some(&cloud.uri()), "k").await.unwrap();
+        let c = save_chat(dir.path(), chat(ModelRef::local("m"))).unwrap();
+        (dir, svc, local, cloud, c.id)
+    }
+
+    #[tokio::test]
+    async fn p36_compare_keeps_both_answers_as_branches_and_keep_this_one_switches() {
+        let (dir, svc, _l, _c, id) = compare_rig().await;
+        let events = Arc::new(Mutex::new(Vec::<ChatEvent>::new()));
+        let ev = events.clone();
+        let emit: ChatEmitter = Arc::new(move |e| ev.lock().unwrap().push(e));
+        let other = ModelRef { provider: "openai".into(), model: "gpt-4o".into() };
+        let out = svc.compare_message(&id, text("which is better?"), other.clone(), ChatOptions::default(), emit).await.unwrap();
+        assert!(!out.sequential, "a PC model and a cloud model run together");
+        assert_eq!(out.answers.len(), 2);
+        let (a, b) = (out.answers[0].message.clone().unwrap(), out.answers[1].message.clone().unwrap());
+        assert_eq!(a.parent_id, b.parent_id, "two answers to the same message");
+        assert_eq!(b.model.as_ref().unwrap(), &other);
+        assert!(a.stats.is_some() && b.stats.is_some(), "speed is kept for each");
+        let evs = events.lock().unwrap();
+        for side in [0u8, 1] {
+            assert!(evs.iter().any(|e| e.side == Some(side) && e.done), "side {side} finished");
+        }
+        drop(evs);
+        let saved = get_chat(dir.path(), &id).unwrap();
+        assert_eq!(saved.messages.last().unwrap().id, a.id);
+        assert!(load_full(dir.path(), &id).unwrap().other_messages.iter().any(|m| m.id == b.id));
+        assert_eq!(saved.messages.last().unwrap().siblings.len(), 2);
+        let kept = select_branch(dir.path(), &id, &b.id).unwrap();
+        assert_eq!(kept.messages.last().unwrap().id, b.id);
+        assert!(load_full(dir.path(), &id).unwrap().other_messages.iter().any(|m| m.id == a.id));
+        assert_eq!(kept.messages.iter().filter(|m| m.role == Role::User).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn p36_two_local_models_take_turns_unless_the_planner_says_they_fit() {
+        let (_dir, svc, local, _c, id) = compare_rig().await;
+        let emit: ChatEmitter = Arc::new(|_| {});
+        let out = svc.compare_message(&id, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap();
+        assert!(out.sequential);
+        assert!(out.note.as_deref().unwrap().contains("took turns"));
+        assert_eq!(local.received_requests().await.unwrap().iter().filter(|r| r.method.as_str() == "POST").count(), 2);
+        let (_d2, svc2, _l2, _c2, id2) = compare_rig().await;
+        let svc2 = svc2.with_both_fit(Arc::new(|_, _| true));
+        let out = svc2.compare_message(&id2, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap();
+        assert!(!out.sequential && out.note.is_none());
+        assert!(svc2.compare_message(&id2, text("hi"), ModelRef::local("m"), ChatOptions::default(), emit).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn p36_one_side_failing_still_keeps_the_other_answer() {
+        let (dir, svc, _l, cloud, id) = compare_rig().await;
+        cloud.reset().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(429)).mount(&cloud).await;
+        let emit: ChatEmitter = Arc::new(|_| {});
+        let other = ModelRef { provider: "openai".into(), model: "gpt-4o".into() };
+        let out = svc.compare_message(&id, text("hi"), other, ChatOptions::default(), emit).await.unwrap();
+        assert!(out.answers[0].message.is_some());
+        assert!(out.answers[1].message.is_none() && out.answers[1].error.as_ref().unwrap().message.contains("too many requests"));
+        assert_eq!(get_chat(dir.path(), &id).unwrap().messages.last().unwrap().role, Role::Assistant);
+    }
 }
 
 #[cfg(test)]
@@ -3615,5 +4074,100 @@ mod tool_loop_tests {
         assert!(!rig.events.lock().unwrap().iter().any(|e| e.tool.as_ref().is_some_and(|t| t.status == ToolStatus::Asking)));
         let shown: Vec<_> = rig.saved().messages.iter().map(|m| m.id.clone()).collect();
         assert_eq!(shown, [u1, a1b]);
+    }
+
+    // ---------- P34: MCP tools go through the same card ----------
+
+    async fn mcp_rig() -> (Rig, std::path::PathBuf, crate::mcp::ExposedTool) {
+        let rig = rig(None);
+        let log = rig.dir.path().join("mcp-starts.log");
+        let m = rig.svc.mcp();
+        let s = m.add(crate::mcp::tests::fake_new("Notes", &log, vec![])).await.unwrap();
+        m.check(&s.id).await.unwrap();
+        let echo = m.offered().into_iter().find(|t| t.tool == "echo").unwrap();
+        (rig, log, echo)
+    }
+
+    fn starts(log: &Path) -> usize {
+        std::fs::read_to_string(log).map(|t| t.lines().count()).unwrap_or(0)
+    }
+
+    fn echo_call(t: &crate::mcp::ExposedTool) -> ToolCall {
+        ToolCall { id: "m1".into(), name: t.exposed.clone(), arguments: r#"{"text":"hello"}"#.into(), thought_signature: None }
+    }
+
+    #[tokio::test]
+    async fn p34_an_mcp_tool_asks_first_names_the_connection_and_does_not_start_when_declined() {
+        let (rig, log, echo) = mcp_rig().await;
+        assert_eq!(starts(&log), 1, "only the check so far");
+        let p = once_then_text(vec![echo_call(&echo)]);
+        let r = rig.run(&p, Some(Decision::Deny), CancellationToken::new()).await.unwrap();
+        assert_eq!(r.role, Role::Assistant);
+        assert!(p.asked.lock().unwrap()[0].0 >= 1, "the model was offered the connection's tool");
+        let card = rig.events.lock().unwrap().iter().find_map(|e| e.tool.clone().filter(|t| t.status == ToolStatus::Asking)).unwrap();
+        assert_eq!(card.server.as_deref(), Some("Notes"));
+        assert!(card.summary.starts_with("Use echo from Notes") && card.summary.contains("text: hello"), "{}", card.summary);
+        assert_eq!(starts(&log), 1, "declined: the program was never started for the call");
+        let saved = rig.saved();
+        let tool_msg = saved.messages.iter().find(|m| m.role == Role::Tool).unwrap();
+        assert!(matches!(&tool_msg.parts[0], Part::ToolResult { status, content, .. } if status == "declined" && content == tools::DECLINED));
+    }
+
+    #[tokio::test]
+    async fn p34_after_allow_once_the_program_starts_and_the_result_reaches_the_model() {
+        let (rig, log, echo) = mcp_rig().await;
+        let p = once_then_text(vec![echo_call(&echo)]);
+        rig.run(&p, Some(Decision::Once), CancellationToken::new()).await.unwrap();
+        assert_eq!(starts(&log), 2);
+        let saved = rig.saved();
+        let tool_msg = saved.messages.iter().find(|m| m.role == Role::Tool).unwrap();
+        assert!(matches!(&tool_msg.parts[0], Part::ToolResult { status, content, .. } if status == "done" && content == "echo: hello"));
+        // Chats that do not turn Tools on never see the connection's tools.
+        let p2 = Fake { step: Box::new(|_, _| ("hi".into(), vec![])), asked: Mutex::new(vec![]) };
+        rig.svc
+            .reply_loop(&p2, "", "m", &ModelRef::local("m"), &rig.chat_id, ChatOptions::default(), ToolSettings::default(), rig.emitter(None), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(p2.asked.lock().unwrap()[0].0, 0);
+    }
+
+    #[tokio::test]
+    async fn p34_allow_without_asking_is_per_tool_and_everything_else_still_asks() {
+        let (rig, log, echo) = mcp_rig().await;
+        rig.svc.mcp().set_tool_policy(&echo.server_id, "echo", true).unwrap();
+        let echo = rig.svc.mcp().offered().into_iter().find(|t| t.tool == "echo").unwrap();
+        let p = once_then_text(vec![echo_call(&echo)]);
+        rig.run(&p, None, CancellationToken::new()).await.unwrap();
+        assert_eq!(starts(&log), 2);
+        assert!(rig.events.lock().unwrap().iter().all(|e| e.tool.as_ref().is_none_or(|t| t.status != ToolStatus::Asking)));
+        let env_tool = rig.svc.mcp().offered().into_iter().find(|t| t.tool == "show env").unwrap();
+        assert!(!env_tool.allow_without_asking);
+    }
+
+    #[tokio::test]
+    async fn p34_a_tool_switched_to_ask_every_time_mid_reply_asks_instead_of_running() {
+        let (rig, log, echo) = mcp_rig().await;
+        rig.svc.mcp().set_tool_policy(&echo.server_id, "echo", true).unwrap();
+        let echo = rig.svc.mcp().offered().into_iter().find(|t| t.tool == "echo").unwrap();
+        // The reply starts with the tool allowed; while the model is answering, the person switches it back.
+        let mcp = rig.svc.mcp().clone();
+        let (server_id, calls) = (echo.server_id.clone(), vec![echo_call(&echo)]);
+        let queue = Mutex::new(VecDeque::from([calls]));
+        let p = Fake {
+            step: Box::new(move |_o, _m| match queue.lock().unwrap().pop_front() {
+                Some(c) => {
+                    mcp.set_tool_policy(&server_id, "echo", false).unwrap();
+                    (String::new(), c)
+                }
+                None => ("Done.".into(), vec![]),
+            }),
+            asked: Mutex::new(vec![]),
+        };
+        rig.run(&p, Some(Decision::Deny), CancellationToken::new()).await.unwrap();
+        assert!(
+            rig.events.lock().unwrap().iter().any(|e| e.tool.as_ref().is_some_and(|t| t.status == ToolStatus::Asking)),
+            "the card was shown"
+        );
+        assert_eq!(starts(&log), 1, "nothing was started without an answer");
     }
 }

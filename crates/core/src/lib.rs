@@ -1,5 +1,6 @@
 //! Onyx Studio core: all logic lives here, with no Tauri dependency.
 
+pub mod answer_format;
 pub mod app;
 pub mod autoconfig;
 pub mod bench;
@@ -14,6 +15,7 @@ pub mod error;
 pub mod hardware;
 pub mod hf;
 pub mod instructions;
+pub mod mcp;
 pub mod media;
 pub mod metrics;
 pub mod pairqr;
