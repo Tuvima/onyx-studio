@@ -148,6 +148,7 @@ jobs:
             target: x86_64-apple-darwin
     steps:
       - name: Make sure there is a release to attach to
+        shell: bash
         run: test -n "${{ needs.create.outputs.id }}" || { echo "::error::No release id from the create step."; exit 1; }
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -171,6 +172,8 @@ jobs:
         run: node scripts/fetch-uv.mjs ${{ matrix.target }}
       - name: Check the app-update signing key is set
         # The updater needs the private key to sign each installer; without it the build cannot be updated.
+        # bash on every runner: on Windows the default shell is PowerShell, where "$KEY" is not the env var.
+        shell: bash
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: test -n "$KEY" || { echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secrets (see docs/RELEASING.md)."; exit 1; }
