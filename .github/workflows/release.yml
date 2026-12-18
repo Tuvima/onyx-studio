@@ -44,13 +44,14 @@ jobs:
             exit 1
           fi
           echo "version=$app" >> "$GITHUB_OUTPUT"
-      - name: Is there already a release for it?
+      - name: Is there already a published release for it?
         id: exists
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "v${{ steps.version.outputs.version }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "v${{ steps.version.outputs.version }} is already released; nothing to do."
+          # The tag lookup only finds published releases; a leftover hidden draft doesn't count.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
+            echo "v${{ steps.version.outputs.version }} is already published; nothing to do."
             echo "release=false" >> "$GITHUB_OUTPUT"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -87,6 +88,12 @@ jobs:
           - **Windows:** SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
           - **macOS:** right-click (or Control-click) the app, choose **Open**, then **Open** again.
           EOF
+          # Replace any leftover hidden draft for this version (for example from a failed run),
+          # so the release is always built fresh from this commit.
+          for old in $(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .tag_name == \"v$VERSION\") | .id"); do
+            echo "Removing leftover draft $old for v$VERSION"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$old"
+          done
           prerelease=""
           case "$VERSION" in 0.*) prerelease="--prerelease" ;; esac
           url=$(gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
