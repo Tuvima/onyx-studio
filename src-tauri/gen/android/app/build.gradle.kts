@@ -22,8 +22,20 @@ android {
         applicationId = "com.tuvima.onyxstudio"
         minSdk = 24
         targetSdk = 37
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+        // The store release workflow sets ANDROID_VERSION_CODE (major*10000 + minor*100 + patch) so every upload is higher.
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")
+            ?: tauriProperties.getProperty("tauri.android.versionCode", "1")).toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        // Store builds only: the release workflow sets these variables from repository secrets.
+        // Without ANDROID_KEYSTORE_PATH the release build stays unsigned, exactly as before.
+        create("release") {
+            System.getenv("ANDROID_KEYSTORE_PATH")?.let { storeFile = file(it) }
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +51,9 @@ android {
             }
         }
         getByName("release") {
+            if (System.getenv("ANDROID_KEYSTORE_PATH") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                enable = true
             }

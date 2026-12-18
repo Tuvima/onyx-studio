@@ -53,3 +53,48 @@ The app checks for updates itself (Settings › General, on by default; once a d
 Without the Apple secrets the Mac builds still succeed, unsigned, and the release notes say so. With them the build signs and notarises, then checks the app inside the `.dmg` (`codesign`, `spctl`, `stapler`). SignPath's artifact configuration must accept a zip containing the `.exe`. The policy page SignPath requires is [CODE_SIGNING.md](../CODE_SIGNING.md).
 
 The public half of the updater key is in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`). Replacing the key means every installed copy must be reinstalled by hand once, so keep the private key safe.
+
+## Phone test builds
+
+`.github/workflows/mobile-release.yml` builds the Android and iOS apps and sends test builds to **Google Play (internal testing track)** and **TestFlight**. It runs straight after each desktop release (the release workflow calls it), and by hand (**Actions → Phone store builds → Run workflow**). Publishing to the public stores is **not** automated: that is a separate, manual step.
+
+Each store checks its own secrets first. If they are missing, that store is skipped with a notice, and the other store still runs. Nothing is uploaded until the secrets exist.
+
+`release.yml` calls it after publishing, because GitHub does not start other workflows from releases made with the built-in token.
+
+### Secrets to add (Settings › Secrets and variables › Actions)
+
+| Name | Kind | Needed for |
+| --- | --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | secret | Google Play. The upload key file (`.jks`), base64 encoded (see below). |
+| `ANDROID_KEYSTORE_PASSWORD` | secret | Google Play. The upload key store's password. |
+| `ANDROID_KEY_ALIAS` | secret | Google Play. The key's alias inside the file. |
+| `ANDROID_KEY_PASSWORD` | secret | Google Play. The key's password. |
+| `PLAY_SERVICE_ACCOUNT_JSON` | secret | Google Play. The service account's JSON key file, as text. |
+| `APPLE_API_ISSUER` | secret | TestFlight. The App Store Connect issuer ID. (Also used by the Mac notarisation step.) |
+| `APPLE_API_KEY` | secret | TestFlight. The App Store Connect key ID. (Also used by the Mac notarisation step.) |
+| `APPLE_API_KEY_P8` | secret | TestFlight. The contents of the `.p8` key file. (Also used by the Mac notarisation step.) |
+| `APPLE_TEAM_ID` | secret | TestFlight. The 10-character Apple Developer team ID. |
+
+### What Shy sets up in Google Play Console
+
+1. **Create the app** with the package name `com.tuvima.onyxstudio`. Play only accepts a first upload into an app that already exists.
+2. **Upload the first bundle by hand** (Testing › Internal testing › Create release). Play needs this once before any automatic upload is accepted.
+3. **Create the upload key**, then keep the file safe. On a computer with Java installed, run `keytool -genkeypair -v -keystore upload-key.jks -alias onyx-upload -keyalg RSA -keysize 2048 -validity 10000`. Then base64 encode it for the secret (for example `base64 -w0 upload-key.jks` on Linux). Losing this key means asking Google for a reset.
+4. **Create a service account** (Google Cloud project linked to Play Console, role: release manager for this app). Download its JSON key and paste the whole file into `PLAY_SERVICE_ACCOUNT_JSON`.
+
+Google Play's **internal testing** track is limited to a short list of testers who must be added in Play Console. Nothing reaches the public.
+
+### What Shy sets up in App Store Connect
+
+1. **Create the app record** with the bundle ID `com.tuvima.onyxstudio`.
+2. **Create an App Store Connect API key** (Users and Access › Integrations › App Store Connect API) with the **App Manager** role. Download the `.p8` file once only, because Apple does not show it again. Copy the **Key ID** into `APPLE_API_KEY`, the **Issuer ID** into `APPLE_API_ISSUER`, and the file's contents into `APPLE_API_KEY_P8`.
+3. **Copy the Team ID** from the Apple Developer membership page into `APPLE_TEAM_ID`.
+4. TestFlight testers are added in App Store Connect. Builds appear there after Apple finishes processing them (usually minutes, sometimes longer).
+
+**Not yet verified:** the iOS build step has not been run on a Mac. Automatic signing with an API key on a fresh build machine is the part most likely to need adjusting after the first run. The workflow prints the failing step's log in the Actions tab.
+
+### Version numbers
+
+- **Android:** the version code is computed from the app version: major × 10000 + minor × 100 + patch (so 0.2.1 becomes 201). Google needs a higher number on every upload, so raise the app version before each store build.
+- **iOS:** each build adds the workflow run number, so TestFlight always gets a new build number.

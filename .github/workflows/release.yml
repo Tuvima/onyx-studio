@@ -352,3 +352,11 @@ jobs:
               || { echo "::error::latest.json has no signed entry for $platform; the release stays a hidden draft."; exit 1; }
           done
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url
+
+  phones:
+    name: Phone test builds (skipped until the store secrets exist)
+    needs: publish
+    uses: ./.github/workflows/mobile-release.yml
+    secrets: inherit
+    permissions:
+      contents: read
