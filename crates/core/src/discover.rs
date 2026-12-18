@@ -532,7 +532,7 @@ impl BasaltProbe for RealProbe {
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         crate::plan::no_window(&mut cmd);
-        let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        let out = tokio::time::timeout(Duration::from_secs(20), crate::proc::output(&mut cmd))
             .await
             .map_err(|_| OnyxError::Tool("This Basalt didn't answer in time.".into()))?
             .map_err(|e| OnyxError::Tool(format!("This Basalt could not start ({e})")))?;

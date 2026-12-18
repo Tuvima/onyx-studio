@@ -8,6 +8,7 @@ import { ConnectTab } from "./ConnectTab";
 import { DevicesTab } from "./DevicesTab";
 import { GeneralTab } from "./GeneralTab";
 import { InstructionsTab } from "./InstructionsTab";
+import { ManageTab } from "./ManageTab";
 import { PhoneTab } from "./PhoneTab";
 import { PowerTab } from "./PowerTab";
 import { SourcesTab } from "./SourcesTab";
@@ -24,18 +25,20 @@ export const SETTINGS_TABS = [
   { id: "cloud", label: "Cloud models" },
   { id: "devices", label: "Devices" },
   { id: "computer", label: "This computer" },
+  { id: "manage", label: "Manage this PC" },
 ] as const;
 
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 /** What a phone can change on its own: the PC it uses and its name, and its own cloud keys. Everything else is on the PC. */
-const PHONE_TABS: SettingsTabId[] = ["phone", "instructions", "cloud"];
+const PHONE_TABS: SettingsTabId[] = ["phone", "instructions", "cloud", "manage"];
 
 /** The tabs this device shows (a phone shows only its own). */
 export function visibleTabs(phone: boolean = isMobile()) {
   // Tools and Connect an app belong to the PC that runs the AI, so a device that uses another PC doesn't show them.
   const here = getTransportMode() === "local";
-  return SETTINGS_TABS.filter((t) => (phone ? PHONE_TABS.includes(t.id) : t.id !== "phone" && (here || (t.id !== "tools" && t.id !== "connect"))));
+  // "Manage this PC" is for a device that uses another PC (the host decides whether it may).
+  return SETTINGS_TABS.filter((t) => t.id !== "manage" || !here).filter((t) => (phone ? PHONE_TABS.includes(t.id) : t.id !== "phone" && (here || (t.id !== "tools" && t.id !== "connect"))));
 }
 
 /** The tab named in `?tab=`, or the first one (General, or This phone on a phone) when it is missing or unknown. */
@@ -55,6 +58,7 @@ const PANELS: Record<SettingsTabId, () => ReactNode> = {
   cloud: () => <CloudTab />,
   devices: () => <DevicesTab />,
   computer: () => <ComputerTab />,
+  manage: () => <ManageTab />,
 };
 
 /** Settings area (route `/settings`). Sub-navigation lives in `?tab=<general|instructions|sources|power|cloud|devices|computer>`. */

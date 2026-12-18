@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { markApproved, startSandboxService } from "../../lib/sandbox/service";
-import { getRouter, answerToolCall, compareMessage, deleteChat, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import { approveHere, forgetApproval, pythonCodeOf } from "../../lib/sandbox/service";
+import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, CompareOutcome, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -45,6 +45,27 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const stream: Stream | undefined = useStreamStore((s) => (chatId ? s.streams[chatId] : undefined));
 
   const chatQuery = useQuery({ queryKey: ["chat", chatId], queryFn: () => getChat(chatId!), enabled: !!chatId });
+
+  // P33: a reloaded PC screen or a reopened phone shows the tool cards that are still waiting for an answer.
+  const adoptPending = useStreamStore((s) => s.adoptPending);
+  useEffect(() => {
+    if (!chatId) return;
+    let cancelled = false;
+    void getPendingToolCalls(chatId).then((cards) => {
+      if (!cancelled && cards.length > 0) adoptPending(chatId, cards);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, adoptPending]);
+  // When a reply this screen only picked up (it didn't start it) ends, load what was saved.
+  const wasAdopted = useRef(false);
+  const adoptedNow = !!stream?.adopted;
+  useEffect(() => {
+    if (wasAdopted.current && !stream) void chatQuery.refetch();
+    wasAdopted.current = adoptedNow;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adoptedNow, !!stream]);
   const projects = useQuery({ queryKey: ["projects"], queryFn: listProjects });
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
@@ -286,9 +307,6 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   }
 
   // Opened from search (?message=…): show the branch that holds the message, scroll to it and mark it.
-  // P42: run approved Python code on this screen (isolated, no internet).
-  useEffect(() => startSandboxService(), []);
-
   useEffect(() => {
     if (!wantedMessage || !chat || !chatId) return;
     let cancelled = false;
@@ -567,16 +585,21 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             focusId={focusId}
             chatId={chatId}
             onToolAnswer={(callId, decision) => {
-              // The screen that says yes is the one that runs Python code (a phone runs it on the phone).
-              if (chatId && decision !== "deny") markApproved(chatId, callId);
-              if (chatId) void answerToolCall(chatId, callId, decision).catch((e) => setSwitchError(toShownError(e)));
+              if (!chatId) return;
+              // P42: the screen that allows a Python card runs it (a phone runs it on the phone), and only the
+              // code it showed. Its secret goes with the answer, so no other screen runs it instead.
+              const card = stream?.tools.find((t) => t.callId === callId);
+              const runner = card?.name === "run_python" && decision === "once" ? approveHere(chatId, callId, pythonCodeOf(card.arguments)) : undefined;
+              void answerToolCall(chatId, callId, decision, runner).catch((e) => {
+                if (runner) forgetApproval(chatId, callId);
+                setSwitchError(toShownError(e));
+              });
             }}
           />
           {compareColumns ? (
             <div className="max-h-[60%] overflow-auto px-5 pb-3 md:px-7">
               <CompareView
                 columns={compareColumns}
-                note={comparison?.outcome?.note ?? (comparison && !comparison.outcome && comparison.models.every((m) => m.provider === "local") ? "Both models run on this PC. If they don't fit in memory together, they take turns." : null)}
                 onKeep={comparison?.outcome ? (id) => void keepAnswer(id) : undefined}
                 busy={generating}
               />

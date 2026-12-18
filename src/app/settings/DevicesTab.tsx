@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Smartphone } from "lucide-react";
-import { forgetHost, getPairedHost, getRole, getServerStatus, getSharing, listDevices, removeDevice, setDeviceManage, setDevicesCloud, setSharing, startPairing, startServer, stopServer } from "../../lib/api";
+import { forgetHost, getHostElsewhere, getPairedHost, getRole, getServerStatus, getSharing, listDevices, removeDevice, setDeviceManage, setDevicesCloud, setSharing, startPairing, startServer, stopServer } from "../../lib/api";
 import type { PairingInfo } from "../../lib/api";
 import { Button, Card, EmptyState, ErrorState, Switch, toShownError } from "../../components";
 import type { ShownError } from "../../components";
@@ -55,6 +55,8 @@ function HostDevices() {
   const sharing = useQuery({ queryKey: ["sharing"], queryFn: getSharing });
   const devices = useQuery({ queryKey: ["devices"], queryFn: listDevices });
   const status = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
+  // Server mode (no window) may already be this PC's host; then this window shares nothing and changes nothing.
+  const elsewhere = useQuery({ queryKey: ["host-elsewhere"], queryFn: getHostElsewhere }).data === true;
   const [restartNeeded, setRestartNeeded] = useState(false);
   const [pairing, setPairing] = useState<PairingInfo | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
@@ -141,19 +143,24 @@ function HostDevices() {
       {error ? <ErrorState message={error.message} details={error.details} fixLabel="OK" onFix={() => setError(null)} /> : null}
       {sharing.error ? <ErrorState message={toShownError(sharing.error).message} fixLabel="Try again" onFix={() => void sharing.refetch()} /> : null}
       <Card title="Sharing">
+        {elsewhere ? (
+          <Note tone="warn">
+            Onyx Studio is already running in server mode on this PC (with no window). That copy shares with your devices, so sharing, pairing and the device list are managed there, not in this window. Use the onyx command in a terminal (onyx devices list, onyx pair), or stop server mode and open Onyx Studio again.
+          </Note>
+        ) : null}
         <SwitchRow
           first
           title="Let other devices use this PC"
           description="Your phone and other computers can chat with the models on this PC. They have to be paired first, and you can remove any of them at any time."
           checked={on}
-          disabled={sharing.isLoading || toggle.isPending}
+          disabled={elsewhere || sharing.isLoading || toggle.isPending}
           onChange={(v) => toggle.mutate(v)}
         />
         <SwitchRow
           title="Let paired devices use my cloud models (paid)"
           description="Off by default. If you turn this on, your paired devices can chat with the cloud models you connected on this PC. That costs money on your accounts and sends their messages to those companies."
           checked={sharing.data?.allowDevicesCloud ?? false}
-          disabled={sharing.isLoading || cloudToggle.isPending || !on}
+          disabled={elsewhere || sharing.isLoading || cloudToggle.isPending || !on}
           onChange={(v) => cloudToggle.mutate(v)}
         />
         {restartNeeded ? (
@@ -198,14 +205,14 @@ function HostDevices() {
             </Button>
           </div>
         ) : (
-          <Button className="self-start" variant="primary" disabled={!on || pair.isPending} onClick={() => pair.mutate()}>
+          <Button className="self-start" variant="primary" disabled={elsewhere || !on || pair.isPending} onClick={() => pair.mutate()}>
             {pair.isPending ? "Making a code…" : "Show a pairing code"}
           </Button>
         )}
         {!on ? <p className="m-0 text-[13px] text-text-secondary">Turn on sharing above first.</p> : null}
       </Card>
 
-      <Card title="Paired devices" description={'Every device can chat. "Can manage this PC" also lets a device change settings, download or delete models, and start, stop or update the AI. It is off for new devices, and only you can turn it on, here.'}>
+      <Card title="Paired devices" description={'Every device can chat, start or stop the AI and download models. "Can manage this PC" also lets a device change settings, delete models, update Basalt and measure speed. It is off for new devices, and only you can turn it on, here.'}>
         {devices.error ? (
           <ErrorState message={toShownError(devices.error).message} details={toShownError(devices.error).details} fixLabel="Try again" onFix={() => void devices.refetch()} />
         ) : devices.isLoading ? (
@@ -219,9 +226,9 @@ function HostDevices() {
                 <span className="font-semibold text-stone-50">{d.name}</span>
                 <span className="text-xs text-text-secondary">{formatSeen(d.lastSeen)}</span>
               </div>
-              <Switch label={`${d.name} can manage this PC`} checked={d.canManage} disabled={manage.isPending} onChange={(on) => manage.mutate({ id: d.id, on })} />
+              <Switch label={`${d.name} can manage this PC`} checked={d.canManage} disabled={elsewhere || manage.isPending} onChange={(on) => manage.mutate({ id: d.id, on })} />
               <span className="text-xs text-text-secondary">Can manage this PC</span>
-              <Button variant="ghost" size="sm" aria-label={`Remove ${d.name}`} disabled={remove.isPending} onClick={() => remove.mutate(d.id)}>
+              <Button variant="ghost" size="sm" aria-label={`Remove ${d.name}`} disabled={elsewhere || remove.isPending} onClick={() => remove.mutate(d.id)}>
                 Remove
               </Button>
             </div>

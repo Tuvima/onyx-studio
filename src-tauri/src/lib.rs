@@ -7,6 +7,7 @@ mod commands;
 mod events;
 #[cfg(client_only)]
 mod mobile;
+mod sandbox_scheme;
 #[cfg(not(client_only))]
 mod power_os;
 #[cfg(not(client_only))]
@@ -54,18 +55,42 @@ pub fn run() {
     // before anything starts, with a plain message.
     let server_args = onyx_core::servermode::ServerArgs::parse(&args);
     let server_lock = if server_args.server {
-        let dir = default_locations().map(|l| l.app).unwrap_or_default();
+        // No data folder: say so plainly and stop (a relative path would put the lock in the wrong place).
+        let Ok(dir) = default_locations().map(|l| l.app) else {
+            server_mode::print_out(onyx_core::servermode::NO_DATA_FOLDER);
+            std::process::exit(1);
+        };
         match onyx_core::servermode::InstanceLock::acquire(&dir) {
             Ok(lock) => Some(lock),
             Err(e) => {
                 server_mode::print_out(&e.to_string());
-                onyx_core::servermode::log_line(&dir, &format!("Server mode refused to start: {e}"));
+                onyx_core::servermode::log_line(
+                    &dir,
+                    &format!("Server mode refused to start: {e}"),
+                );
                 std::process::exit(1);
             }
         }
     } else {
         None
     };
+    // Linux: the window toolkit still starts in server mode (accepted for 0.6), so without a display say so
+    // plainly instead of crashing inside it.
+    #[cfg(target_os = "linux")]
+    if server_args.server {
+        if let Some(msg) =
+            onyx_core::servermode::display_problem(&|k| std::env::var_os(k), &|p| p.exists())
+        {
+            server_mode::print_out(msg);
+            if let Ok(l) = default_locations() {
+                onyx_core::servermode::log_line(
+                    &l.app,
+                    &format!("Server mode didn't start: {msg}"),
+                );
+            }
+            std::process::exit(1);
+        }
+    }
     let server_lock = Mutex::new(server_lock);
     let mut builder = tauri::Builder::default();
     if !server_args.server {
@@ -78,6 +103,9 @@ pub fn run() {
         context.config_mut().app.windows.clear();
     }
     let app = builder
+        // P42: the Python sandbox's own address and strict policy (the app window never allows eval).
+        .register_asynchronous_uri_scheme_protocol(sandbox_scheme::SCHEME, sandbox_scheme::handle)
+        .on_page_load(sandbox_scheme::on_page_load)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // P18: app updates from GitHub releases (see updates.rs).
@@ -104,6 +132,14 @@ pub fn run() {
                 None => onyx_core::servermode::InstanceLock::acquire(&locations.app).ok(),
             };
             let is_host = host_lock.is_some();
+            if !is_host {
+                // Server mode already hosts this data folder: this window says so on the Devices page
+                // (`get_host_elsewhere`) and refuses sharing and device changes there.
+                onyx_core::servermode::log_line(
+                    &locations.app,
+                    "The app opened while server mode hosts this PC; sharing stays with server mode",
+                );
+            }
             app.manage(state::HostLock(host_lock));
             app.manage(state::ControlHandle(Mutex::new(None)));
             let control_bus = bus.clone();
@@ -338,6 +374,7 @@ pub fn run() {
             commands::send_message,
             commands::stop_generation,
             commands::answer_tool_call,
+            commands::pending_tool_calls,
             commands::sandbox_result,
             commands::sandbox_input_files,
             commands::get_sandbox_folder,
@@ -348,6 +385,7 @@ pub fn run() {
             commands::add_mcp_server,
             commands::remove_mcp_server,
             commands::set_mcp_enabled,
+            commands::confirm_mcp_server,
             commands::set_mcp_tool_policy,
             commands::check_mcp_server,
             commands::preview_mcp_import,
@@ -386,6 +424,7 @@ pub fn run() {
             commands::list_devices,
             commands::remove_device,
             commands::set_device_manage,
+            commands::get_host_elsewhere,
             commands::get_server_autostart,
             commands::set_server_autostart,
             commands::get_onyx_command,
@@ -406,7 +445,10 @@ pub fn run() {
 
     app.run(move |handle, event| {
         // Server mode has no window, so nothing closing should end it; only `exit` (a signal) does.
-        if let RunEvent::ExitRequested { api, code: None, .. } = &event {
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = &event
+        {
             if server_args.server {
                 api.prevent_exit();
             }

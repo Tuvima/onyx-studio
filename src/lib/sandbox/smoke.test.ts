@@ -23,12 +23,12 @@ async function runReal(code: string, files: InputFile[] = []) {
     const mod = await import(/* @vite-ignore */ pathToFileURL(resolve(dir, "pyodide.mjs")).href);
     return mod.loadPyodide({ indexURL: `${dir}/`, lockFileURL: resolve(dir, "pyodide-lock.json") });
   };
-  await createRunner(scope, loader)({ type: "run", code, files });
+  await createRunner(scope, loader)({ type: "run", code, files, base: `${pathToFileURL(dir).href}/` });
   return (posted.find((m) => m.type === "result") as Extract<FromWorker, { type: "result" }>).result;
 }
 
 describe.skipIf(!have)("real Pyodide", () => {
-  it("runs numpy, pandas and matplotlib, reads the folder read-only, offers outputs, and can't use the network", async () => {
+  it("runs numpy, pandas and matplotlib, reads the folder read-only, offers outputs, can't use the network and has a memory cap", async () => {
     const r = await runReal(
       `
 import numpy as np, pandas as pd
@@ -53,6 +53,28 @@ try:
     print("micropip OPEN")
 except Exception:
     print("micropip blocked")
+import js
+from pyodide.code import run_js
+from pyodide.ffi import to_js
+def attempt(label, f):
+    try:
+        f()
+        print(label, "OPEN")
+    except Exception as e:
+        print(label, "blocked")
+attempt("run_js fetch", lambda: run_js("fetch('http://example.com')"))
+attempt("Function fetch", lambda: js.Function.new("return fetch('http://example.com')")())
+attempt("globalThis fetch", lambda: run_js("globalThis.fetch")("http://example.com"))
+attempt("XMLHttpRequest", lambda: js.XMLHttpRequest.new())
+attempt("WebSocket", lambda: js.WebSocket.new("ws://example.com"))
+attempt("put fetch back", lambda: run_js("Object.defineProperty(globalThis, 'fetch', {value: () => 1}); globalThis.fetch()") == 1 or (_ for _ in ()).throw(Exception()))
+attempt("lift cap", lambda: run_js("Object.defineProperty(WebAssembly.Memory.prototype, 'grow', {value: function(){return 0}})"))
+try:
+    big = bytearray(1536 * 1024 * 1024)
+    print("memory OPEN", len(big))
+except MemoryError:
+    print("memory capped")
+print("still running")
 `,
       [{ path: "a.csv", data: new TextEncoder().encode("x\n1\n2\n3\n") }],
     );
@@ -64,6 +86,11 @@ except Exception:
     expect(r.stdout).toContain("micropip blocked");
     expect(r.files.map((f) => f.name)).toEqual(["result.txt"]);
     expect(r.images).toHaveLength(1);
+    // JavaScript reached from Python (pyodide.code, js.Function) can't open the network or lift the memory cap.
+    expect(r.stdout).toContain("run_js fetch blocked");
+    expect(r.stdout).toContain("lift cap blocked");
+    expect(r.stdout).toContain("memory capped");
+    expect(r.stdout).toContain("still running");
     expect(atob(r.images[0]).startsWith("\x89PNG")).toBe(true);
   }, 120_000);
 });

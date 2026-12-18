@@ -12,14 +12,21 @@ export const MAX_INPUT_BYTES = 50 * 1024 * 1024;
 export const MAX_OUTPUT_FILES = 10;
 export const MAX_OUTPUT_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_IMAGES = 4;
+/** The biggest picture handed back (the PC checks the same, `MAX_IMAGE_BYTES` in `sandbox.rs`). */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** The most memory Python may use; past it the code gets Python's `MemoryError`. */
+export const MAX_MEMORY_BYTES = 1024 * 1024 * 1024;
 /**
  * The packages that ship with the app (and nothing else: there is no network install). Keep equal to
  * `PACKAGES` in `crates/core/src/sandbox.rs` and to `PACKAGES` in `scripts/fetch-pyodide.mjs`.
  * Spec question: adding more is one line here, one in each of those, and a licence check.
  */
 export const PYTHON_PACKAGES = ["numpy", "pandas", "matplotlib"] as const;
-/** Where the bundled Python lives inside the app (a folder of files, never a web address). */
-export const PYODIDE_PATH = "/pyodide/";
+/** The sandbox's own address (served by the app, `src-tauri/src/sandbox_scheme.rs`) and its page there. */
+export const SANDBOX_SCHEME = "onyx-sandbox";
+export const SANDBOX_PAGE = "sandbox.html";
+/** Where the bundled Python lives on that address (a folder of the app's own files, never the internet). */
+export const PYODIDE_PATH = "pyodide/";
 /** Where the picked folder appears (read-only) and where the code's own files go (offered as downloads). */
 export const DATA_DIR = "/data";
 export const OUT_DIR = "/out";

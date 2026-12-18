@@ -221,8 +221,7 @@ fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
 async fn run_logged(cmd: &mut tokio::process::Command, log: &SetupLog, what: &str) -> Result<()> {
     log.line(&format!("run: {what}"));
     cmd.stdin(std::process::Stdio::null());
-    let out = cmd
-        .output()
+    let out = crate::proc::output(cmd)
         .await
         .map_err(|e| OnyxError::Tool(format!("{what} could not start ({e})")))?;
     log.line(&String::from_utf8_lossy(&out.stdout));

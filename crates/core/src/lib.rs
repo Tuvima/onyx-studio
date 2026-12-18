@@ -27,6 +27,7 @@ pub mod pause;
 pub mod paths;
 pub mod plan;
 pub mod power;
+pub mod proc;
 pub mod providers;
 pub mod recommend;
 pub mod release;

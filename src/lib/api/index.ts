@@ -1,6 +1,6 @@
 // The Onyx API. This is the ONLY file group allowed to import @tauri-apps/*.
 // Screens call these functions; each one maps to a Tauri command in snake_case.
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppInfo,
@@ -62,7 +62,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
+import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
 
 export type * from "./types";
 
@@ -92,6 +92,7 @@ const LOCAL_ONLY = new Set([
   "list_devices",
   "remove_device",
   "set_device_manage",
+  "get_host_elsewhere",
   "get_server_autostart",
   "set_server_autostart",
   "get_onyx_command",
@@ -156,6 +157,39 @@ const LOCAL_ONLY = new Set([
   "reset_trusted_link_sites",
 ]);
 
+/**
+ * "Manage this PC": the owner-only actions a device marked "Can manage this PC" may run on the host from its own
+ * screens. They are in `LOCAL_ONLY` for a host (they act on this PC), but on a client paired to a host they go
+ * through `remote_call`. Keep in step with `ADMIN_COMMANDS` in `crates/core/src/manage.rs`; `save_settings` and
+ * `delete_model` already go to the host. The host refuses everyone else with `manage-refused`.
+ */
+export const MANAGE_REMOTELY = new Set([
+  "check_basalt_update",
+  "update_basalt",
+  "rollback_basalt",
+  "list_devices",
+  "remove_device",
+  "start_bench",
+  "cancel_bench",
+]);
+
+/** What a device sees when the owner hasn't turned on "Can manage this PC" for it. */
+export const MANAGE_REFUSED_MESSAGE = "Ask the owner to turn on 'Can manage this PC' for this device on the PC.";
+
+/** The host's `manage-refused` answer, in this device's own plain words (any other error is passed on unchanged). */
+export function plainManageRefusal(e: unknown): unknown {
+  if (typeof e === "object" && e !== null && (e as { code?: unknown }).code === "manage-refused") {
+    return { code: "manage-refused", message: MANAGE_REFUSED_MESSAGE };
+  }
+  return e;
+}
+
+/** True when `command` runs on this device (not through the paired host) in the current transport mode. */
+export function runsOnThisDevice(command: string): boolean {
+  if (transportMode !== "remote") return true;
+  return LOCAL_ONLY.has(command) && !MANAGE_REMOTELY.has(command);
+}
+
 /** Commands only the PC that runs the AI can do (keys stay there). */
 const HOST_ONLY = new Set(["connect_provider", "disconnect_provider"]);
 
@@ -176,7 +210,7 @@ export function setTransportMode(mode: TransportMode): void {
  * device-only commands is forwarded through `remote_call`, so screens do not change.
  */
 async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (transportMode === "remote" && !LOCAL_ONLY.has(command)) {
+  if (!runsOnThisDevice(command)) {
     if (HOST_ONLY.has(command)) {
       throw {
         code: "host-only",
@@ -184,7 +218,11 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
         fix: "Open Onyx Studio on that PC and add the key in Settings.",
       };
     }
-    return tauriInvoke<T>("remote_call", { command, args: args ?? null });
+    try {
+      return await tauriInvoke<T>("remote_call", { command, args: args ?? null });
+    } catch (e) {
+      throw plainManageRefusal(e);
+    }
   }
   return tauriInvoke<T>(command, args);
 }
@@ -1358,10 +1396,26 @@ export async function saveToolSettings(settings: ToolSettings): Promise<ToolSett
   return invoke<ToolSettings>("save_tool_settings", { settings });
 }
 
-/** Answers the card for a tool call (works from a paired phone too). Maps to `answer_tool_call`. */
-export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision): Promise<void> {
+/**
+ * Answers the card for a tool call (works from a paired phone too). Maps to `answer_tool_call`. `runner` is this
+ * screen's secret for a Python card it allows: the PC then asks this screen, and only this one, to run the code.
+ */
+export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision, runner?: string): Promise<void> {
   if (!isTauri()) return;
-  return invoke<void>("answer_tool_call", { chatId, callId, decision });
+  return invoke<void>("answer_tool_call", runner ? { chatId, callId, decision, runner } : { chatId, callId, decision });
+}
+
+/**
+ * The tool cards of this chat that are still waiting for an answer, so a screen that opens or reloads (this PC's
+ * or a paired phone's) can show them. Maps to `pending_tool_calls`; nothing is waiting when it can't be asked.
+ */
+export async function getPendingToolCalls(chatId: string): Promise<ToolEvent[]> {
+  if (!isTauri()) return [];
+  try {
+    return await invoke<ToolEvent[]>("pending_tool_calls", { chatId });
+  } catch {
+    return [];
+  }
 }
 
 // ---- P42: Python sandbox ----
@@ -1373,15 +1427,24 @@ export async function onSandboxRun(handler: (r: SandboxRequest) => void): Promis
 }
 
 /** The files of the folder picked for this chat, for a run that is waiting (read-only). Maps to `sandbox_input_files`. */
-export async function sandboxInputFiles(chatId: string, callId: string): Promise<SandboxFile[]> {
+export async function sandboxInputFiles(chatId: string, callId: string, runner: string): Promise<SandboxFile[]> {
   if (!isTauri()) return [];
-  return invoke<SandboxFile[]>("sandbox_input_files", { chatId, callId });
+  return invoke<SandboxFile[]>("sandbox_input_files", { chatId, callId, runner });
 }
 
 /** Sends back what the code did. Maps to `sandbox_result`. */
-export async function submitSandboxResult(chatId: string, callId: string, result: SandboxResult): Promise<void> {
+export async function submitSandboxResult(chatId: string, callId: string, runner: string, result: SandboxResult): Promise<void> {
   if (!isTauri()) return;
-  return invoke<void>("sandbox_result", { chatId, callId, result });
+  return invoke<void>("sandbox_result", { chatId, callId, runner, result });
+}
+
+/**
+ * The address of the Python sandbox page, on the sandbox's own scheme (served by the app; `onyx-sandbox://localhost`
+ * on Mac, Linux and iPhone, `http://onyx-sandbox.localhost` on Windows and Android). Empty outside the app.
+ */
+export function sandboxPageUrl(): string {
+  if (!isTauri()) return "";
+  return convertFileSrc("sandbox.html", "onyx-sandbox");
 }
 
 /** The folder Python may read in this chat, or null. Maps to `get_sandbox_folder`. */
@@ -1426,12 +1489,32 @@ export async function addMcpServer(server: NewMcpServer): Promise<McpServer> {
       tools: [],
       status: "not-checked",
       error: null,
-      commandLine: server.kind === "stdio" ? server.confirmedCommand : server.url,
+      commandLine: server.kind === "stdio" ? commandLineOnly(server.confirmedCommand) : server.url,
+      confirmLine: server.kind === "stdio" ? server.confirmedCommand : server.url,
+      changedOutside: false,
     };
     previewServers.push(added);
     return structuredClone(added);
   }
   return invoke<McpServer>("add_mcp_server", { server });
+}
+
+/** The first line of a confirmed command (the part before the secret setting names). */
+function commandLineOnly(confirmed: string): string {
+  return confirmed.split("\n")[0];
+}
+
+/** Turns a connection back on after its full command was shown again (it was changed outside the app). Maps to `confirm_mcp_server`. */
+export async function confirmMcpServer(id: string, confirmed: string): Promise<void> {
+  if (!isTauri()) {
+    const s = previewServers.find((x) => x.id === id);
+    if (s) {
+      s.enabled = true;
+      s.changedOutside = false;
+    }
+    return;
+  }
+  return invoke<void>("confirm_mcp_server", { id, confirmed });
 }
 
 /** Removes a connection and its saved secrets. Maps to `remove_mcp_server`. */
@@ -1551,7 +1634,7 @@ export async function compareMessage(chatId: string, parts: IncomingPart[], othe
     const b = make(1, other);
     chat.messages.push(a);
     browserOther.set(chatId, [...(browserOther.get(chatId) ?? []), b]);
-    return { userMessageId: user.id, answers: [{ side: 0, model: chat.model, message: a, error: null }, { side: 1, model: other, message: b, error: null }], sequential: false, note: null };
+    return { userMessageId: user.id, answers: [{ side: 0, model: chat.model, message: a, error: null }, { side: 1, model: other, message: b, error: null }] };
   }
   return invoke<CompareOutcome>("compare_message", { chatId, parts, other, options: options ?? null });
 }
@@ -1990,6 +2073,12 @@ export async function setDeviceManage(id: string, canManage: boolean): Promise<v
     return;
   }
   return invoke<void>("set_device_manage", { id, canManage });
+}
+
+/** Whether server mode (`onyx-studio --server`), not this window, is the host for this PC. Maps to `get_host_elsewhere`. */
+export async function getHostElsewhere(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("get_host_elsewhere");
 }
 
 let browserServerAutostart: OsSwitch = { supported: true, enabled: false, note: null };

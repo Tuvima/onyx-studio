@@ -27,6 +27,11 @@ pub const MAX_TOOL_CALLS: usize = 8;
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 /// What the AI is told when the person says no.
 pub const DECLINED: &str = "The person declined.";
+/// How long a card may wait for an answer before it counts as "Don't allow", so a card nobody can answer
+/// (a closed phone, a PC nobody is at) never locks the chat.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// What the AI is told when nobody answered a card in time.
+pub const UNANSWERED: &str = "The person didn't answer in time.";
 /// The most text of a file handed to the AI.
 const MAX_TEXT_BYTES: u64 = 200_000;
 /// The biggest picture or PDF handed to the AI.
@@ -224,14 +229,26 @@ pub enum Decision {
     Deny,
 }
 
-type Waiting =
-    std::collections::HashMap<(String, String), (String, tokio::sync::oneshot::Sender<Decision>)>;
+/// A card waiting for an answer.
+struct Card {
+    tool: String,
+    summary: String,
+    arguments: String,
+    /// The MCP connection the tool comes from (P34).
+    server: Option<String>,
+    tx: tokio::sync::oneshot::Sender<Decision>,
+}
+
+type Waiting = std::collections::HashMap<(String, String), Card>;
 
 /// Cards waiting for an answer, and the tools the person allowed "for this chat".
 #[derive(Default)]
 pub struct Approvals {
     pending: std::sync::Mutex<Waiting>,
     always: std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+    /// For a card that runs on a screen (Python): the secret the screen that pressed "Allow once" sent with its
+    /// answer. Only that screen knows it, so only that screen runs the code, reads the folder and sends the result.
+    runners: std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
 }
 
 impl Approvals {
@@ -241,28 +258,83 @@ impl Approvals {
         chat_id: &str,
         call_id: &str,
         tool: &str,
+        summary: &str,
+        arguments: &str,
+        server: Option<String>,
     ) -> tokio::sync::oneshot::Receiver<Decision> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending
+        self.pending.lock().unwrap().insert(
+            (chat_id.into(), call_id.into()),
+            Card {
+                tool: tool.into(),
+                summary: summary.into(),
+                arguments: arguments.into(),
+                server,
+                tx,
+            },
+        );
+        rx
+    }
+
+    /// The cards of this chat that are waiting right now, so a screen that opens (or reloads) can show them.
+    pub fn pending_for(&self, chat_id: &str) -> Vec<ToolEvent> {
+        let mut out: Vec<ToolEvent> = self
+            .pending
             .lock()
             .unwrap()
-            .insert((chat_id.into(), call_id.into()), (tool.into(), tx));
-        rx
+            .iter()
+            .filter(|((c, _), _)| c == chat_id)
+            .map(|((_, call_id), card)| ToolEvent {
+                call_id: call_id.clone(),
+                name: card.tool.clone(),
+                summary: card.summary.clone(),
+                arguments: card.arguments.clone(),
+                status: ToolStatus::Asking,
+                result: None,
+                server: card.server.clone(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.call_id.cmp(&b.call_id));
+        out
+    }
+
+    /// Forgets everything about a chat that was deleted: open cards (their reply ends as declined) and
+    /// "Always allow" choices.
+    pub fn forget_chat(&self, chat_id: &str) {
+        self.pending.lock().unwrap().retain(|(c, _), _| c != chat_id);
+        self.always.lock().unwrap().remove(chat_id);
+        self.runners.lock().unwrap().retain(|(c, _), _| c != chat_id);
     }
 
     /// Gives the person's answer. Only a card that is waiting can be answered.
     pub fn answer(&self, chat_id: &str, call_id: &str, d: Decision) -> Result<()> {
+        self.answer_from(chat_id, call_id, d, None)
+    }
+
+    /// Gives the person's answer, from a screen that can run code itself (`runner`: a secret it made for this
+    /// card, see [`Approvals::take_runner`]). Python's card needs one for "Allow once": the code runs on the
+    /// screen that allowed it, never on a screen that didn't, and a refused answer leaves the card open.
+    pub fn answer_from(&self, chat_id: &str, call_id: &str, d: Decision, runner: Option<&str>) -> Result<()> {
         let mut pending = self.pending.lock().unwrap();
         let key = (chat_id.to_string(), call_id.to_string());
+        let on_screen = pending.get(&key).is_some_and(|c| runs_on_screen(&c.tool));
         // Code is asked about every time. The card stays open so the person can still choose Once or No.
-        if d == Decision::Always && pending.get(&key).is_some_and(|(t, _)| never_always(t)) {
+        if d == Decision::Always && pending.get(&key).is_some_and(|c| never_always(&c.tool)) {
             return Err(OnyxError::Invalid(
                 "Code is always asked about first. Choose \"Allow once\" or \"Don't allow\".".into(),
             ));
         }
+        if on_screen && d == Decision::Once && !runner.is_some_and(valid_runner) {
+            return Err(OnyxError::Invalid(
+                "Python runs on the screen that allows it. Answer this card in the Onyx Studio app.".into(),
+            ));
+        }
         let waiting = pending.remove(&key);
+        if let (true, Decision::Once, Some(r), Some(_)) = (on_screen, d, runner, waiting.as_ref()) {
+            self.runners.lock().unwrap().insert(key, r.to_string());
+        }
         drop(pending);
-        let Some((tool, tx)) = waiting else {
+        let Some(Card { tool, tx, .. }) = waiting else {
             return Err(OnyxError::NotFound(
                 "That question has already been answered, or the reply was stopped.".into(),
             ));
@@ -281,10 +353,17 @@ impl Approvals {
 
     /// Stops waiting (the reply was stopped).
     pub fn forget(&self, chat_id: &str, call_id: &str) {
-        self.pending
+        let key = (chat_id.to_string(), call_id.to_string());
+        self.pending.lock().unwrap().remove(&key);
+        self.runners.lock().unwrap().remove(&key);
+    }
+
+    /// The secret of the screen that allowed this card to run code (once: it is removed).
+    pub fn take_runner(&self, chat_id: &str, call_id: &str) -> Option<String> {
+        self.runners
             .lock()
             .unwrap()
-            .remove(&(chat_id.to_string(), call_id.to_string()));
+            .remove(&(chat_id.to_string(), call_id.to_string()))
     }
 
     /// True when the person chose "Always allow for this chat" for this tool.
@@ -304,12 +383,26 @@ pub fn never_always(tool: &str) -> bool {
     tool == "run_python"
 }
 
+/// Tools whose work is done on the screen that allowed the card (Python, in that screen's sandbox).
+pub fn runs_on_screen(tool: &str) -> bool {
+    tool == "run_python"
+}
+
+/// A screen's secret for one card: 32 to 128 letters, digits, `-` or `_` (the app sends 64 random hex digits).
+pub fn valid_runner(r: &str) -> bool {
+    (32..=128).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// The longest code the AI may send in one call.
 const MAX_CODE_CHARS: usize = 50_000;
 
 // ---------- paths ----------
 
 fn strip_verbatim(s: &str) -> String {
+    // `\\?\UNC\server\share\x` is the long form of the network path `\\server\share\x`.
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
     s.strip_prefix(r"\\?\").unwrap_or(s).to_string()
 }
 
@@ -533,7 +626,6 @@ fn current_time_text() -> String {
 }
 
 fn read_file(raw: &str, folders: &[String]) -> std::result::Result<ToolOutput, String> {
-    use std::io::Read;
     let path = resolve_allowed(raw, folders)?;
     let meta = std::fs::metadata(&path).map_err(|_| "That file isn't there.".to_string())?;
     if !meta.is_file() {
@@ -550,16 +642,20 @@ fn read_file(raw: &str, folders: &[String]) -> std::result::Result<ToolOutput, S
         if meta.len() > MAX_ATTACHMENT_BYTES {
             return Err("That file is too big to hand to the AI (limit 15 MB).".into());
         }
-        let bytes = std::fs::read(&path).map_err(|_| "That file couldn't be read.".to_string())?;
+        // Read one byte past the limit: a file that grew after the size check above is still refused.
+        let (bytes, over) = read_text_capped(&path, MAX_ATTACHMENT_BYTES)
+            .map_err(|_| "That file couldn't be read.".to_string())?;
+        if over {
+            return Err("That file is too big to hand to the AI (limit 15 MB).".into());
+        }
         return Ok(ToolOutput {
             text: format!("The file {name} is attached below."),
             attachment: Some(ToolAttachment { name, mime, bytes }),
             extra: Vec::new(),
         });
     }
-    let mut buf = Vec::new();
-    std::fs::File::open(&path)
-        .and_then(|f| f.take(MAX_TEXT_BYTES).read_to_end(&mut buf))
+    // One byte more than the limit is read, so a file that grew since `metadata` is still noticed and cut.
+    let (buf, more) = read_text_capped(&path, MAX_TEXT_BYTES)
         .map_err(|_| "That file couldn't be read.".to_string())?;
     if buf.contains(&0) {
         return Err("That isn't a text file, a PDF or a picture, so the AI can't read it.".into());
@@ -577,14 +673,26 @@ fn read_file(raw: &str, folders: &[String]) -> std::result::Result<ToolOutput, S
             String::from_utf8_lossy(&e.as_bytes()[..valid]).into_owned()
         }
     };
-    if meta.len() > MAX_TEXT_BYTES {
+    if more || meta.len() > MAX_TEXT_BYTES {
         text.push_str(&format!(
-            "\n\n[Shortened: the file is {} bytes; this is the first {}.]",
-            meta.len(),
+            "\n\n[Shortened: the file is {} bytes or more; this is the first {}.]",
+            meta.len().max(MAX_TEXT_BYTES + 1),
             MAX_TEXT_BYTES
         ));
     }
     Ok(ToolOutput::text(text))
+}
+
+/// Reads at most `max` bytes (looking one byte further to learn whether there was more).
+fn read_text_capped(path: &Path, max: u64) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)?
+        .take(max + 1)
+        .read_to_end(&mut buf)?;
+    let more = buf.len() as u64 > max;
+    buf.truncate(max as usize);
+    Ok((buf, more))
 }
 
 fn list_folder(raw: &str, folders: &[String]) -> std::result::Result<ToolOutput, String> {
@@ -632,9 +740,8 @@ struct Frac {
     d: i128,
 }
 
-fn gcd(mut a: i128, mut b: i128) -> i128 {
-    a = a.abs();
-    b = b.abs();
+fn gcd(a: u128, b: u128) -> u128 {
+    let (mut a, mut b) = (a, b);
     while b != 0 {
         (a, b) = (b, a % b);
     }
@@ -643,14 +750,17 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
 
 impl Frac {
     fn new(n: i128, d: i128) -> Option<Frac> {
-        if d == 0 {
+        // i128::MIN has no positive twin, so it is refused: every kept value can be negated and measured safely.
+        if d == 0 || n == i128::MIN || d == i128::MIN {
             return None;
         }
-        let g = gcd(n, d).max(1);
-        let s = if d < 0 { -1 } else { 1 };
+        let g = i128::try_from(gcd(n.unsigned_abs(), d.unsigned_abs()))
+            .ok()?
+            .max(1);
+        let s: i128 = if d < 0 { -1 } else { 1 };
         Some(Frac {
-            n: s * (n / g),
-            d: s * (d / g),
+            n: s.checked_mul(n / g)?,
+            d: s.checked_mul(d / g)?,
         })
     }
     fn add(self, o: Frac) -> Option<Frac> {
@@ -701,7 +811,7 @@ struct Calc<'a> {
 }
 
 const BAD: &str = "Onyx Studio couldn't read that sum. Use numbers, + - * / ^ and brackets.";
-const BIG: &str = "That sum involves numbers too big (or a division by zero).";
+const BIG: &str = "That number is too large.";
 
 impl Calc<'_> {
     fn peek(&mut self) -> Option<char> {
@@ -742,6 +852,9 @@ impl Calc<'_> {
             };
             self.at += 1;
             let r = self.unary(depth)?;
+            if div && r.n == 0 {
+                return Err("You can't divide by zero.".into());
+            }
             v = (if div { v.div(r) } else { v.mul(r) }).ok_or(BIG)?;
         }
         Ok(v)
@@ -764,8 +877,11 @@ impl Calc<'_> {
         if self.peek() == Some('^') {
             self.at += 1;
             let e = self.unary(depth + 1)?;
-            if e.d != 1 || e.n.abs() > 1000 {
+            if e.d != 1 || e.n.unsigned_abs() > 1000 {
                 return Err("Powers must be whole numbers up to 1000.".into());
+            }
+            if base.n == 0 && e.n < 0 {
+                return Err("You can't divide by zero.".into());
             }
             return base.pow(e.n).ok_or_else(|| BIG.to_string());
         }
@@ -872,6 +988,7 @@ mod tests {
             id: "c1".into(),
             name: name.into(),
             arguments: args.to_string(),
+            thought_signature: None,
         }
     }
 
@@ -1070,6 +1187,7 @@ mod tests {
             id: "x".into(),
             name: "calculator".into(),
             arguments: "{oops".into(),
+            thought_signature: None,
         };
         assert!(prepare(&bad, &s).is_err());
     }
@@ -1161,6 +1279,50 @@ mod tests {
     }
 
     #[test]
+    fn numbers_that_would_overflow_get_a_plain_answer() {
+        // -2^127 is i128::MIN, which can't be negated or measured safely.
+        for sum in ["(-2)^127", "(-2)^127/3", "-2^127", "0-(2^127)"] {
+            let r = calculate(sum);
+            assert_eq!(r, Err("That number is too large.".to_string()), "{sum}");
+        }
+        assert!(calculate("2^126").is_ok());
+        assert_eq!(calculate("1/0"), Err("You can't divide by zero.".to_string()));
+        assert_eq!(calculate("0^-1"), Err("You can't divide by zero.".to_string()));
+    }
+
+    #[test]
+    fn windows_network_share_paths_lose_only_the_verbatim_prefix() {
+        assert_eq!(strip_verbatim(r"\\?\UNC\server\share\x"), r"\\server\share\x");
+        assert_eq!(strip_verbatim(r"\\?\C:\Users\a"), r"C:\Users\a");
+        assert_eq!(strip_verbatim("/home/a"), "/home/a");
+    }
+
+    #[test]
+    fn a_picture_that_is_over_the_limit_is_refused_however_the_size_was_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.png");
+        std::fs::write(&p, vec![1u8; 2000]).unwrap();
+        let (bytes, over) = read_text_capped(&p, 1000).unwrap();
+        assert!(over && bytes.len() == 1000);
+        let (bytes, over) = read_text_capped(&p, 2000).unwrap();
+        assert!(!over && bytes.len() == 2000);
+    }
+
+    #[test]
+    fn a_file_that_grows_past_the_limit_is_still_cut_at_the_limit() {
+        let (dir, s) = shared();
+        let p = dir.path().join("docs").join("grown.txt");
+        std::fs::write(&p, "a".repeat(MAX_TEXT_BYTES as usize + 500)).unwrap();
+        let out = read_file(&p.to_string_lossy(), &s.folders).unwrap();
+        assert!(out.text.len() < MAX_TEXT_BYTES as usize + 200);
+        assert!(out.text.contains("[Shortened"));
+        // The size seen up front said "small", but more arrives while reading.
+        let read = read_text_capped(&p, MAX_TEXT_BYTES).unwrap();
+        assert_eq!(read.0.len() as u64, MAX_TEXT_BYTES);
+        assert!(read.1, "reports that more was left");
+    }
+
+    #[test]
     fn the_time_names_the_day_and_zone() {
         let t = current_time_text();
         assert!(t.starts_with("It is ") && t.contains("UTC"));
@@ -1199,7 +1361,7 @@ mod tests {
         let specs = enabled_specs(&on);
         assert_eq!(specs[0].name, "run_python");
         // The card words it, and refuses empty or huge code before anything is asked.
-        let call = |args: &str| ToolCall { id: "k".into(), name: "run_python".into(), arguments: args.into() };
+        let call = |args: &str| ToolCall { id: "k".into(), name: "run_python".into(), arguments: args.into(), thought_signature: None };
         assert!(prepare(&call(r#"{"code":"print(1)"}"#), &on).is_ok());
         assert!(prepare(&call(r#"{"code":"  "}"#), &on).is_err());
         assert!(prepare(&call(r#"{"code":"x"}"#), &off).is_err());
@@ -1207,15 +1369,43 @@ mod tests {
         assert!(prepare(&call(&big), &on).is_err());
         // "Always allow" is refused in core and the card stays open for a real answer.
         let a = Approvals::default();
-        let mut rx = a.ask("c", "k", "run_python");
+        let mut rx = a.ask("c", "k", "run_python", "Run", "{}", None);
         assert!(a.answer("c", "k", Decision::Always).is_err());
         assert!(!a.is_always("c", "run_python"));
         assert!(rx.try_recv().is_err(), "still waiting");
-        a.answer("c", "k", Decision::Once).unwrap();
+        a.answer_from("c", "k", Decision::Once, Some(&"a".repeat(64))).unwrap();
         assert_eq!(rx.try_recv().unwrap(), Decision::Once);
         // Other tools still accept "Always".
-        let _rx2 = a.ask("c", "k2", "calculator");
+        let _rx2 = a.ask("c", "k2", "calculator", "Work out", "{}", None);
         a.answer("c", "k2", Decision::Always).unwrap();
         assert!(a.is_always("c", "calculator"));
+    }
+
+    /// Python runs on the screen that pressed "Allow once": its answer must carry that screen's secret, which is
+    /// handed to the run once. Without one (the `onyx` command, an old screen) the card stays open.
+    #[test]
+    fn allowing_python_needs_the_screen_that_will_run_it() {
+        let a = Approvals::default();
+        let secret = "f".repeat(64);
+        let mut rx = a.ask("c", "k", "run_python", "Run", "{}", None);
+        assert!(a.answer("c", "k", Decision::Once).is_err(), "no screen to run it");
+        assert!(a.answer_from("c", "k", Decision::Once, Some("short")).is_err());
+        assert!(a.answer_from("c", "k", Decision::Once, Some(&"x/".repeat(20))).is_err());
+        assert!(rx.try_recv().is_err(), "the card is still open");
+        assert!(a.take_runner("c", "k").is_none());
+        a.answer_from("c", "k", Decision::Once, Some(&secret)).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Decision::Once);
+        assert_eq!(a.take_runner("c", "k").as_deref(), Some(secret.as_str()));
+        assert!(a.take_runner("c", "k").is_none(), "handed over once");
+        // A second screen that answers late gets an error and its secret is never stored.
+        assert!(a.answer_from("c", "k", Decision::Once, Some(&"e".repeat(64))).is_err());
+        assert!(a.take_runner("c", "k").is_none());
+        // "Don't allow" needs nothing; other tools ignore a secret.
+        let mut rx2 = a.ask("c", "k2", "run_python", "Run", "{}", None);
+        a.answer("c", "k2", Decision::Deny).unwrap();
+        assert_eq!(rx2.try_recv().unwrap(), Decision::Deny);
+        let _rx3 = a.ask("c", "k3", "calculator", "Work out", "{}", None);
+        a.answer_from("c", "k3", Decision::Once, Some(&secret)).unwrap();
+        assert!(a.take_runner("c", "k3").is_none());
     }
 }

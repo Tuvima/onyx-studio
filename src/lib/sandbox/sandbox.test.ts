@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import rustSource from "../../../crates/core/src/sandbox.rs?raw";
 import fetchScript from "../../../scripts/fetch-pyodide.mjs?raw";
-import { BLOCKED_MESSAGE, NETWORK_DOORS, bundledOnlyFetch, lockDown } from "./lockdown";
-import { MAX_OUTPUT_BYTES, PYTHON_PACKAGES, RUN_TIMEOUT_MS, truncateOutput } from "./limits";
+import { BLOCKED_MESSAGE, NETWORK_DOORS, bundledOnlyFetch, capMemory, lockDown } from "./lockdown";
+import { MAX_IMAGES, MAX_MEMORY_BYTES, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, PYTHON_PACKAGES, RUN_TIMEOUT_MS, truncateOutput } from "./limits";
 import { collectOutput, createRunner, mountInput, type PyodideLike, type WorkerScope } from "./runner";
-import { runInSandbox, type WorkerLike } from "./host";
-import type { FromWorker, ToWorker } from "./protocol";
+import { runInSandbox, spawnFrame, type WorkerLike } from "./host";
+import { installRelay, loaderSource, type PageWindow, type PageWorker } from "./frame";
+import type { FromFrame, FromWorker, ToRunner, ToWorker } from "./protocol";
+
+/** Where the bundled Python is on the sandbox's own address (Mac and Linux spelling). */
+const BASE = "onyx-sandbox://localhost/pyodide/";
+const runMsg = (code: string): ToRunner => ({ type: "run", code, files: [], base: BASE });
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 
@@ -46,6 +51,18 @@ describe("network doors", () => {
     }
   });
 
+  it("closes the copies a worker's scope inherits too (Object.getPrototypeOf(self).fetch)", () => {
+    const proto: Record<string, unknown> = {};
+    for (const n of ["fetch", "postMessage", "importScripts"]) Object.defineProperty(proto, n, { value: () => "open", configurable: true, writable: true });
+    const scope = Object.create(proto) as Record<string, unknown>;
+    lockDown(scope, ["postMessage"]);
+    for (const n of ["fetch", "postMessage", "importScripts"]) {
+      expect(() => (scope[n] as () => void)(), n).toThrow();
+      expect(() => (proto[n] as () => void)(), `prototype ${n}`).toThrow();
+      expect(() => Object.defineProperty(proto, n, { value: () => "open" }), n).toThrow();
+    }
+  });
+
   it("can't be opened again by the code", () => {
     const scope = fakeScope();
     lockDown(scope);
@@ -57,17 +74,45 @@ describe("network doors", () => {
     expect(() => (scope.fetch as () => void)()).toThrow(BLOCKED_MESSAGE);
   });
 
-  it("start-up fetch reaches only the app's own bundled Python files", async () => {
-    const real = vi.fn(async () => new Response("x"));
-    const f = bundledOnlyFetch(real, "http://app.local", "/pyodide/");
-    await f("/pyodide/numpy.whl");
-    await f("http://app.local/pyodide/pyodide.asm.wasm");
-    expect(real).toHaveBeenCalledTimes(2);
-    for (const bad of ["https://example.com/pyodide/x", "http://app.local/other.js", "//evil.test/pyodide/x", "http://app.local/pyodide/../secret"]) {
-      await expect(f(bad), bad).rejects.toThrow(BLOCKED_MESSAGE);
+  it("start-up fetch reaches only the app's own bundled Python files, on every platform's address", async () => {
+    for (const base of [BASE, "http://onyx-sandbox.localhost/pyodide/"]) {
+      const real = vi.fn(async () => new Response("x"));
+      const f = bundledOnlyFetch(real, base);
+      await f("/pyodide/numpy.whl");
+      await f("pyodide.asm.wasm");
+      await f(`${base}python_stdlib.zip`);
+      expect(real).toHaveBeenCalledTimes(3);
+      expect(real.mock.calls.map((c) => (c as unknown[])[0])).toEqual([`${base}numpy.whl`, `${base}pyodide.asm.wasm`, `${base}python_stdlib.zip`]);
+      const other = base.replace("onyx-sandbox", "evil");
+      for (const bad of ["https://example.com/pyodide/x", `${base}../sandbox.html`, `${base}%2e%2e/sandbox.html`, "/other.js", "//evil.test/pyodide/x", other, "onyx-sandbox://evil/pyodide/x", "http://user:pw@onyx-sandbox.localhost/pyodide/x", "data:text/plain,x", "blob:null/1"]) {
+        await expect(f(bad), bad).rejects.toThrow(BLOCKED_MESSAGE);
+      }
+      await expect(f("numpy.whl", { method: "POST" })).rejects.toThrow(BLOCKED_MESSAGE);
+      expect(real).toHaveBeenCalledTimes(3);
     }
-    await expect(f("/pyodide/x", { method: "POST" })).rejects.toThrow(BLOCKED_MESSAGE);
-    expect(real).toHaveBeenCalledTimes(2);
+  });
+
+  it("caps Python's memory for good: growing past the limit is refused and the cap can't be removed", () => {
+    const grown: number[] = [];
+    class Memory {
+      buffer = new ArrayBuffer(65536);
+      grow(pages: number) {
+        grown.push(pages);
+        return 1;
+      }
+    }
+    const wasm = { Memory } as unknown as Parameters<typeof capMemory>[0];
+    capMemory(wasm, 4 * 65536);
+    const m = new Memory();
+    expect(m.grow(3)).toBe(1);
+    expect(() => m.grow(4)).toThrow(RangeError);
+    expect(grown).toEqual([3]);
+    expect(() => Object.defineProperty(Memory.prototype, "grow", { value: () => 1 })).toThrow();
+    expect(() => {
+      "use strict";
+      (Memory.prototype as { grow: unknown }).grow = () => 1;
+    }).toThrow();
+    expect(MAX_MEMORY_BYTES).toBe(1024 * 1024 * 1024);
   });
 });
 
@@ -116,7 +161,6 @@ function fakePyodide(onRun: (code: string) => void | Promise<void>) {
 function fakeScope() {
   const posted: FromWorker[] = [];
   const scope = {
-    location: { origin: "http://app.local" },
     fetch: vi.fn(async () => new Response("")),
     postMessage: (m: FromWorker) => void posted.push(m),
   } as unknown as WorkerScope;
@@ -133,14 +177,14 @@ describe("the worker", () => {
     });
     const { scope, posted } = fakeScope();
     const run = createRunner(scope, async () => f.py);
-    await run({ type: "run", code: "print('hello')", files: [] });
+    await run(runMsg("print('hello')"));
     expect(f.events).toEqual(["prelude", "packages", "code"]);
     expect(posted.map((m) => m.type)).toEqual(["started", "result"]);
     const result = (posted[1] as Extract<FromWorker, { type: "result" }>).result;
     expect(result.stdout).toBe("hello\n");
     expect(result.error).toBeNull();
     // Only one run per worker.
-    await run({ type: "run", code: "again", files: [] });
+    await run(runMsg("again"));
     expect(posted).toHaveLength(2);
   });
 
@@ -153,7 +197,7 @@ describe("the worker", () => {
       await scope.fetch("/pyodide/numpy.whl");
       return f.py;
     });
-    await run({ type: "run", code: "1", files: [] });
+    await run(runMsg("1"));
     expect(real).toHaveBeenCalledTimes(1);
   });
 
@@ -162,7 +206,7 @@ describe("the worker", () => {
       throw new Error("Traceback (most recent call last):\nZeroDivisionError: division by zero");
     });
     const { scope, posted } = fakeScope();
-    await createRunner(scope, async () => f.py)({ type: "run", code: "1/0", files: [] });
+    await createRunner(scope, async () => f.py)(runMsg("1/0"));
     const r = (posted[1] as Extract<FromWorker, { type: "result" }>).result;
     expect(r.stderr).toContain("ZeroDivisionError");
     expect(r.error).toBeNull();
@@ -173,7 +217,7 @@ describe("the worker", () => {
       for (let i = 0; i < 5000; i++) f.out("x".repeat(100));
     });
     const { scope, posted } = fakeScope();
-    await createRunner(scope, async () => f.py)({ type: "run", code: "spam", files: [] });
+    await createRunner(scope, async () => f.py)(runMsg("spam"));
     const r = (posted[1] as Extract<FromWorker, { type: "result" }>).result;
     expect(r.stdout).toContain("[Output shortened");
     expect(new TextEncoder().encode(r.stdout.split("\n[Output shortened")[0]).length).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
@@ -183,7 +227,7 @@ describe("the worker", () => {
     const { scope, posted } = fakeScope();
     await createRunner(scope, async () => {
       throw new Error("404");
-    })({ type: "run", code: "1", files: [] });
+    })(runMsg("1"));
     const r = (posted[0] as Extract<FromWorker, { type: "result" }>).result;
     expect(r.error).toMatch(/couldn't start/);
   });
@@ -284,5 +328,183 @@ describe("the screen's side", () => {
     });
     const r = await runInSandbox("x", [], { spawn });
     expect(r.stdout).toContain("[Output shortened: this is the first 16 KB of 100000 bytes.]");
+  });
+});
+
+describe("the worker's limits", () => {
+  it("caps memory before Python starts and leaves out pictures too big to hand back", async () => {
+    const order: string[] = [];
+    class Memory {
+      buffer = new ArrayBuffer(0);
+      grow() {
+        return 0;
+      }
+    }
+    const f = fakePyodide(() => {});
+    f.py.runPython = (code: string) => (code.includes("_onyx_figures") ? () => ({ toJs: () => ["UE5H", "A".repeat(8 * 1024 * 1024)] }) : undefined);
+    const { scope, posted } = fakeScope();
+    (scope as Record<string, unknown>).WebAssembly = { Memory };
+    const original = Memory.prototype.grow;
+    await createRunner(scope, async () => {
+      order.push(Memory.prototype.grow === original ? "uncapped" : "capped");
+      return f.py;
+    })(runMsg("1"));
+    expect(order).toEqual(["capped"]);
+    expect((posted[1] as Extract<FromWorker, { type: "result" }>).result.images).toEqual(["UE5H"]);
+  });
+});
+
+describe("the sandbox frame (the app's side)", () => {
+  const src = "onyx-sandbox://localhost/sandbox.html";
+  const ok = { stdout: "1\n", stderr: "", error: null, images: [], files: [] };
+
+  function setup() {
+    const w = spawnFrame(document, src);
+    const frame = document.querySelector("iframe")!;
+    const sent: unknown[] = [];
+    vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((m: unknown) => void sent.push(m));
+    const got: unknown[] = [];
+    const errors: unknown[] = [];
+    w.onmessage = (e) => got.push(e.data);
+    w.onerror = (e) => errors.push(e);
+    const fromFrame = (data: FromFrame | unknown, source: unknown = frame.contentWindow) => window.dispatchEvent(new MessageEvent("message", { data, source: source as Window }));
+    return { w, frame, sent, got, errors, fromFrame };
+  }
+
+  afterEach(() => document.querySelectorAll("iframe").forEach((f) => f.remove()));
+
+  it("is a hidden iframe with scripts only (anonymous origin) on the sandbox's own address", () => {
+    const { frame, w } = setup();
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("src")).toBe(src);
+    expect(frame.style.display).toBe("none");
+    w.terminate();
+  });
+
+  it("sends the code only once the frame says it is ready, and listens to that frame only", () => {
+    const { w, sent, got, fromFrame } = setup();
+    w.postMessage({ type: "run", code: "print(1)", files: [] });
+    expect(sent).toHaveLength(0);
+    // Another frame or window can't speak for it.
+    const stranger = document.createElement("iframe");
+    document.body.appendChild(stranger);
+    fromFrame({ type: "ready" }, stranger.contentWindow);
+    fromFrame({ type: "result", result: ok }, window);
+    expect(sent).toHaveLength(0);
+    expect(got).toHaveLength(0);
+    fromFrame({ type: "ready" });
+    fromFrame({ type: "ready" });
+    expect(sent).toEqual([{ type: "run", code: "print(1)", files: [] }]);
+    fromFrame({ type: "started" });
+    fromFrame({ type: "result", result: { stdout: 5 } });
+    fromFrame({ type: "result", result: ok });
+    expect(got).toEqual([{ type: "started" }, { type: "result", result: ok }]);
+    w.terminate();
+  });
+
+  it("a worker that couldn't start is an error, and stopping removes the frame and stops listening", () => {
+    const { w, frame, errors, got, fromFrame } = setup();
+    fromFrame({ type: "crashed" });
+    expect(errors).toHaveLength(1);
+    const win = frame.contentWindow;
+    w.terminate();
+    expect(document.contains(frame)).toBe(false);
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "started" }, source: win as Window }));
+    expect(got).toHaveLength(0);
+  });
+});
+
+describe("the sandbox page (inside the frame)", () => {
+  function page() {
+    const parent = {};
+    let listener: ((e: { source: unknown; data: unknown }) => void) | null = null;
+    const win: PageWindow = { parent, location: { href: "onyx-sandbox://localhost/sandbox.html" }, addEventListener: (_t, l) => (listener = l) };
+    const toApp: FromFrame[] = [];
+    const workers: (PageWorker & { got: { m: ToRunner; t: Transferable[] }[] })[] = [];
+    const spawned: string[] = [];
+    const spawn = (url: string) => {
+      spawned.push(url);
+      const w = { onmessage: null, onerror: null, got: [] as { m: ToRunner; t: Transferable[] }[], postMessage: (m: ToRunner, t: Transferable[]) => void w.got.push({ m, t }) };
+      workers.push(w);
+      return w;
+    };
+    installRelay(win, (m) => toApp.push(m), spawn);
+    const send = (data: unknown, source: unknown = parent) => listener!({ source, data });
+    return { toApp, workers, spawned, send };
+  }
+
+  it("says it is ready, takes one request from the app only, and tells the worker where Python is", () => {
+    const { toApp, workers, spawned, send } = page();
+    expect(toApp).toEqual([{ type: "ready" }]);
+    send({ type: "run", code: "x", files: [] }, {});
+    send({ type: "eval", code: "x" });
+    expect(workers).toHaveLength(0);
+    const data = new Uint8Array([1, 2]);
+    send({ type: "run", code: "print(1)", files: [{ path: "a.csv", data }] });
+    send({ type: "run", code: "again", files: [] });
+    expect(workers).toHaveLength(1);
+    expect(spawned[0]).toMatch(/^onyx-sandbox:\/\/localhost\//);
+    // Nothing is sent until the worker says it is listening, and only once.
+    expect(workers[0].got).toHaveLength(0);
+    workers[0].onmessage!({ data: { type: "loaded" } });
+    workers[0].onmessage!({ data: { type: "loaded" } });
+    expect(workers[0].got).toHaveLength(1);
+    expect(workers[0].got[0].m).toEqual({ type: "run", code: "print(1)", files: [{ path: "a.csv", data }], base: "onyx-sandbox://localhost/pyodide/" });
+    expect(workers[0].got[0].t).toEqual([data.buffer]);
+  });
+
+  it("passes back only the worker's two kinds of answer, and a failed start as an error", () => {
+    const { toApp, workers, send } = page();
+    send({ type: "run", code: "1", files: [] });
+    workers[0].onmessage!({ data: { type: "loaded" } });
+    workers[0].onmessage!({ data: { type: "started" } });
+    workers[0].onmessage!({ data: { type: "navigate", to: "https://example.com" } });
+    workers[0].onmessage!({ data: { type: "result", result: { stdout: "", stderr: "", error: null, images: [], files: [] } } });
+    workers[0].onerror!(new Error("x"));
+    workers[0].onmessage!({ data: { type: "failed" } });
+    expect(toApp.map((m) => m.type)).toEqual(["ready", "started", "result", "crashed", "crashed"]);
+  });
+
+  it("starts the real worker through a loader that only imports it from the sandbox's address", () => {
+    const src = loaderSource("onyx-sandbox://localhost/sandbox/worker-1.js");
+    expect(src).toContain(`import("onyx-sandbox://localhost/sandbox/worker-1.js")`);
+    expect(src).toContain("self.importScripts = function () { throw new TypeError(");
+    // A quote in the address can't break out of the string.
+    expect(loaderSource('x");fetch("y')).toContain(`import("x\\");fetch(\\"y")`);
+  });
+});
+
+describe("the screen's own limits", () => {
+  it("a second 'started' can't push the 30 seconds back, and outputs are capped again here", async () => {
+    vi.useFakeTimers();
+    try {
+      let w!: WorkerLike;
+      const spawn = (): WorkerLike => {
+        w = { onmessage: null, onerror: null, terminate: vi.fn(), postMessage: () => w.onmessage?.({ data: { type: "started" } }) };
+        return w;
+      };
+      const p = runInSandbox("while True: pass", [], { spawn });
+      await vi.advanceTimersByTimeAsync(RUN_TIMEOUT_MS - 10);
+      w.onmessage?.({ data: { type: "started" } });
+      await vi.advanceTimersByTimeAsync(20);
+      expect((await p).error).toMatch(/more than 30 seconds/);
+      expect(w.terminate).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+    const many = Array.from({ length: 30 }, (_, i) => ({ name: `f${i}.txt`, data: new Uint8Array(1) }));
+    const spawn2 = (): WorkerLike => {
+      const w2: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        terminate: () => {},
+        postMessage: () => w2.onmessage?.({ data: { type: "result", result: { stdout: "", stderr: "", error: "e".repeat(5000), images: Array(9).fill("UE5H"), files: many } } }),
+      };
+      return w2;
+    };
+    const r = await runInSandbox("x", [], { spawn: spawn2 });
+    expect(r.files).toHaveLength(MAX_OUTPUT_FILES);
+    expect(r.images).toHaveLength(MAX_IMAGES);
+    expect(r.error!.length).toBe(2000);
   });
 });

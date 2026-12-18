@@ -1,6 +1,6 @@
-import { bundledOnlyFetch, lockDown } from "./lockdown";
-import { DATA_DIR, MAX_IMAGES, MAX_OUTPUT_FILE_BYTES, MAX_OUTPUT_FILES, OUT_DIR, PYODIDE_PATH, truncateOutput } from "./limits";
-import type { FromWorker, InputFile, OutputFile, ToWorker, WorkerResult } from "./protocol";
+import { bundledOnlyFetch, capMemory, lockDown } from "./lockdown";
+import { DATA_DIR, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_MEMORY_BYTES, MAX_OUTPUT_FILE_BYTES, MAX_OUTPUT_FILES, OUT_DIR, truncateOutput } from "./limits";
+import type { FromWorker, InputFile, OutputFile, ToRunner, WorkerResult } from "./protocol";
 
 /** The small part of Pyodide the sandbox uses (tests give a fake). */
 export interface PyodideLike {
@@ -28,7 +28,7 @@ export type Loader = (options: { indexURL: string; lockFileURL: string }) => Pro
 export interface WorkerScope extends Record<string, unknown> {
   fetch: (input: string, init?: RequestInit) => Promise<Response>;
   postMessage: (message: unknown, transfer?: Transferable[]) => void;
-  location: { origin: string };
+  WebAssembly?: Parameters<typeof capMemory>[0];
 }
 
 /**
@@ -122,14 +122,18 @@ export function createRunner(scope: WorkerScope, loader: Loader) {
   const answer = (result: WorkerResult) => post({ type: "result", result }, result.files.map((f) => f.data.buffer));
   const failed = (error: string, partial: Partial<WorkerResult> = {}) => answer({ stdout: "", stderr: "", images: [], files: [], ...partial, error });
 
-  return async function onMessage(msg: ToWorker) {
-    if (msg.type !== "run" || used) return;
+  return async function onMessage(msg: ToRunner) {
+    if (msg?.type !== "run" || used) return;
     used = true;
     let py: PyodideLike;
     try {
-      // Start-up may read the app's own bundled Python files and nothing else.
-      Object.defineProperty(scope, "fetch", { value: bundledOnlyFetch(realFetch, scope.location.origin, PYODIDE_PATH), writable: true, configurable: true });
-      py = await loader({ indexURL: `${scope.location.origin}${PYODIDE_PATH}`, lockFileURL: `${scope.location.origin}${PYODIDE_PATH}pyodide-lock.json` });
+      // Python may never use more than its share of memory (before Python exists, so it can't undo it).
+      if (scope.WebAssembly) capMemory(scope.WebAssembly, MAX_MEMORY_BYTES);
+      // Start-up may read the app's own bundled Python files (under `base`, on the sandbox's own address) and
+      // nothing else.
+      const base = String(msg.base);
+      Object.defineProperty(scope, "fetch", { value: bundledOnlyFetch(realFetch, base), writable: true, configurable: true });
+      py = await loader({ indexURL: base, lockFileURL: `${base}pyodide-lock.json` });
       py.runPython(PRELUDE);
       mountInput(py, msg.files);
       py.FS.mkdirTree(OUT_DIR);
@@ -140,8 +144,7 @@ export function createRunner(scope: WorkerScope, loader: Loader) {
     }
     // From here on nothing can leave: every network door throws, and so does the global postMessage, so the
     // code can't send a forged answer. Only `post` above (out of its reach) can.
-    lockDown(scope);
-    Object.defineProperty(scope, "postMessage", { value: () => { throw new Error("Not available in the Python sandbox."); }, writable: false, configurable: false });
+    lockDown(scope, ["postMessage"]);
 
     let stdout = "";
     let stderr = "";
@@ -165,7 +168,8 @@ export function createRunner(scope: WorkerScope, loader: Loader) {
     let files: OutputFile[] = [];
     try {
       const figures = py.runPython(FIGURES) as (limit: number) => { toJs(): string[] };
-      images = figures(MAX_IMAGES).toJs();
+      // A picture too big to hand back is left out (base64 is 4 characters for every 3 bytes).
+      images = figures(MAX_IMAGES).toJs().filter((b) => b.length <= (MAX_IMAGE_BYTES / 3) * 4);
       files = collectOutput(py);
     } catch {
       // Nothing to offer; the text still goes back.

@@ -20,9 +20,9 @@ use std::time::Duration;
 
 /// Wall-clock limit for the code itself (the worker is stopped after this).
 pub const RUN_SECONDS: u64 = 30;
-/// How long the PC waits for the screen in all: starting Python (the first time can take a while), the code,
-/// and sending back the result. A closed or frozen screen ends the call after this.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the PC waits for the screen in all: copying the folder in, starting Python (up to 90 s the first
+/// time), the code (30 s) and sending back the result. A closed or frozen screen ends the call after this.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 /// The most text of output handed to the AI.
 pub const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 /// The most the picked folder may hold in all (what is copied into the sandbox).
@@ -44,6 +44,9 @@ pub struct SandboxRequest {
     pub code: String,
     /// True when the person picked a folder for this chat (the screen then asks for its files).
     pub has_folder: bool,
+    /// SHA-256 (hex) of the secret the screen that pressed "Allow once" sent with its answer. Every screen gets
+    /// this request; only the one that holds the secret runs the code (the others can't, and don't try).
+    pub runner: String,
 }
 
 /// One picture the code made (a PNG), as base64.
@@ -86,7 +89,8 @@ pub struct SandboxFolderInfo {
     pub bytes: u64,
 }
 
-type Waiting = HashMap<(String, String), tokio::sync::oneshot::Sender<SandboxResult>>;
+/// A run waiting for its result: the approving screen's secret, and where the result goes.
+type Waiting = HashMap<(String, String), (String, tokio::sync::oneshot::Sender<SandboxResult>)>;
 type Asker = Arc<dyn Fn(SandboxRequest) + Send + Sync>;
 
 /// The PC's side of the Python sandbox.
@@ -103,12 +107,14 @@ impl SandboxHost {
         *self.asker.lock().unwrap() = Some(f);
     }
 
-    /// Asks the screen to run `code` and waits for the answer (at most `limit`).
+    /// Asks the screen that allowed the card (`runner`, its secret) to run `code` and waits for the answer (at
+    /// most `limit`).
     pub async fn run(
         &self,
         chat_id: &str,
         call_id: &str,
         code: &str,
+        runner: &str,
         limit: Duration,
     ) -> std::result::Result<ToolOutput, String> {
         let Some(asker) = self.asker.lock().unwrap().clone() else {
@@ -121,7 +127,7 @@ impl SandboxHost {
             if w.contains_key(&key) {
                 return Err("That call is already running.".into());
             }
-            w.insert(key.clone(), tx);
+            w.insert(key.clone(), (runner.to_string(), tx));
         }
         // Whatever happens (answer, timeout, the reply stopped), nothing stays registered.
         struct Cleanup<'a>(&'a SandboxHost, (String, String));
@@ -137,6 +143,7 @@ impl SandboxHost {
             call_id: call_id.into(),
             code: code.into(),
             has_folder,
+            runner: runner_id(runner),
         });
         match tokio::time::timeout(limit, rx).await {
             Ok(Ok(result)) => to_output(result),
@@ -149,19 +156,19 @@ impl SandboxHost {
         }
     }
 
-    /// The screen's result for a call that is waiting. Anything else is refused (nothing is stored).
-    pub fn complete(&self, chat_id: &str, call_id: &str, result: SandboxResult) -> Result<()> {
-        let tx = self
-            .waiting
-            .lock()
-            .unwrap()
-            .remove(&(chat_id.to_string(), call_id.to_string()));
-        match tx {
-            Some(tx) => {
-                let _ = tx.send(result);
+    /// The result from the screen that allowed the call (`runner`, its secret). Anything else is refused and
+    /// changes nothing: a result for a call that isn't waiting, or from any other screen or device.
+    pub fn complete(&self, chat_id: &str, call_id: &str, runner: &str, result: SandboxResult) -> Result<()> {
+        let mut w = self.waiting.lock().unwrap();
+        let key = (chat_id.to_string(), call_id.to_string());
+        match w.get(&key) {
+            Some((secret, _)) if same_secret(secret, runner) => {
+                if let Some((_, tx)) = w.remove(&key) {
+                    let _ = tx.send(result);
+                }
                 Ok(())
             }
-            None => Err(OnyxError::NotFound(
+            _ => Err(OnyxError::NotFound(
                 "No Python run is waiting for that result.".into(),
             )),
         }
@@ -198,9 +205,16 @@ impl SandboxHost {
         p.map(|p| folder_info(&p)).transpose()
     }
 
-    /// The files to copy into the sandbox for a call that is waiting. Read-only on disk, links are not followed.
-    pub fn input_files(&self, chat_id: &str, call_id: &str) -> Result<Vec<SandboxFile>> {
-        if !self.is_waiting(chat_id, call_id) {
+    /// The files to copy into the sandbox for a call that is waiting, for the screen that allowed it (`runner`,
+    /// its secret) and no one else. Read-only on disk, links are not followed.
+    pub fn input_files(&self, chat_id: &str, call_id: &str, runner: &str) -> Result<Vec<SandboxFile>> {
+        let allowed = self
+            .waiting
+            .lock()
+            .unwrap()
+            .get(&(chat_id.to_string(), call_id.to_string()))
+            .is_some_and(|(secret, _)| same_secret(secret, runner));
+        if !allowed {
             return Err(OnyxError::NotFound(
                 "No Python run is waiting for files.".into(),
             ));
@@ -275,6 +289,18 @@ fn scan(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// What every screen is told about who runs a call: the SHA-256 of the approving screen's secret (hex). The
+/// secret itself never leaves the PC again, so a screen that only sees the request can't answer for it.
+pub fn runner_id(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
+
+/// Compares two secrets without stopping at the first difference.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Cuts `s` to at most `max` bytes at a character boundary. `Some(original length)` when it was cut.
@@ -422,37 +448,53 @@ mod tests {
         assert!(scan(d.path()).is_err());
     }
 
+    const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
     #[tokio::test]
     async fn a_run_waits_for_its_result_and_nothing_else_can_answer() {
         let host = Arc::new(SandboxHost::default());
         let h = host.clone();
         host.set_asker(Arc::new(move |req| {
+            // Every screen sees who runs it, never the secret itself.
+            assert_eq!(req.runner, runner_id(SECRET));
+            assert!(!req.runner.contains(SECRET));
             let h = h.clone();
             tokio::spawn(async move {
-                h.complete(&req.chat_id, &req.call_id, SandboxResult { stdout: "42".into(), ..Default::default() }).unwrap();
+                // Another screen or device can't answer for the one that allowed it, nor read its folder.
+                assert!(h.complete(&req.chat_id, &req.call_id, OTHER, SandboxResult { stdout: "forged".into(), ..Default::default() }).is_err());
+                assert!(h.complete(&req.chat_id, &req.call_id, &req.runner, SandboxResult::default()).is_err());
+                assert!(h.input_files(&req.chat_id, &req.call_id, OTHER).is_err());
+                h.complete(&req.chat_id, &req.call_id, SECRET, SandboxResult { stdout: "42".into(), ..Default::default() }).unwrap();
             });
         }));
-        let out = host.run("c", "k", "print(42)", Duration::from_secs(5)).await.unwrap();
+        let out = host.run("c", "k", "print(42)", SECRET, Duration::from_secs(5)).await.unwrap();
         assert_eq!(out.text, "42");
         // Already answered: a second answer, or one for a call that never ran, is refused.
-        assert!(host.complete("c", "k", SandboxResult::default()).is_err());
-        assert!(host.complete("c", "other", SandboxResult::default()).is_err());
-        assert!(host.input_files("c", "k").is_err());
+        assert!(host.complete("c", "k", SECRET, SandboxResult::default()).is_err());
+        assert!(host.complete("c", "other", SECRET, SandboxResult::default()).is_err());
+        assert!(host.input_files("c", "k", SECRET).is_err());
     }
 
     #[tokio::test]
     async fn a_closed_screen_cannot_hang_the_reply() {
         let host = SandboxHost::default();
         host.set_asker(Arc::new(|_| {}));
-        let e = host.run("c", "k", "while True: pass", Duration::from_millis(50)).await.unwrap_err();
+        let e = host.run("c", "k", "while True: pass", SECRET, Duration::from_millis(50)).await.unwrap_err();
         assert!(e.contains("didn't send back a result"));
         assert!(!host.is_waiting("c", "k"));
+    }
+
+    #[test]
+    fn the_pc_waits_longer_than_the_screen_may_take() {
+        // Starting Python (90 s on the screen) plus the code (30 s) must fit, with room to send the result.
+        assert!(REQUEST_TIMEOUT >= Duration::from_secs(90 + RUN_SECONDS + 20));
     }
 
     #[tokio::test]
     async fn without_a_screen_to_run_it_python_is_not_available() {
         let host = SandboxHost::default();
-        assert!(host.run("c", "k", "1", Duration::from_secs(1)).await.is_err());
+        assert!(host.run("c", "k", "1", SECRET, Duration::from_secs(1)).await.is_err());
     }
 
     #[tokio::test]
@@ -465,13 +507,13 @@ mod tests {
         let h = host.clone();
         host.set_asker(Arc::new(move |req| {
             assert!(req.has_folder);
-            let files = h.input_files(&req.chat_id, &req.call_id).unwrap();
+            let files = h.input_files(&req.chat_id, &req.call_id, SECRET).unwrap();
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].path, "a.txt");
-            h.complete(&req.chat_id, &req.call_id, SandboxResult::default()).unwrap();
+            h.complete(&req.chat_id, &req.call_id, SECRET, SandboxResult::default()).unwrap();
         }));
-        host.run("c", "k", "x", Duration::from_secs(5)).await.unwrap();
-        assert!(host.input_files("c", "k").is_err());
+        host.run("c", "k", "x", SECRET, Duration::from_secs(5)).await.unwrap();
+        assert!(host.input_files("c", "k", SECRET).is_err());
         assert!(host.set_folder("c", None).unwrap().is_none());
         assert!(host.folder("c").unwrap().is_none());
     }

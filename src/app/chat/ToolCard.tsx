@@ -3,7 +3,7 @@ import { Check, ChevronRight, CircleSlash, Download, FolderOpen, Loader2, Triang
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSandboxFolder, getTransportMode, pickFolder, setSandboxFolder } from "../../lib/api";
 import type { ToolDecision, ToolStatus } from "../../lib/api";
-import { useRunOutputs } from "../../lib/sandbox/service";
+import { pythonCodeOf, useRunOutputs } from "../../lib/sandbox/service";
 import { Button } from "../../components/Button";
 import { cx } from "../../components/cx";
 
@@ -38,15 +38,6 @@ function Icon({ status }: { status: ToolStatus }) {
   if (status === "failed") return <TriangleAlert {...p} />;
   if (status === "running") return <Loader2 {...p} className="animate-spin" />;
   return <Wrench {...p} />;
-}
-
-function codeOf(args: string): string {
-  try {
-    const c = (JSON.parse(args) as { code?: unknown }).code;
-    return typeof c === "string" ? c : "";
-  } catch {
-    return "";
-  }
 }
 
 /** The folder the code may read in this chat: none unless the person picks one here. It is copied in read-only. */
@@ -97,8 +88,8 @@ export function ToolCard({ summary, name, args, status, result, server, callId, 
   const [open, setOpen] = useState(false);
   const asking = status === "asking" && !!onAnswer;
   const python = name === "run_python";
-  const code = python ? codeOf(args) : "";
-  const outputs = useRunOutputs(python ? callId : undefined);
+  const code = python ? pythonCodeOf(args) : "";
+  const outputs = useRunOutputs(python ? chatId : undefined, python ? callId : undefined);
   return (
     <div role="group" aria-label={`Tool: ${summary}`} className={cx("flex max-w-[680px] flex-col gap-2.5 rounded-[12px] border bg-stone-900 p-3.5", asking ? "border-ember-500" : "border-stone-800")}>
       <div className="flex flex-wrap items-center gap-2">

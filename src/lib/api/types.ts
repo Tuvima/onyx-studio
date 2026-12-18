@@ -415,6 +415,8 @@ export interface Message {
   parentId?: string | null;
   /** Ids of every version at this spot, oldest first (only present when there is more than one). */
   siblings?: string[];
+  /** A line shown under the answer (for example that the exact answer format was off while tools were on). */
+  note?: string | null;
 }
 
 export interface Chat {
@@ -635,7 +637,9 @@ export interface OsSwitch {
   /** False where this computer can't do it. */
   supported: boolean;
   enabled: boolean;
-  /** Plain words about why it isn't available, when it isn't. */
+  /** Already there without Onyx Studio doing anything (the onyx command from a .deb package): no switch is shown. */
+  builtIn?: boolean;
+  /** Plain words about why it isn't available, when it isn't (or that it is already there). */
   note: string | null;
 }
 
@@ -795,10 +799,13 @@ export interface BenchShare {
 // ---- P34: MCP connections ----
 
 export type McpKind = "stdio" | "http";
-export type McpStatus = "not-checked" | "ready" | "running" | "error";
+export type McpStatus = "not-checked" | "ready" | "running" | "error" | "changed";
 
 export interface McpToolInfo {
+  /** The name shown and used by the AI: letters, digits, `_`, `.` and `-` only. */
   name: string;
+  /** The name the connection itself uses, when `name` had other characters replaced. */
+  originalName?: string | null;
   description: string;
   inputSchema: unknown;
   /** "Allow without asking" for this tool; off means "Ask every time" (the default). */
@@ -821,6 +828,14 @@ export interface McpServer {
   error: string | null;
   /** Exactly what runs (or the address), shown before and after adding. */
   commandLine: string;
+  /** The full text to confirm again: the command plus the names of its secret settings. */
+  confirmLine?: string;
+  /** The saved file no longer matches what you confirmed: the connection is off until you confirm it again. */
+  changedOutside?: boolean;
+  /** Something to check about the address (for example a key in it). */
+  warning?: string | null;
+  /** Tools that were left out when the connection was checked, and why. */
+  toolsNote?: string | null;
 }
 
 export interface McpEnvVar {
@@ -836,8 +851,10 @@ export interface NewMcpServer {
   env: McpEnvVar[];
   url: string;
   token?: string | null;
-  /** The command line the person was shown; it has to match. */
+  /** What the person was shown (the command line, then the names of the secret settings); it has to match. */
   confirmedCommand: string;
+  /** The person typed a setting name that can change which programs run (such as PATH) and ticked the warning. */
+  allowRiskyEnv?: boolean;
 }
 
 /** A connection found in an mcp.json, checked but not added. */
@@ -850,6 +867,12 @@ export interface McpImportCandidate {
   url: string;
   token: string | null;
   commandLine: string;
+  /** What the person confirms: the command line, then the names of the secret settings. */
+  confirmLine?: string;
+  /** Setting names that can change which programs run; they are not imported. */
+  riskyEnv?: string[];
+  /** Something to check about the address (for example a key in it). */
+  warning?: string | null;
   /** Why it can't be added. */
   problem: string | null;
 }
@@ -880,9 +903,6 @@ export interface CompareAnswer {
 export interface CompareOutcome {
   userMessageId: string;
   answers: CompareAnswer[];
-  /** The two models took turns (both are local and don't fit together). */
-  sequential: boolean;
-  note: string | null;
 }
 
 // ---- P37: find and tidy models ----
@@ -1069,6 +1089,8 @@ export interface SandboxRequest {
   code: string;
   /** True when a folder was picked for this chat (its files are fetched with `sandboxInputFiles`). */
   hasFolder: boolean;
+  /** SHA-256 (hex) of the secret of the screen that allowed the card: only that screen runs it. */
+  runner: string;
 }
 
 export interface SandboxFile {
