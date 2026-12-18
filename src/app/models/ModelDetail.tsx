@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ArrowLeft, Check, ChevronDown, Cpu, HardDrive, MemoryStick, MoreHorizontal, Pause } from "lucide-react";
+import { isMobile } from "../../lib/api";
 import type { DriveInfo, HardwareReport } from "../../lib/api";
 import { Badge, Button, Menu, Progress, Select, cx, downloadDetails, formatBytes } from "../../components";
 import { ABILITY_LABELS, FIT_LABELS, SOURCE_LABELS } from "./modelRows";
@@ -155,17 +156,20 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
               {r.state === "loaded" ? "Open chat" : "Start chat"}
             </Button>
             <span className="text-[13px] text-text-secondary">{formatBytes(r.local.size)} on this PC</span>
-            <Menu
-              label={<MoreHorizontal size={18} aria-hidden="true" />}
-              ariaLabel={`More for ${r.name}`}
-              align="right"
-              triggerClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-stone-700 bg-transparent text-stone-200 hover:bg-stone-850"
-              items={[
-                { id: "folder", label: "Open folder", onSelect: onOpenFolder },
-                { id: "delete", label: "Delete", danger: true, onSelect: onDelete },
-              ]}
-              className="ml-auto"
-            />
+            {/* Folders and deleting belong to the PC that holds the models, not to a phone. */}
+            {isMobile() ? null : (
+              <Menu
+                label={<MoreHorizontal size={18} aria-hidden="true" />}
+                ariaLabel={`More for ${r.name}`}
+                align="right"
+                triggerClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-stone-700 bg-transparent text-stone-200 hover:bg-stone-850"
+                items={[
+                  { id: "folder", label: "Open folder", onSelect: onOpenFolder },
+                  { id: "delete", label: "Delete", danger: true, onSelect: onDelete },
+                ]}
+                className="ml-auto"
+              />
+            )}
           </div>
         ) : (
           <div>

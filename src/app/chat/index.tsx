@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { deleteChat, getChat, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import { deleteChat, getChat, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, IncomingPart, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -238,7 +238,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...dropProps}>
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-850 px-5 py-3.5 md:px-7">
+      <header className={isMobile() ? "flex flex-wrap items-center justify-between gap-2 border-b border-stone-850 px-3 py-2" : "flex flex-wrap items-center justify-between gap-3 border-b border-stone-850 px-5 py-3.5 md:px-7"}>
         <div className="flex min-w-0 items-center gap-2">
           {project ? (
             <>

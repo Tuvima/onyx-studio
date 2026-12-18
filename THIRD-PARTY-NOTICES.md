@@ -65,3 +65,12 @@ Added with the screens (chat, projects and shared components):
 | Component | Publisher | Licence | How Onyx Studio gets it |
 | --- | --- | --- | --- |
 | zustand, @tanstack/react-query, react-markdown, remark-gfm, rehype-highlight (with highlight.js, BSD-3-Clause), lucide-react (ISC) | Their respective authors | MIT, ISC or BSD-3-Clause | Built into the app |
+
+Added with the phone apps (Android and iOS):
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| tauri-plugin-barcode-scanner and @tauri-apps/plugin-barcode-scanner | The Tauri Programme within the Commons Conservancy | MIT or Apache-2.0 | Built into the phone apps only; reads the pairing QR code with the camera |
+| qrcode (Rust) | kennytm and contributors | MIT or Apache-2.0 | Built into the app; draws the pairing QR code on the PC's Settings, then Devices |
+| android-native-keyring-store, keyring-core (and the jni and ndk-context crates they use) | Open Source Cooperative, André Puel, Dan Brotsky and contributors | MIT or Apache-2.0 | Built into the Android app only; keeps device keys and cloud keys in the Android Keystore (encrypted, in the app's private storage). On iOS the existing keyring crate uses the iOS Keychain |
+| Android Gradle plugin, Kotlin and AndroidX (from the project Tauri generates) | Google and JetBrains | Apache-2.0 | Used only while building the Android app; AndroidX libraries are included in the APK |

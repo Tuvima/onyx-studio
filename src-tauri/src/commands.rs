@@ -1,38 +1,59 @@
 //! Tauri command wrappers. Each calls one core function (plus the small amount of lookup it needs).
 
+#[cfg(not(client_only))]
 use crate::events::progress_emitter;
+#[cfg(not(client_only))]
 use crate::state::AppState;
+#[cfg(not(client_only))]
 use onyx_core::autoconfig::{self, ConfigModel, ConfigRequest, ServerContext, Settings};
+#[cfg(not(client_only))]
 use onyx_core::catalog::{self, AddedModel, CatalogModel, CatalogService, LinkInspection, Sources};
 use onyx_core::chat_stream::ChatOptions;
-use onyx_core::chats::{
-    self, Chat, ChatService, ChatSummary, IncomingPart, Message, Project, BASALT_KEY_ACCOUNT,
-};
+#[cfg(not(client_only))]
+use onyx_core::chats::BASALT_KEY_ACCOUNT;
+use onyx_core::chats::{self, Chat, ChatService, ChatSummary, IncomingPart, Message, Project};
+#[cfg(not(client_only))]
 use onyx_core::doctor::{self, DoctorReport};
+#[cfg(not(client_only))]
 use onyx_core::download::{self, DownloadItem, DownloadRequest, LocalModel};
 use onyx_core::hardware::Role;
+#[cfg(not(client_only))]
 use onyx_core::hardware::{self, DriveInfo, HardwareReport};
+#[cfg(not(client_only))]
 use onyx_core::media::{self, FfmpegStatus};
+#[cfg(not(client_only))]
 use onyx_core::metrics::{self, Metrics};
-use onyx_core::paths::{default_locations, Locations};
+use onyx_core::paths::default_locations;
+#[cfg(not(client_only))]
+use onyx_core::paths::Locations;
+#[cfg(not(client_only))]
 use onyx_core::plan::Fit;
+#[cfg(not(client_only))]
 use onyx_core::power::{self, PowerSettings};
 use onyx_core::providers::{CloudModel, ProviderConnection, ProviderKind, ProviderService};
+#[cfg(not(client_only))]
 use onyx_core::recommend::{self, Goal, Recommendation};
-use onyx_core::remote::{
-    self, DeviceInfo, Dispatcher, FoundHost, PairedHost, PairingInfo, RemoteClient, RemoteHost,
-    SharingStatus,
-};
+use onyx_core::remote::{self, FoundHost, PairedHost, RemoteClient};
+#[cfg(not(client_only))]
+use onyx_core::remote::{DeviceInfo, Dispatcher, PairingInfo, RemoteHost, SharingStatus};
+#[cfg(not(client_only))]
 use onyx_core::runtime::{self, InstallStatus};
+#[cfg(not(client_only))]
 use onyx_core::secrets::KeyringStore;
+#[cfg(not(client_only))]
 use onyx_core::secrets::SecretStore;
+#[cfg(not(client_only))]
 use onyx_core::server::{self, ServerStatus, StartParams};
-use onyx_core::{ApiError, OnyxError};
+use onyx_core::ApiError;
+#[cfg(not(client_only))]
+use onyx_core::OnyxError;
+#[cfg(not(client_only))]
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(not(client_only))]
 use tauri::Manager;
 use tauri::{AppHandle, State};
 use tokio_util::sync::CancellationToken;
@@ -43,6 +64,7 @@ pub fn get_app_info() -> Result<onyx_core::app::AppInfo, ApiError> {
     Ok(onyx_core::app::app_info())
 }
 
+#[cfg(not(client_only))]
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ApiError> {
@@ -55,12 +77,14 @@ async fn blocking<T: Send + 'static>(
         })
 }
 
+#[cfg(not(client_only))]
 /// The standard locations, with the models folder the user moved to (if any).
 /// A moved folder is remembered in `config/locations.json` until the setup screens (P4) own this.
 pub(crate) fn current_locations() -> Result<Locations, ApiError> {
     Ok(onyx_core::paths::load_locations()?)
 }
 
+#[cfg(not(client_only))]
 /// The three locations in use (app data, Basalt, models).
 #[tauri::command]
 pub fn get_locations() -> Result<Locations, ApiError> {
@@ -69,12 +93,14 @@ pub fn get_locations() -> Result<Locations, ApiError> {
 
 // ---- P27: install folder ----
 
+#[cfg(not(client_only))]
 /// The folder Onyx Studio was installed in, when its data, engine and models default to living there.
 #[tauri::command]
 pub fn get_install_dir() -> Option<String> {
     onyx_core::paths::install_dir().map(|p| p.display().to_string())
 }
 
+#[cfg(not(client_only))]
 /// Creates and remembers the Basalt and models folders chosen in setup.
 #[tauri::command]
 pub async fn set_locations(
@@ -121,6 +147,7 @@ pub fn save_setup_state(state: serde_json::Value) -> Result<(), ApiError> {
     )?)
 }
 
+#[cfg(not(client_only))]
 /// Opens the system folder picker; returns the chosen folder, or null when cancelled.
 #[tauri::command]
 pub async fn pick_folder(
@@ -143,18 +170,21 @@ pub async fn pick_folder(
     Ok(rx.await.unwrap_or(None))
 }
 
+#[cfg(not(client_only))]
 /// Checks this computer and decides host or client. `min_driver` overrides the default driver minimum.
 #[tauri::command]
 pub async fn get_hardware_report(min_driver: Option<u32>) -> Result<HardwareReport, ApiError> {
     blocking(move || hardware::get_hardware_report(min_driver)).await
 }
 
+#[cfg(not(client_only))]
 /// Lists the drives, fastest first.
 #[tauri::command]
 pub async fn list_drives() -> Result<Vec<DriveInfo>, ApiError> {
     blocking(hardware::list_drives).await
 }
 
+#[cfg(not(client_only))]
 /// Installs Basalt: verify, download, unpack, Python, cuBLAS, health check. Progress arrives as `onyx://progress`.
 #[tauri::command]
 pub async fn install_basalt(app: AppHandle) -> Result<DoctorReport, ApiError> {
@@ -164,6 +194,7 @@ pub async fn install_basalt(app: AppHandle) -> Result<DoctorReport, ApiError> {
     Ok(runtime::install_basalt_with(&locations, uv.as_deref(), &emit).await?)
 }
 
+#[cfg(not(client_only))]
 /// The uv that ships beside the app executable as a Tauri external binary (no target suffix there).
 /// `find_uv` falls back to other places when this file is not present (for example in dev builds).
 fn bundled_uv() -> Option<PathBuf> {
@@ -172,6 +203,7 @@ fn bundled_uv() -> Option<PathBuf> {
     Some(exe.parent()?.join(name))
 }
 
+#[cfg(not(client_only))]
 /// Whether Basalt is installed and its last health check passed.
 #[tauri::command]
 pub fn get_install_status() -> Result<InstallStatus, ApiError> {
@@ -179,6 +211,7 @@ pub fn get_install_status() -> Result<InstallStatus, ApiError> {
     Ok(runtime::get_install_status(&locations.basalt))
 }
 
+#[cfg(not(client_only))]
 /// Runs Basalt's own health check.
 #[tauri::command]
 pub async fn run_doctor() -> Result<DoctorReport, ApiError> {
@@ -186,6 +219,7 @@ pub async fn run_doctor() -> Result<DoctorReport, ApiError> {
     Ok(doctor::run_installed_doctor(&locations).await?)
 }
 
+#[cfg(not(client_only))]
 /// Downloads FFmpeg for video (Windows). Only call this when the user picks video goals.
 #[tauri::command]
 pub async fn install_ffmpeg(app: AppHandle) -> Result<FfmpegStatus, ApiError> {
@@ -200,6 +234,7 @@ pub async fn install_ffmpeg(app: AppHandle) -> Result<FfmpegStatus, ApiError> {
     Ok(media::install_ffmpeg(&dir, &emit).await?)
 }
 
+#[cfg(not(client_only))]
 /// Whether Basalt can load FFmpeg, and what to do if not.
 #[tauri::command]
 pub fn get_ffmpeg_status() -> Result<FfmpegStatus, ApiError> {
@@ -207,6 +242,7 @@ pub fn get_ffmpeg_status() -> Result<FfmpegStatus, ApiError> {
     Ok(media::get_ffmpeg_status(&dir))
 }
 
+#[cfg(not(client_only))]
 fn installed_basalt_dir() -> Result<std::path::PathBuf, ApiError> {
     let locations = current_locations()?;
     runtime::get_install_status(&locations.basalt)
@@ -218,11 +254,14 @@ fn installed_basalt_dir() -> Result<std::path::PathBuf, ApiError> {
 
 // ---------- P17: Basalt updates ----------
 
+#[cfg(not(client_only))]
 /// Only one update or "Go back" runs at a time.
 static UPDATE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(not(client_only))]
 struct UpdateSlot;
 
+#[cfg(not(client_only))]
 impl UpdateSlot {
     fn take() -> Result<Self, ApiError> {
         use std::sync::atomic::Ordering::SeqCst;
@@ -233,23 +272,27 @@ impl UpdateSlot {
     }
 }
 
+#[cfg(not(client_only))]
 impl Drop for UpdateSlot {
     fn drop(&mut self) {
         UPDATE_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
+#[cfg(not(client_only))]
 /// Lets the update code use the same server start path, health check and setup steps as everything else.
 struct LiveUpdateHost {
     app: AppHandle,
 }
 
+#[cfg(not(client_only))]
 impl LiveUpdateHost {
     fn state(&self) -> tauri::State<'_, AppState> {
         self.app.state::<AppState>()
     }
 }
 
+#[cfg(not(client_only))]
 #[async_trait::async_trait]
 impl onyx_core::update::UpdateHost for LiveUpdateHost {
     fn reply_in_progress(&self) -> bool {
@@ -318,17 +361,20 @@ impl onyx_core::update::UpdateHost for LiveUpdateHost {
     }
 }
 
+#[cfg(not(client_only))]
 fn emit_update_state(app: &AppHandle, state: &onyx_core::update::UpdateState) {
     use tauri::Emitter;
     let _ = app.emit("onyx://update", state.clone());
 }
 
+#[cfg(not(client_only))]
 /// What is known about Basalt updates (no network). `applicable` is false on a client.
 #[tauri::command]
 pub fn get_basalt_update_state() -> Result<onyx_core::update::UpdateState, ApiError> {
     Ok(onyx_core::update::get_update_state(&current_locations()?))
 }
 
+#[cfg(not(client_only))]
 /// Looks on GitHub for a newer signed Basalt release.
 #[tauri::command]
 pub async fn check_basalt_update(
@@ -339,6 +385,7 @@ pub async fn check_basalt_update(
     Ok(state)
 }
 
+#[cfg(not(client_only))]
 /// Turns the daily automatic check on or off.
 #[tauri::command]
 pub fn set_basalt_auto_check(
@@ -352,6 +399,7 @@ pub fn set_basalt_auto_check(
     Ok(state)
 }
 
+#[cfg(not(client_only))]
 /// Installs the latest Basalt beside the current one and switches when it works. Progress arrives as
 /// `onyx://progress` with job `update`. A failure comes back as a result, with the old version kept.
 #[tauri::command]
@@ -380,6 +428,7 @@ pub async fn update_basalt(
     Ok(result)
 }
 
+#[cfg(not(client_only))]
 /// Goes back to the previous Basalt version that was kept.
 #[tauri::command]
 pub async fn rollback_basalt(app: AppHandle) -> Result<onyx_core::update::UpdateResult, ApiError> {
@@ -392,6 +441,7 @@ pub async fn rollback_basalt(app: AppHandle) -> Result<onyx_core::update::Update
     Ok(result)
 }
 
+#[cfg(not(client_only))]
 /// The once-a-day check, run from a timer in `lib.rs`.
 pub(crate) async fn daily_update_check(app: &AppHandle) {
     let Ok(loc) = current_locations() else { return };
@@ -409,6 +459,7 @@ pub(crate) async fn daily_update_check(app: &AppHandle) {
 
 // ---------- P5: catalog ----------
 
+#[cfg(not(client_only))]
 pub(crate) fn catalog_service(loc: &Locations) -> Result<CatalogService, ApiError> {
     let basalt_dir = runtime::get_install_status(&loc.basalt).path;
     Ok(CatalogService::new(
@@ -418,16 +469,19 @@ pub(crate) fn catalog_service(loc: &Locations) -> Result<CatalogService, ApiErro
     )?)
 }
 
+#[cfg(not(client_only))]
 pub(crate) async fn load_catalog(loc: &Locations) -> Result<Vec<CatalogModel>, ApiError> {
     Ok(catalog_service(loc)?.get_catalog().await?)
 }
 
+#[cfg(not(client_only))]
 /// The model library: Basalt's list, Onyx picks, community and added models, with their downloads.
 #[tauri::command]
 pub async fn get_catalog() -> Result<Vec<CatalogModel>, ApiError> {
     load_catalog(&current_locations()?).await
 }
 
+#[cfg(not(client_only))]
 /// Looks at a pasted Hugging Face link.
 #[tauri::command]
 pub async fn inspect_link(url: String) -> Result<LinkInspection, ApiError> {
@@ -436,6 +490,7 @@ pub async fn inspect_link(url: String) -> Result<LinkInspection, ApiError> {
         .await?)
 }
 
+#[cfg(not(client_only))]
 /// Adds the model behind a pasted link to "Added by me" (does nothing when the link has no Basalt model).
 #[tauri::command]
 pub async fn add_model_link(url: String) -> Result<LinkInspection, ApiError> {
@@ -453,6 +508,7 @@ pub async fn add_model_link(url: String) -> Result<LinkInspection, ApiError> {
     Ok(found)
 }
 
+#[cfg(not(client_only))]
 /// Checks a Hugging Face token and saves it in the secure store.
 #[tauri::command]
 pub async fn set_hf_token(token: String) -> Result<(), ApiError> {
@@ -461,12 +517,14 @@ pub async fn set_hf_token(token: String) -> Result<(), ApiError> {
         .await?)
 }
 
+#[cfg(not(client_only))]
 /// Whether a Hugging Face token is saved in the secure store (the token itself is never returned).
 #[tauri::command]
 pub fn has_hf_token() -> Result<bool, ApiError> {
     Ok(catalog_service(&current_locations()?)?.has_hf_token())
 }
 
+#[cfg(not(client_only))]
 /// Opens a folder in File Explorer / Finder. Only folders inside Onyx Studio's own locations.
 #[tauri::command]
 pub fn open_folder(app: AppHandle, path: String) -> Result<(), ApiError> {
@@ -489,6 +547,7 @@ pub fn open_folder(app: AppHandle, path: String) -> Result<(), ApiError> {
         .map_err(|e| OnyxError::Invalid(format!("That folder couldn't be opened: {e}")).into())
 }
 
+#[cfg(not(client_only))]
 /// Opens the folder that holds Onyx Studio's and Basalt's logs.
 #[tauri::command]
 pub fn open_logs_folder(app: AppHandle) -> Result<(), ApiError> {
@@ -497,18 +556,21 @@ pub fn open_logs_folder(app: AppHandle) -> Result<(), ApiError> {
     open_folder(app, logs.display().to_string())
 }
 
+#[cfg(not(client_only))]
 /// Removes the saved Hugging Face token.
 #[tauri::command]
 pub fn clear_hf_token() -> Result<(), ApiError> {
     Ok(catalog_service(&current_locations()?)?.clear_hf_token()?)
 }
 
+#[cfg(not(client_only))]
 /// Which model sources are switched on.
 #[tauri::command]
 pub fn get_sources() -> Result<Sources, ApiError> {
     Ok(catalog::get_sources(&current_locations()?.app)?)
 }
 
+#[cfg(not(client_only))]
 /// Switches model sources on or off.
 #[tauri::command]
 pub fn set_sources(sources: Sources) -> Result<(), ApiError> {
@@ -517,6 +579,7 @@ pub fn set_sources(sources: Sources) -> Result<(), ApiError> {
 
 // ---------- P6: downloads ----------
 
+#[cfg(not(client_only))]
 /// Queues a model download (or continues a paused one).
 #[tauri::command]
 pub async fn start_download(
@@ -534,24 +597,28 @@ pub async fn start_download(
     Ok(state.downloads.start_download(req).await?)
 }
 
+#[cfg(not(client_only))]
 /// Pauses a download; it can continue later.
 #[tauri::command]
 pub fn pause_download(state: State<'_, AppState>, id: String) -> Result<(), ApiError> {
     Ok(state.downloads.pause_download(&id)?)
 }
 
+#[cfg(not(client_only))]
 /// Cancels a download and deletes the partial file.
 #[tauri::command]
 pub fn cancel_download(state: State<'_, AppState>, id: String) -> Result<(), ApiError> {
     Ok(state.downloads.cancel_download(&id)?)
 }
 
+#[cfg(not(client_only))]
 /// All downloads and their progress.
 #[tauri::command]
 pub fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadItem>, ApiError> {
     Ok(state.downloads.list_downloads())
 }
 
+#[cfg(not(client_only))]
 pub(crate) async fn local_models(loc: &Locations) -> Result<Vec<LocalModel>, ApiError> {
     let catalog = load_catalog(loc).await.unwrap_or_default();
     let models = loc.models.clone();
@@ -559,12 +626,14 @@ pub(crate) async fn local_models(loc: &Locations) -> Result<Vec<LocalModel>, Api
     blocking(move || download::list_local_models_adopted(&app, &models, &catalog)).await
 }
 
+#[cfg(not(client_only))]
 /// The models on this computer.
 #[tauri::command]
 pub async fn list_local_models() -> Result<Vec<LocalModel>, ApiError> {
     local_models(&current_locations()?).await
 }
 
+#[cfg(not(client_only))]
 /// Deletes a downloaded model from disk.
 #[tauri::command]
 pub async fn delete_model(id: String, confirmed: Option<bool>) -> Result<(), ApiError> {
@@ -576,6 +645,7 @@ pub async fn delete_model(id: String, confirmed: Option<bool>) -> Result<(), Api
         .map_err(Into::into)
 }
 
+#[cfg(not(client_only))]
 /// Moves the models folder, with progress (`onyx://progress`, job `move-models`), and remembers the new place.
 #[tauri::command]
 pub async fn move_models_folder(
@@ -606,9 +676,11 @@ pub async fn move_models_folder(
 
 // ----- P20: cancel a models-folder move -----
 
+#[cfg(not(client_only))]
 /// Set by `cancel_move_models`; read between the files of a running move.
 static MOVE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(not(client_only))]
 /// Stops a running models-folder move. Copies already made are removed; the old folder stays the models folder.
 #[tauri::command]
 pub fn cancel_move_models() {
@@ -617,10 +689,12 @@ pub fn cancel_move_models() {
 
 // ---------- P7: fit and recommendations ----------
 
+#[cfg(not(client_only))]
 async fn hardware_now() -> Result<HardwareReport, ApiError> {
     blocking(|| hardware::get_hardware_report(None)).await
 }
 
+#[cfg(not(client_only))]
 /// How well a model runs on this PC (measured when downloaded, estimated otherwise).
 #[tauri::command]
 pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
@@ -646,6 +720,7 @@ pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
     Ok(recommend::get_fit(model, local.as_ref(), &hw, basalt, &simple).await?)
 }
 
+#[cfg(not(client_only))]
 /// Models that suit this PC and what the user ticked.
 #[tauri::command]
 pub async fn recommend(goals: Vec<Goal>) -> Result<Vec<Recommendation>, ApiError> {
@@ -656,10 +731,12 @@ pub async fn recommend(goals: Vec<Goal>) -> Result<Vec<Recommendation>, ApiError
 
 // ---------- P8: server, settings, power ----------
 
+#[cfg(not(client_only))]
 fn last_model_file(loc: &Locations) -> PathBuf {
     loc.app.join("config").join("last-model.json")
 }
 
+#[cfg(not(client_only))]
 async fn resolve_model(loc: &Locations, model_id: Option<String>) -> Result<ConfigModel, ApiError> {
     let local = local_models(loc).await?;
     let catalog = load_catalog(loc).await.unwrap_or_default();
@@ -684,6 +761,7 @@ async fn resolve_model(loc: &Locations, model_id: Option<String>) -> Result<Conf
     Ok(ConfigModel::from_local(found, entry))
 }
 
+#[cfg(not(client_only))]
 /// Starts the AI with a downloaded model (the last one used when `model_id` is empty). Shared with the tray menu.
 pub(crate) async fn start_server_impl(
     state: &AppState,
@@ -724,6 +802,7 @@ pub(crate) async fn start_server_impl(
     Ok(status)
 }
 
+#[cfg(not(client_only))]
 /// After an update that was checked only by Basalt's health check, watches the first real start:
 /// reaching ready clears the watch, a crash first raises "The new Basalt didn't start. Go back?".
 fn watch_first_start(state: &AppState, app_dir: &std::path::Path) {
@@ -752,6 +831,7 @@ fn watch_first_start(state: &AppState, app_dir: &std::path::Path) {
     });
 }
 
+#[cfg(not(client_only))]
 /// Starts the AI.
 #[tauri::command]
 pub async fn start_server(
@@ -761,18 +841,21 @@ pub async fn start_server(
     start_server_impl(&state, model_id, state.started_by_os).await
 }
 
+#[cfg(not(client_only))]
 /// Stops the AI (politely first).
 #[tauri::command]
 pub async fn stop_server(state: State<'_, AppState>) -> Result<(), ApiError> {
     Ok(state.server.stop_server().await?)
 }
 
+#[cfg(not(client_only))]
 /// Whether the AI is starting, running, asleep or stopped.
 #[tauri::command]
 pub fn get_server_status(state: State<'_, AppState>) -> Result<ServerStatus, ApiError> {
     Ok(state.server.status())
 }
 
+#[cfg(not(client_only))]
 /// The last lines of Basalt's log (at most 500).
 #[tauri::command]
 pub fn get_server_log(
@@ -782,12 +865,14 @@ pub fn get_server_log(
     Ok(state.server.log_tail(lines.unwrap_or(200)))
 }
 
+#[cfg(not(client_only))]
 /// The saved settings.
 #[tauri::command]
 pub fn get_settings() -> Result<Settings, ApiError> {
     Ok(autoconfig::load_settings(&current_locations()?.app)?)
 }
 
+#[cfg(not(client_only))]
 /// Saves the settings.
 #[tauri::command]
 pub fn save_settings(settings: Settings) -> Result<(), ApiError> {
@@ -797,6 +882,7 @@ pub fn save_settings(settings: Settings) -> Result<(), ApiError> {
     )?)
 }
 
+#[cfg(not(client_only))]
 struct ConfigInputs {
     model: ConfigModel,
     hardware: HardwareReport,
@@ -806,6 +892,7 @@ struct ConfigInputs {
     server: ServerContext,
 }
 
+#[cfg(not(client_only))]
 impl ConfigInputs {
     async fn load(loc: &Locations, model_id: Option<String>) -> Result<Self, ApiError> {
         let model = resolve_model(loc, model_id).await?;
@@ -840,6 +927,7 @@ impl ConfigInputs {
     }
 }
 
+#[cfg(not(client_only))]
 /// The guard rail: would these settings run on this PC? Uses Basalt's own memory plan.
 #[tauri::command]
 pub async fn preview_settings(
@@ -850,6 +938,7 @@ pub async fn preview_settings(
     Ok(autoconfig::preview_settings(&inputs.request(&settings)).await?)
 }
 
+#[cfg(not(client_only))]
 /// The Basalt config Onyx Studio would write for the saved settings (shown under "Show details").
 #[tauri::command]
 pub async fn get_basalt_config(model_id: Option<String>) -> Result<serde_json::Value, ApiError> {
@@ -861,12 +950,14 @@ pub async fn get_basalt_config(model_id: Option<String>) -> Result<serde_json::V
         .0)
 }
 
+#[cfg(not(client_only))]
 /// The saved power settings.
 #[tauri::command]
 pub fn get_power_settings() -> Result<PowerSettings, ApiError> {
     Ok(power::load_power(&current_locations()?.app)?)
 }
 
+#[cfg(not(client_only))]
 /// Saves the power settings and turns start-with-the-computer on or off.
 #[tauri::command]
 pub fn save_power_settings(app: AppHandle, settings: PowerSettings) -> Result<(), ApiError> {
@@ -877,6 +968,7 @@ pub fn save_power_settings(app: AppHandle, settings: PowerSettings) -> Result<()
 
 // ---------- P9: metrics ----------
 
+#[cfg(not(client_only))]
 pub(crate) async fn get_metrics_impl(state: &AppState) -> Result<Metrics, ApiError> {
     let known = *state.vram_total_mib.lock().unwrap();
     let vram = match known {
@@ -894,6 +986,7 @@ pub(crate) async fn get_metrics_impl(state: &AppState) -> Result<Metrics, ApiErr
     Ok(metrics::get_metrics(&format!("http://127.0.0.1:{port}"), key.as_deref(), vram).await?)
 }
 
+#[cfg(not(client_only))]
 /// Live numbers from the running AI (speed, memory, context).
 #[tauri::command]
 pub async fn get_metrics(state: State<'_, AppState>) -> Result<Metrics, ApiError> {
@@ -906,6 +999,7 @@ pub async fn get_metrics(state: State<'_, AppState>) -> Result<Metrics, ApiError
 pub struct Services {
     pub chats: Arc<ChatService>,
     pub providers: Arc<ProviderService>,
+    #[cfg(not(client_only))]
     pub remote_host: RemoteHost,
     pub remote_client: RemoteClient,
     /// Stops the task that passes the host's events on to the screens (client mode).
@@ -916,6 +1010,7 @@ fn app_dir() -> Result<PathBuf, ApiError> {
     Ok(default_locations()?.app)
 }
 
+#[cfg(not(client_only))]
 /// Passes commands from other devices to the same functions the screens use. A paired device can: manage
 /// chats and projects (including deleting them), send messages and stop answers, start/stop the AI, read
 /// status, settings, hardware, catalog and metrics, and download, pause or cancel model downloads. Cloud
@@ -925,12 +1020,14 @@ pub struct TauriDispatcher {
     app: AppHandle,
 }
 
+#[cfg(not(client_only))]
 impl TauriDispatcher {
     pub fn new(app: AppHandle) -> Self {
         TauriDispatcher { app }
     }
 }
 
+#[cfg(not(client_only))]
 #[async_trait::async_trait]
 impl Dispatcher for TauriDispatcher {
     async fn call(&self, command: &str, args: Value) -> Result<Value, ApiError> {
@@ -938,6 +1035,7 @@ impl Dispatcher for TauriDispatcher {
     }
 }
 
+#[cfg(not(client_only))]
 fn arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T, ApiError> {
     serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null)).map_err(|_| {
         OnyxError::Invalid(format!(
@@ -947,10 +1045,12 @@ fn arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T, ApiError> {
     })
 }
 
+#[cfg(not(client_only))]
 fn out<T: serde::Serialize>(v: T) -> Result<Value, ApiError> {
     serde_json::to_value(v).map_err(|e| OnyxError::Json(e).into())
 }
 
+#[cfg(not(client_only))]
 /// Runs one command for another device. Arguments use the same camelCase names the screens send.
 pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Value, ApiError> {
     let state = app.state::<AppState>();
@@ -1183,7 +1283,15 @@ pub async fn list_cloud_models(
 
 // ----- host and client -----
 
+/// A phone is always a client: it never runs the AI itself.
+#[cfg(client_only)]
+#[tauri::command]
+pub async fn get_role() -> Result<Role, ApiError> {
+    Ok(Role::Client)
+}
+
 /// This computer's role: what the user chose, or what the hardware check suggests.
+#[cfg(not(client_only))]
 #[tauri::command]
 pub async fn get_role() -> Result<Role, ApiError> {
     let dir = app_dir()?;
@@ -1191,12 +1299,14 @@ pub async fn get_role() -> Result<Role, ApiError> {
     Ok(remote::get_role(&dir, default)?)
 }
 
+#[cfg(not(client_only))]
 /// Saves the role the user chose.
 #[tauri::command]
 pub fn set_role(role: Role) -> Result<(), ApiError> {
     Ok(remote::set_role(&app_dir()?, role)?)
 }
 
+#[cfg(not(client_only))]
 fn sharing_status(app: &AppHandle, restart_ai: bool) -> Result<SharingStatus, ApiError> {
     let services = app.state::<Services>();
     Ok(SharingStatus {
@@ -1208,12 +1318,14 @@ fn sharing_status(app: &AppHandle, restart_ai: bool) -> Result<SharingStatus, Ap
     })
 }
 
+#[cfg(not(client_only))]
 /// Whether other devices may use this PC, and how many are paired.
 #[tauri::command]
 pub fn get_sharing(app: AppHandle) -> Result<SharingStatus, ApiError> {
     sharing_status(&app, false)
 }
 
+#[cfg(not(client_only))]
 /// Turns "Let other devices use this PC" on or off.
 #[tauri::command]
 pub async fn set_sharing(app: AppHandle, enabled: bool) -> Result<SharingStatus, ApiError> {
@@ -1234,6 +1346,7 @@ pub async fn set_sharing(app: AppHandle, enabled: bool) -> Result<SharingStatus,
     sharing_status(&app, was != enabled && running)
 }
 
+#[cfg(not(client_only))]
 /// Turns "Let paired devices use my cloud models (paid)" on or off.
 #[tauri::command]
 pub fn set_devices_cloud(app: AppHandle, allowed: bool) -> Result<SharingStatus, ApiError> {
@@ -1241,6 +1354,7 @@ pub fn set_devices_cloud(app: AppHandle, allowed: bool) -> Result<SharingStatus,
     sharing_status(&app, false)
 }
 
+#[cfg(not(client_only))]
 /// Starts the 6-digit pairing code (valid 5 minutes) and shows the certificate fingerprint.
 #[tauri::command]
 pub fn start_pairing(services: State<'_, Services>) -> Result<PairingInfo, ApiError> {
@@ -1267,6 +1381,20 @@ pub async fn pair_with_host(
         .await?)
 }
 
+/// On a client: pairs with the PC named in a scanned QR code (`onyx://pair?…`). The code inside it is used
+/// only to make the proof; the host must show exactly the certificate fingerprint the QR code carries.
+#[tauri::command]
+pub async fn pair_with_qr(
+    services: State<'_, Services>,
+    text: String,
+    device_name: String,
+) -> Result<PairedHost, ApiError> {
+    Ok(services
+        .remote_client
+        .pair_with_link(&text, &device_name)
+        .await?)
+}
+
 /// On a client: the host this device is paired with.
 #[tauri::command]
 pub fn get_paired_host(services: State<'_, Services>) -> Result<Option<PairedHost>, ApiError> {
@@ -1279,12 +1407,14 @@ pub fn forget_host(services: State<'_, Services>) -> Result<(), ApiError> {
     Ok(services.remote_client.forget_host()?)
 }
 
+#[cfg(not(client_only))]
 /// On the host: the paired devices.
 #[tauri::command]
 pub fn list_devices(services: State<'_, Services>) -> Result<Vec<DeviceInfo>, ApiError> {
     Ok(services.remote_host.list_devices())
 }
 
+#[cfg(not(client_only))]
 /// On the host: unpairs a device at once.
 #[tauri::command]
 pub fn remove_device(services: State<'_, Services>, id: String) -> Result<(), ApiError> {
@@ -1349,6 +1479,7 @@ pub fn remote_events(
 
 // ----- P20: "Test my speed" -----
 
+#[cfg(not(client_only))]
 /// Runs the fixed speed test on the local model and keeps the result (last five). Local only.
 #[tauri::command]
 pub async fn run_speed_test(
@@ -1380,6 +1511,7 @@ pub async fn run_speed_test(
     Ok(result)
 }
 
+#[cfg(not(client_only))]
 /// The last five speed tests, newest first.
 #[tauri::command]
 pub fn get_speed_history() -> Result<Vec<onyx_core::speedtest::SpeedResult>, ApiError> {
@@ -1388,8 +1520,10 @@ pub fn get_speed_history() -> Result<Vec<onyx_core::speedtest::SpeedResult>, Api
 
 // ---------- P29: use the Basalt and models already on this PC ----------
 
+#[cfg(not(client_only))]
 static SCAN_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(not(client_only))]
 /// Looks (never runs anything) for a Basalt and for model packs already on this PC. Bounded to about 2 seconds.
 #[tauri::command]
 pub async fn scan_existing(
@@ -1422,12 +1556,14 @@ pub async fn scan_existing(
     .await
 }
 
+#[cfg(not(client_only))]
 /// Stops a scan that is running.
 #[tauri::command]
 pub fn cancel_scan() {
     SCAN_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(not(client_only))]
 /// Does the folder the person chose already hold a Basalt Onyx Studio could use? Runs nothing.
 #[tauri::command]
 pub fn inspect_engine_folder(
@@ -1439,6 +1575,7 @@ pub fn inspect_engine_folder(
     ))
 }
 
+#[cfg(not(client_only))]
 /// "Use it": runs that Basalt's `--version` and health check and, if it fits, uses it as it is.
 #[tauri::command]
 pub async fn adopt_basalt(path: String) -> Result<onyx_core::discover::AdoptOutcome, ApiError> {
@@ -1451,11 +1588,13 @@ pub async fn adopt_basalt(path: String) -> Result<onyx_core::discover::AdoptOutc
     .await?)
 }
 
+#[cfg(not(client_only))]
 struct LivePreparer {
     app: PathBuf,
     emit: Box<dyn Fn(onyx_core::Progress) + Send + Sync>,
 }
 
+#[cfg(not(client_only))]
 #[async_trait::async_trait]
 impl onyx_core::discover::RuntimePreparer for LivePreparer {
     async fn prepare(&self, dir: &std::path::Path) -> onyx_core::Result<()> {
@@ -1473,6 +1612,7 @@ impl onyx_core::discover::RuntimePreparer for LivePreparer {
     }
 }
 
+#[cfg(not(client_only))]
 /// "Add them": adds the missing Python and cuBLAS into the person's own Basalt folder. `consent` must be true.
 #[tauri::command]
 pub async fn repair_adopted_basalt(
@@ -1505,6 +1645,7 @@ pub async fn repair_adopted_basalt(
     .await?)
 }
 
+#[cfg(not(client_only))]
 /// Model packs in a folder the person chose (not yet added).
 #[tauri::command]
 pub async fn scan_models_folder(
@@ -1518,6 +1659,7 @@ pub async fn scan_models_folder(
     .await
 }
 
+#[cfg(not(client_only))]
 /// "Add them": uses the packs where they are (nothing is copied or moved). `ids` limits which ones.
 #[tauri::command]
 pub async fn adopt_models(
@@ -1538,6 +1680,7 @@ pub async fn adopt_models(
     .map_err(Into::into)
 }
 
+#[cfg(not(client_only))]
 /// Checks an added model against the official pack in the background. Null when the catalog has no checksum for it.
 #[tauri::command]
 pub async fn check_official_model(id: String) -> Result<Option<bool>, ApiError> {

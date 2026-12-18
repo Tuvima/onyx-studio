@@ -5,7 +5,7 @@ dist/
 
 # Rust / Tauri
 src-tauri/target/
-src-tauri/gen/
+src-tauri/gen/schemas/
 
 # Local environment
 .env

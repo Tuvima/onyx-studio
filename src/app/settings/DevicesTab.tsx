@@ -159,7 +159,7 @@ function HostDevices() {
         {!running && on ? <Note>The AI isn't running right now. Other devices can reach it once it starts.</Note> : null}
       </Card>
 
-      <Card title="Add a device" description="On the new device, choose Connect to a PC and type this code. It works once, for five minutes.">
+      <Card title="Add a device" description="On your phone, choose Scan the code and point the camera at the square. On a computer, choose Connect to a PC and type the 6 digits. It works once, for five minutes.">
         {pairing ? (
           <div className="flex flex-col gap-3">
             <p aria-label={`Pairing code ${pairing.code.split("").join(" ")}`} className="m-0 text-[40px] font-bold leading-none tracking-[0.25em] text-stone-50">
@@ -168,6 +168,17 @@ function HostDevices() {
             <p className="m-0 text-[13px] text-text-secondary">
               Expires in {mins}:{String(secondsLeft % 60).padStart(2, "0")}
             </p>
+            {pairing.qrSvg ? (
+              <img
+                src={`data:image/svg+xml;utf8,${encodeURIComponent(pairing.qrSvg)}`}
+                alt="Pairing QR code. Scan it with Onyx Studio on your phone."
+                width={224}
+                height={224}
+                className="size-56 self-start rounded-lg"
+              />
+            ) : (
+              <p className="m-0 text-[13px] text-text-secondary">A QR code appears here when this PC is on a home network. You can always type the 6 digits instead.</p>
+            )}
             <div className="rounded-[10px] bg-stone-950 px-4 py-3.5">
               <p className="m-0 text-[13px] text-text-secondary">This PC's fingerprint. The new device shows the same letters and numbers; check they match before you continue.</p>
               <p className="m-0 mt-1.5 break-all font-mono text-sm text-stone-50" aria-label="Host certificate fingerprint">

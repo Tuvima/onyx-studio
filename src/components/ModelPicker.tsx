@@ -15,6 +15,7 @@ import {
   onDownload,
   startDownload,
   localModel,
+  isMobile,
 } from "../lib/api";
 import type { Ability, CatalogModel, DownloadItem, FitBadge, ModelRef } from "../lib/api";
 import { Badge } from "./Badge";
@@ -92,8 +93,12 @@ export function ModelPicker({ value, onChange, variant = "header", placeholder =
     setOpen(false);
   }
 
+  // On a phone the list is a sheet from the bottom edge instead of a small popover.
+  const sheet = isMobile();
+
   return (
     <div ref={root} className={cx("relative", variant === "field" && "w-full")}>
+      {open && sheet ? <div aria-hidden="true" className="fixed inset-0 z-20 bg-black/60" onClick={() => setOpen(false)} /> : null}
       <button
         type="button"
         aria-expanded={open}
@@ -124,8 +129,10 @@ export function ModelPicker({ value, onChange, variant = "header", placeholder =
           role="dialog"
           aria-label="Choose a model"
           className={cx(
-            "absolute top-full z-30 mt-2 flex w-[400px] max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-xl border border-stone-700 bg-stone-900 p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]",
-            align === "right" ? "right-0" : "left-0",
+            "z-30 flex flex-col gap-1.5 border border-stone-700 bg-stone-900 p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]",
+            sheet
+              ? "fixed inset-x-0 bottom-0 max-h-[80dvh] overflow-auto rounded-t-2xl border-b-0 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
+              : cx("absolute top-full mt-2 w-[400px] max-w-[calc(100vw-2rem)] rounded-xl", align === "right" ? "right-0" : "left-0"),
           )}
         >
           <div role="tablist" aria-label="Where the model runs" className="flex gap-1 rounded-lg bg-stone-950 p-0.5">

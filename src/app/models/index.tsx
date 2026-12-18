@@ -9,6 +9,8 @@ import {
   getFit,
   getHardwareReport,
   getLocations,
+  getPairedHost,
+  isMobile,
   getServerStatus,
   getSources,
   listDrives,
@@ -84,6 +86,9 @@ export function ModelsPage() {
   const [quick, setQuick] = useState<QuickFilter>({ features: [], fitsOnly: false });
   const [picked, setPicked] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  // Phone: the models live on the paired PC; downloads start there.
+  const phone = isMobile();
+  const paired = useQuery({ queryKey: ["paired-host"], queryFn: getPairedHost, enabled: phone });
   const [packs, setPacks] = useState<Record<string, string>>({});
   const [error, setError] = useState<ShownError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ModelRow | null>(null);
@@ -178,6 +183,23 @@ export function ModelsPage() {
     <EmptyState title="Pick a model" description="Choose one from the list to see what it can do and how well it runs on this PC." />
   );
 
+  if (phone && paired.isSuccess && paired.data === null) {
+    return (
+      <section className="flex flex-col gap-4 p-4">
+        <h1 className="m-0 text-[28px] font-semibold leading-tight text-stone-50">Models</h1>
+        <EmptyState
+          title="Connect to your PC to see models"
+          description="Models are downloaded and run on your PC. Connect to your home Wi-Fi and pair this phone with it to browse them and start downloads."
+          action={
+            <Link to="/connect" className="text-ember-400">
+              Connect to your PC
+            </Link>
+          }
+        />
+      </section>
+    );
+  }
+
   return (
     <section className="flex h-full min-h-0 flex-col min-[900px]:flex-row">
       {/* The list (always on wide screens; the first view on narrow ones) */}
@@ -185,10 +207,12 @@ export function ModelsPage() {
         <header className="flex flex-col gap-3 p-4 pb-2">
           <div className="flex items-center justify-between gap-3">
             <h1 className="m-0 text-[24px] font-semibold leading-tight text-stone-50">Models</h1>
-            <Link to="/settings?tab=sources" className="inline-flex min-h-9 items-center gap-1.5 text-[13px] text-text-secondary no-underline hover:text-stone-50">
-              <Link2 size={14} aria-hidden="true" />
-              Add from a link
-            </Link>
+            {phone ? null : (
+              <Link to="/settings?tab=sources" className="inline-flex min-h-9 items-center gap-1.5 text-[13px] text-text-secondary no-underline hover:text-stone-50">
+                <Link2 size={14} aria-hidden="true" />
+                Add from a link
+              </Link>
+            )}
           </div>
           <div role="tablist" aria-label="Models" className="flex gap-1 rounded-lg bg-stone-900 p-1">
             {(["discover", "mine"] as const).map((t) => (

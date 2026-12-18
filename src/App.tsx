@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
+import { isMobile } from "./lib/api";
+import { PhoneShell } from "./components/PhoneNav";
 import { Sidebar } from "./components/Sidebar";
 import { DownloadToasts } from "./components/Downloads";
 import { ChatPage } from "./app/chat";
@@ -11,6 +13,7 @@ import { SettingsPage } from "./app/settings";
 import { ConnectRoute } from "./app/connect";
 import { EngineBanner } from "./app/launch/EngineBanner";
 import { useFirstLaunch } from "./app/launch/firstLaunch";
+import "./styles/phone.css";
 
 /**
  * App shell: navigation beside (or above, on narrow screens) the current screen, the engine-install banner,
@@ -24,6 +27,11 @@ export default function App() {
   const navigate = useNavigate();
   const launch = useFirstLaunch();
   const landed = useRef(false);
+  // A phone is always a client: its first launch is Connect (never the engine banner), and it has no Dashboard.
+  const phone = isMobile();
+  useEffect(() => {
+    document.documentElement.classList.toggle("onyx-phone", phone);
+  }, [phone]);
 
   useEffect(() => {
     if (launch.data && !landed.current) {
@@ -39,6 +47,23 @@ export default function App() {
       <Routes>
         <Route path="/connect" element={<ConnectRoute />} />
       </Routes>
+    );
+  }
+
+  if (phone) {
+    return (
+      <PhoneShell>
+        <Routes>
+          <Route path="/" element={<Navigate to="/chat" replace />} />
+          <Route path="/chat" element={<ChatPage />} />
+          <Route path="/chat/:chatId" element={<ChatPage />} />
+          <Route path="/projects/:projectId" element={<ProjectPage />} />
+          <Route path="/models" element={<ModelsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/chat" replace />} />
+        </Routes>
+        <DownloadToasts />
+      </PhoneShell>
     );
   }
 

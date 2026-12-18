@@ -46,6 +46,15 @@ describe("client transport switch", () => {
     expect(invokeMock).toHaveBeenCalledWith("get_paired_host", undefined);
   });
 
+  it("pairs from a scanned code on this device, never through a host", async () => {
+    setTransportMode("remote");
+    invokeMock.mockResolvedValue({ address: "10.0.0.2:47600", fingerprint: "ab", hostName: "PC", deviceName: "Phone" });
+    const { pairWithQr } = await import("./index");
+    await pairWithQr("onyx://pair?host=10.0.0.2&port=47600&fp=" + "ab".repeat(32) + "&code=123456", "Phone");
+    expect(invokeMock.mock.calls[0][0]).toBe("pair_with_qr");
+    expect(invokeMock.mock.calls.some((c) => c[0] === "remote_call")).toBe(false);
+  });
+
   it("stays local without a paired host", async () => {
     invokeMock.mockImplementation(async (cmd: string) => (cmd === "get_role" ? "client" : null));
     expect(await initTransport()).toBe("local");

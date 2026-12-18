@@ -184,6 +184,21 @@ describe("Devices", () => {
     expect(await screen.findByText("482913")).toBeTruthy();
     expect(screen.getByLabelText("Host certificate fingerprint").textContent).toBe("AB12 CD34 EF56 AB12 CD34 EF56 AB12 CD34 EF56 AB12 CD34 EF56 AB12 CD34 EF56 AB12");
     expect(screen.getByText(/Expires in 5:00/)).toBeTruthy();
+    // The same code as a QR code for a phone's camera.
+    const qr = screen.getByRole("img", { name: /Pairing QR code/ }) as HTMLImageElement;
+    expect(qr.src.startsWith("data:image/svg+xml")).toBe(true);
+  });
+
+  it("shows no QR code (only the digits) when this PC's network address is unknown", async () => {
+    const spy = vi.spyOn(api, "startPairing").mockResolvedValue({ code: "111222", expiresInSecs: 300, fingerprint: "ab".repeat(32), uri: null, qrSvg: null });
+    vi.spyOn(api, "getSharing").mockResolvedValue({ enabled: true, port: 47600, devices: 0, allowDevicesCloud: false, restartAi: false });
+    renderWithProviders(<SettingsPage />, "/settings?tab=devices");
+    await userEvent.click(await screen.findByRole("button", { name: "Show a pairing code" }));
+    expect(await screen.findByText("111222")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /Pairing QR code/ })).toBeNull();
+    expect(screen.getByText(/type the 6 digits instead/)).toBeTruthy();
+    spy.mockRestore();
+    vi.restoreAllMocks();
   });
 
   it("keeps cloud models off for paired devices until the owner turns the switch on", async () => {

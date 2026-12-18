@@ -1,14 +1,17 @@
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
+import { isMobile } from "../../lib/api";
 import { cx } from "../../components";
 import { CloudTab } from "./CloudTab";
 import { ComputerTab } from "./ComputerTab";
 import { DevicesTab } from "./DevicesTab";
 import { GeneralTab } from "./GeneralTab";
+import { PhoneTab } from "./PhoneTab";
 import { PowerTab } from "./PowerTab";
 import { SourcesTab } from "./SourcesTab";
 
 export const SETTINGS_TABS = [
+  { id: "phone", label: "This phone" },
   { id: "general", label: "General" },
   { id: "sources", label: "Model sources" },
   { id: "power", label: "When it runs" },
@@ -19,12 +22,22 @@ export const SETTINGS_TABS = [
 
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
-/** The tab named in `?tab=`, or General when it is missing or unknown. */
-export function tabFromParam(param: string | null): SettingsTabId {
-  return SETTINGS_TABS.find((t) => t.id === param)?.id ?? "general";
+/** What a phone can change on its own: the PC it uses and its name, and its own cloud keys. Everything else is on the PC. */
+const PHONE_TABS: SettingsTabId[] = ["phone", "cloud"];
+
+/** The tabs this device shows (a phone shows only its own). */
+export function visibleTabs(phone: boolean = isMobile()) {
+  return SETTINGS_TABS.filter((t) => (phone ? PHONE_TABS.includes(t.id) : t.id !== "phone"));
+}
+
+/** The tab named in `?tab=`, or the first one (General, or This phone on a phone) when it is missing or unknown. */
+export function tabFromParam(param: string | null, phone: boolean = isMobile()): SettingsTabId {
+  const tabs = visibleTabs(phone);
+  return tabs.find((t) => t.id === param)?.id ?? tabs[0].id;
 }
 
 const PANELS: Record<SettingsTabId, () => ReactNode> = {
+  phone: () => <PhoneTab />,
   general: () => <GeneralTab />,
   sources: () => <SourcesTab />,
   power: () => <PowerTab />,
@@ -38,15 +51,16 @@ export function SettingsPage() {
   const [params] = useSearchParams();
   const tab = tabFromParam(params.get("tab"));
   const label = SETTINGS_TABS.find((t) => t.id === tab)?.label ?? "General";
+  const first = visibleTabs()[0].id;
 
   return (
     <section className="flex flex-col gap-5 p-5 md:p-7">
       <header className="flex flex-col gap-1.5">
-        {tab !== "general" ? <span className="text-[13px] text-text-secondary">Settings</span> : null}
-        <h1 className="m-0 text-[28px] font-semibold leading-tight text-stone-50">{tab === "general" ? "Settings" : label}</h1>
+        {tab !== first ? <span className="text-[13px] text-text-secondary">Settings</span> : null}
+        <h1 className="m-0 text-[28px] font-semibold leading-tight text-stone-50">{tab === first ? "Settings" : label}</h1>
       </header>
       <nav aria-label="Settings sections" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
-        {SETTINGS_TABS.map((t) => (
+        {visibleTabs().map((t) => (
           <Link
             key={t.id}
             to={`/settings?tab=${t.id}`}

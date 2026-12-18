@@ -17,7 +17,7 @@ export interface ApiError {
 
 // ---- P1: hardware ----
 
-export type OsFamily = "windows" | "linux" | "macos";
+export type OsFamily = "windows" | "linux" | "macos" | "android" | "ios";
 export type Role = "host" | "limited-host" | "client";
 export type CheckStatus = "ok" | "warn" | "fail";
 export type DriveKind = "nvme" | "ssd" | "hdd" | "network" | "removable" | "unknown";
@@ -480,6 +480,10 @@ export interface PairingInfo {
   code: string;
   expiresInSecs: number;
   fingerprint: string;
+  /** The text inside the pairing QR code (`onyx://pair?…`); null when this PC's network address is unknown. */
+  uri?: string | null;
+  /** The QR code drawn as an SVG picture. */
+  qrSvg?: string | null;
 }
 
 export interface PairedHost {
