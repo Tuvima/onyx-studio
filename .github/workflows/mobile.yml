@@ -65,6 +65,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          # Keep Gradle's downloads between runs: without it every run fetches the Kotlin/Android
+          # plugins from Maven Central again, which sometimes answers "429 Too Many Requests".
+          cache: gradle
+          cache-dependency-path: |
+            src-tauri/gen/android/**/*.gradle*
+            src-tauri/gen/android/**/gradle-wrapper.properties
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         with:
           # The action's default list includes the retired "tools" package, which sdkmanager no longer has.
