@@ -80,7 +80,7 @@ jobs:
           - Macs and other PCs can be **clients**: they use a host on your network, or a cloud model you connect with your own key.
 
           **Which file to download**
-          - Windows: `Onyx.Studio_<version>_x64-setup.exe` (or the `.msi`)
+          - Windows: `Onyx.Studio_<version>_x64-setup.exe`
           - Linux: the `.AppImage` (any distribution) or the `.deb` (Ubuntu, Debian)
           - Mac: `aarch64.dmg` for Apple silicon (M1 and later), `x64.dmg` for Intel Macs
 
@@ -165,10 +165,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           id="${{ needs.create.outputs.id }}"
-          # Every installer must be attached: .msi and .exe (Windows), .AppImage and .deb (Linux), two .dmg (Mac).
+          # Every installer must be attached: .exe (Windows), .AppImage and .deb (Linux), two .dmg (Mac).
           names=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[].name')
           echo "$names"
-          for want in '\.msi$' '-setup\.exe$' '\.AppImage$' '\.deb$' 'aarch64\.dmg$' 'x64\.dmg$'; do
+          for want in '-setup\.exe$' '\.AppImage$' '\.deb$' 'aarch64\.dmg$' 'x64\.dmg$'; do
             echo "$names" | grep -qE -- "$want" || { echo "::error::Missing an installer matching $want; the release stays a hidden draft."; exit 1; }
           done
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url

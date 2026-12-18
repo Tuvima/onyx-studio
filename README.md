@@ -13,7 +13,7 @@
 
 ## Download
 
-Installers for Windows (`.msi` and `.exe`), Linux (`.AppImage` and `.deb`) and macOS (`.dmg`, client only) are on the [Releases page](https://github.com/Tuvima/onyx-studio/releases). They are not code-signed yet:
+Installers for Windows (`.exe`), Linux (`.AppImage` and `.deb`) and macOS (`.dmg`, client only) are on the [Releases page](https://github.com/Tuvima/onyx-studio/releases). They are not code-signed yet:
 
 - **Windows:** SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
 - **macOS:** right-click the app, choose **Open**, then **Open** again.
