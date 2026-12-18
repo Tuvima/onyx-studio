@@ -6,6 +6,7 @@ import { Button, Card, EmptyState, ErrorState, Progress, cx, formatBytes, toShow
 import { getBasaltConfig, getHardwareReport, getMetrics, getServerStatus, onServerStatus, startServer, stopServer } from "../../lib/api";
 import type { HardwareReport, Metrics, ServerStatus } from "../../lib/api";
 import { aliasFrom, baseUrlFor, curlExample, describeState, formatContextShare, formatMib, formatRate, formatSeconds, formatTokensPerSecond, sharePercent, vramSplit, wordsPerSecondNote } from "./format";
+import { BasaltUpdateBanner } from "./BasaltUpdate";
 import { usePageVisible } from "./usePageVisible";
 
 /** Metrics refresh every 1.5 s, and only while the window is visible. */
@@ -89,6 +90,8 @@ export function DashboardPage() {
           />
         ) : null}
       </header>
+
+      <BasaltUpdateBanner />
 
       {status.isError ? <ShownError error={status.error} onRetry={() => void status.refetch()} /> : null}
       {actionError ? (

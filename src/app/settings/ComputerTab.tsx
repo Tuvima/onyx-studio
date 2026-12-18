@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getHardwareReport, getLocations, getRole, getServerLog, openLogsFolder } from "../../lib/api";
 import type { Role } from "../../lib/api";
 import { Badge, Button, Card, Dialog, ErrorState, toShownError } from "../../components";
+import { BasaltUpdateBanner } from "../dashboard/BasaltUpdate";
 import { MoveModelsDialog } from "./MoveModelsDialog";
 
 const ROLE_TEXT: Record<Role, { name: string; text: string }> = {
@@ -63,6 +64,10 @@ export function ComputerTab() {
             </Button>
           }
         />
+      </Card>
+
+      <Card title="Basalt engine" description="The program that runs your AI. New versions bring speed and fixes, and a bad one never replaces a working one.">
+        <BasaltUpdateBanner always />
       </Card>
 
       <Card title="Logs" description="If something isn't working, the last lines of the AI engine's log often say why.">

@@ -468,3 +468,28 @@ export interface FoundHost {
 }
 
 export type TransportMode = "local" | "remote";
+
+// ---- P17: Basalt updates ----
+
+export type UpdateStatus = "up-to-date" | "ready" | "not-tested";
+
+export interface UpdateState {
+  /** This PC runs Basalt itself (false on a client). */
+  applicable: boolean;
+  autoCheck: boolean;
+  current: string | null;
+  latest: string | null;
+  status: UpdateStatus;
+  notes: string | null;
+  notesUrl: string | null;
+  /** The older version kept for "Go back". */
+  previous: string | null;
+  lastChecked: number | null;
+}
+
+export interface UpdateResult {
+  ok: boolean;
+  version: string;
+  message: string;
+  details: string[];
+}

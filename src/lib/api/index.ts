@@ -41,6 +41,8 @@ import type {
   ServerStatus,
   Settings,
   Sources,
+  UpdateResult,
+  UpdateState,
 } from "./types";
 
 export type * from "./types";
@@ -68,6 +70,11 @@ const LOCAL_ONLY = new Set([
   "remote_events",
   "get_locations",
   "set_locations",
+  "get_basalt_update_state",
+  "check_basalt_update",
+  "set_basalt_auto_check",
+  "update_basalt",
+  "rollback_basalt",
   "get_setup_state",
   "save_setup_state",
   "pick_folder",
@@ -257,6 +264,79 @@ export async function runDoctor(): Promise<DoctorReport> {
     return referenceDoctorReport;
   }
   return invoke<DoctorReport>("run_doctor");
+}
+
+// ---- P17: Basalt updates ----
+
+let browserUpdate: UpdateState = {
+  applicable: true,
+  autoCheck: true,
+  current: "0.8.0",
+  latest: "0.9.0",
+  status: "ready",
+  notes: "Faster replies with long conversations, and fixes for image answers.",
+  notesUrl: "https://github.com/jesdga95/basalt/releases/tag/v0.9.0",
+  previous: null,
+  lastChecked: null,
+};
+
+/** What is known about Basalt updates, without going online. Maps to `get_basalt_update_state`. */
+export async function getBasaltUpdateState(): Promise<UpdateState> {
+  if (!isTauri()) {
+    return browserUpdate;
+  }
+  return invoke<UpdateState>("get_basalt_update_state");
+}
+
+/** Looks on GitHub for a newer signed Basalt release. Maps to `check_basalt_update`. */
+export async function checkBasaltUpdate(): Promise<UpdateState> {
+  if (!isTauri()) {
+    return browserUpdate;
+  }
+  return invoke<UpdateState>("check_basalt_update");
+}
+
+/** Turns the daily automatic check on or off. Maps to `set_basalt_auto_check`. */
+export async function setBasaltAutoCheck(enabled: boolean): Promise<UpdateState> {
+  if (!isTauri()) {
+    browserUpdate = { ...browserUpdate, autoCheck: enabled };
+    return browserUpdate;
+  }
+  return invoke<UpdateState>("set_basalt_auto_check", { enabled });
+}
+
+/**
+ * Installs the latest Basalt beside the current one and switches when it works (progress arrives
+ * through `onProgress` with job `update`). A failure is a result with `ok: false`, not an exception.
+ * Maps to `update_basalt`.
+ */
+export async function updateBasalt(allowUntested = false): Promise<UpdateResult> {
+  if (!isTauri()) {
+    const from = browserUpdate.current ?? "0.8.0";
+    const to = browserUpdate.latest ?? from;
+    browserUpdate = { ...browserUpdate, current: to, previous: from, status: "up-to-date" };
+    return { ok: true, version: to, message: `Updated to v${to}.`, details: [] };
+  }
+  return invoke<UpdateResult>("update_basalt", { allowUntested });
+}
+
+/** Goes back to the previous Basalt version that was kept. Maps to `rollback_basalt`. */
+export async function rollbackBasalt(): Promise<UpdateResult> {
+  if (!isTauri()) {
+    const back = browserUpdate.previous ?? "0.8.0";
+    const was = browserUpdate.current ?? back;
+    browserUpdate = { ...browserUpdate, current: back, previous: null, latest: was, status: "ready" };
+    return { ok: true, version: back, message: `Went back to v${back}.`, details: [] };
+  }
+  return invoke<UpdateResult>("rollback_basalt");
+}
+
+/** Subscribes to update state changes (`onyx://update`). Returns an unsubscribe function. */
+export async function onUpdateState(handler: (s: UpdateState) => void): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  return listen<UpdateState>("onyx://update", (event) => handler(event.payload));
 }
 
 // ---- P13: FFmpeg ----
