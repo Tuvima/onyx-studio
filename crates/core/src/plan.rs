@@ -534,7 +534,10 @@ impl PlanSource for BasaltPlans<'_> {
     }
 }
 
-/// Basalt's three ways for cards to work together (`--gpu-mode`), most useful first when the memory check ties.
+/// Basalt's three ways for cards to work together (`gpu-mode`), in the order Onyx Studio recommends them when the
+/// memory check ties. docs/configuration/gpus.md: peer "where one card is much larger or faster", split "for a model
+/// or context that does not fit one card" (it costs a fixed part of every step to cross between cards), and the
+/// server's pool answers several requests at once, each one on a single card.
 pub const GPU_MODES: [&str; 3] = ["peer", "split", "pool"];
 
 /// The name and plain-words meaning of a mode, from what Basalt's documents say about it.
@@ -542,15 +545,15 @@ pub fn mode_words(mode: &str) -> (&'static str, &'static str) {
     match mode {
         "peer" => (
             "Share the work",
-            "Your second card holds and works on part of the model next to the main card, so less of it has to wait in RAM or on the drive. The speed-up helper keeps working.",
+            "Your main card runs the model; the other cards hold and work on the parts that don't fit on it (and help read long prompts), so less of the model waits in RAM. Usually the fastest for one person.",
         ),
         "split" => (
             "Split the model in layers",
-            "The model's layers are divided between the cards, so each card holds a part. The two-step speed-up helpers don't run with a layer split; Basalt uses the plain one.",
+            "The model's layers are divided between the cards, so each card holds a part. Best when the model doesn't fit on one card; every step passes from one card to the next, which costs a little speed.",
         ),
         _ => (
             "A copy on each card",
-            "Each card runs its own copy of the model, so several requests are answered at the same time. Every copy needs memory of its own.",
+            "Each card runs its own whole copy of the model. One answer is no faster, but several requests are answered at the same time. Every card needs room for the whole model.",
         ),
     }
 }
@@ -608,8 +611,13 @@ fn describe_cards(split: &MemorySplit, cards: usize) -> String {
     t
 }
 
-/// Asks the planner about each mode (`--gpu <cards> --gpu-mode <mode> --gpu-plan`) and picks the recommended one:
-/// the best verdict (fits on the cards, then with RAM help), ties going to the order of [`GPU_MODES`].
+/// Asks the planner about each mode and picks the recommended one. Peer and split are planned as Basalt's engine
+/// starts them (`--gpu <cards> --gpu-mode <mode> --gpu-plan`). Pool is the server's mode: the engine's planner does
+/// not take it, and each replica is a single-card engine that needs room for the whole model, so it is planned card
+/// by card (`--gpu <card> --gpu-plan`) and fits only as well as its tightest card.
+///
+/// The recommendation is peer or split, whichever the planner rates better (ties go to peer, Basalt's advice for
+/// one person); pool is recommended only when neither of them can run, since it makes no single answer faster.
 pub async fn preview_gpu_modes(
     src: &dyn PlanSource,
     gpu: &str,
@@ -619,16 +627,22 @@ pub async fn preview_gpu_modes(
     let mut best: Option<(usize, u8)> = None;
     for (i, mode) in GPU_MODES.iter().enumerate() {
         let (title, plain) = mode_words(mode);
-        let planned = src
-            .plan(gpu, &["--gpu-mode".to_string(), mode.to_string()])
-            .await;
+        let planned = if *mode == "pool" {
+            plan_pool(src, gpu).await
+        } else {
+            src.plan(gpu, &["--gpu-mode".to_string(), mode.to_string()])
+                .await
+        };
         let (available, fit, why) = match planned {
             Ok(plan) if plan.verdict != Verdict::No => {
                 let mut fit = fit_from_plan(&plan);
-                if let Some(split) = fit.split.as_mut() {
-                    split.sentence = describe_cards(split, cards);
+                if *mode != "pool" {
+                    if let Some(split) = fit.split.as_mut() {
+                        split.sentence = describe_cards(split, cards);
+                    }
                 }
-                if best.is_none_or(|(_, r)| verdict_rank(plan.verdict) > r) {
+                let counts = *mode != "pool" || best.is_none();
+                if counts && best.is_none_or(|(_, r)| verdict_rank(plan.verdict) > r) {
                     best = Some((i, verdict_rank(plan.verdict)));
                 }
                 (true, Some(fit), String::new())
@@ -658,6 +672,29 @@ pub async fn preview_gpu_modes(
         out[i].recommended = true;
     }
     out
+}
+
+/// A pool planned replica by replica: each card alone. The answer is the tightest card's plan.
+async fn plan_pool(src: &dyn PlanSource, gpu: &str) -> Result<Plan> {
+    let cards: Vec<&str> = gpu.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    if cards.len() < 2 || cards.contains(&"all") {
+        return Err(OnyxError::Invalid(
+            "A copy on each card needs two or more cards.".into(),
+        ));
+    }
+    let mut worst: Option<Plan> = None;
+    for card in cards {
+        let plan = src.plan(card, &[]).await?;
+        let tighter = worst.as_ref().is_none_or(|w| {
+            verdict_rank(plan.verdict) < verdict_rank(w.verdict)
+                || (verdict_rank(plan.verdict) == verdict_rank(w.verdict)
+                    && plan.split.as_ref().map(|s| s.free) < w.split.as_ref().map(|s| s.free))
+        });
+        if tighter {
+            worst = Some(plan);
+        }
+    }
+    worst.ok_or_else(|| OnyxError::Invalid("No cards to check.".into()))
 }
 
 /// What answering several requests at once costs, by the memory planner.
@@ -937,6 +974,7 @@ mod tests {
 mod multi_gpu_tests {
     use super::*;
     use std::sync::Mutex;
+    use serde_json::Value;
 
     const PEER: &str = include_str!("../tests/fixtures/basalt-plan-two-cards-peer.json");
     const PEER_X4: &str = include_str!("../tests/fixtures/basalt-plan-two-cards-peer-x4.json");
@@ -956,7 +994,8 @@ mod multi_gpu_tests {
                 PEER_X4
             } else if extra.iter().any(|a| a == "split") {
                 SPLIT
-            } else if extra.iter().any(|a| a == "pool") {
+            } else if !gpu.contains(',') {
+                // One card alone: what each replica of a pool is planned as.
                 POOL
             } else {
                 PEER
@@ -976,7 +1015,52 @@ mod multi_gpu_tests {
         assert!(p[2].unavailable_why.contains("too big"));
         let asked = src.asked.lock().unwrap();
         assert_eq!(asked[0], "--gpu 0,1 --gpu-mode peer");
-        assert_eq!(asked[2], "--gpu 0,1 --gpu-mode pool");
+        // Basalt's engine planner takes only peer, split and tensor: a pool is planned card by card.
+        assert!(!asked.iter().any(|a| a.contains("pool")), "{asked:?}");
+        assert_eq!(asked[2], "--gpu 0 ");
+    }
+
+    /// Answers every plan with one verdict, or refuses the modes listed.
+    struct Verdicts {
+        multi: &'static str,
+        single: &'static str,
+        refuse: Vec<&'static str>,
+    }
+
+    #[async_trait::async_trait]
+    impl PlanSource for Verdicts {
+        async fn plan(&self, gpu: &str, extra: &[String]) -> Result<Plan> {
+            if self.refuse.iter().any(|m| extra.iter().any(|a| a == m)) {
+                return Err(OnyxError::Tool("gpu-mode: the model does not run it".into()));
+            }
+            let mut text: Value = serde_json::from_str(PEER).unwrap();
+            let v = if gpu.contains(',') { self.multi } else { self.single };
+            text["memory"]["verdict"] = Value::String(v.into());
+            parse_plan(&text.to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pool_is_never_recommended_over_peer_or_split_for_one_person() {
+        // The pool fits better (each card holds every expert) but makes no single answer faster.
+        let src = Verdicts { multi: "ram", single: "fits", refuse: vec![] };
+        let p = preview_gpu_modes(&src, "0,1", 2).await;
+        assert!(p[2].available);
+        assert_eq!(p.iter().map(|m| m.recommended).collect::<Vec<_>>(), [true, false, false]);
+        // Only when neither peer nor split can run is the pool the one to pick.
+        let src = Verdicts { multi: "ram", single: "fits", refuse: vec!["peer", "split"] };
+        let p = preview_gpu_modes(&src, "0,1", 2).await;
+        assert_eq!(p.iter().map(|m| m.recommended).collect::<Vec<_>>(), [false, false, true]);
+        assert!(p[0].unavailable_why.contains("does not run it"));
+    }
+
+    #[test]
+    fn the_layer_split_words_match_basalts_docs() {
+        // Qwen4-35B-A3B's DFlash 2 drafter runs with a layer split (docs/models/qwen4-35b-a3b.md); only `dmtp` doesn't.
+        let (_, split) = mode_words("split");
+        assert!(!split.contains("don't run"), "{split}");
+        assert!(split.contains("doesn't fit on one card"));
+        assert!(mode_words("pool").1.contains("no faster"));
     }
 
     #[tokio::test]

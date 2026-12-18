@@ -143,7 +143,8 @@ impl RouterPlan {
                 self.sleeping
                     .iter()
                     .filter(|s| s.can_run)
-                    .map(|s| (s.id.as_str(), 0)),
+                    // A sleeper loads on the first ready model's card (a card Basalt can run on), ending what is there.
+                    .map(|s| (s.id.as_str(), self.ready.first().map_or(0, |r| r.gpu))),
             )
             .collect()
     }
@@ -256,7 +257,8 @@ pub async fn plan_for_models(
     req_base: &ConfigRequest<'_>,
     models: &[(ConfigModel, String)],
 ) -> Result<(RouterPlan, Vec<Plan>)> {
-    let cards = req_base.hardware.gpus.len().max(1);
+    let card_ids = router_cards(req_base.hardware);
+    let cards = card_ids.len();
     let aliases = unique_aliases(
         &models
             .iter()
@@ -271,7 +273,7 @@ pub async fn plan_for_models(
             ..*req_base
         };
         // The card this model would get if it stays ready; models beyond the cards are planned on card 0.
-        let gpu = if n < cards { n } else { 0 };
+        let gpu = card_ids[if n < cards { n } else { 0 }];
         let (plan, _) = plan_for_settings_on(&req, &gpu.to_string()).await?;
         let size = std::fs::metadata(&m.path).map(|x| x.len()).unwrap_or(0);
         inputs.push(RouterInput {
@@ -284,10 +286,35 @@ pub async fn plan_for_models(
         plans.push(plan);
     }
     let linux = req_base.hardware.os.family == OsFamily::Linux;
-    Ok((
-        plan_router(&inputs, cards, linux, req_base.hardware.ram.available_bytes),
-        plans,
-    ))
+    let mut plan = plan_router(&inputs, cards, linux, req_base.hardware.ram.available_bytes);
+    place_on_cards(&mut plan, &card_ids);
+    Ok((plan, plans))
+}
+
+/// The cards a model can be loaded on, as `nvidia-smi` numbers them: the ones Basalt runs on (a Blackwell main
+/// card, docs/configuration/gpus.md). An older card in the same PC is skipped, never given a model. Card 0 when none
+/// is recognised (the single-model default).
+pub fn router_cards(hardware: &HardwareReport) -> Vec<usize> {
+    let ids: Vec<usize> = crate::hardware::assess_gpus(&hardware.gpus, &hardware.os.arch)
+        .cards
+        .iter()
+        .filter(|c| c.supported)
+        .map(|c| c.index as usize)
+        .collect();
+    if ids.is_empty() {
+        vec![0]
+    } else {
+        ids
+    }
+}
+
+/// Turns the ready models' places (1st, 2nd … usable card) into the card numbers Basalt's `gpu` takes.
+pub fn place_on_cards(plan: &mut RouterPlan, card_ids: &[usize]) {
+    for m in &mut plan.ready {
+        if let Some(id) = card_ids.get(m.gpu) {
+            m.gpu = *id;
+        }
+    }
 }
 
 /// Plans the chosen models and writes the router config for them. `primary` is the model the AI was asked to start

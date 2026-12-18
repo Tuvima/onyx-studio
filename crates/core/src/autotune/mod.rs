@@ -422,6 +422,7 @@ pub fn flags_for(entry: &Value, tunables: &BTreeMap<String, Value>) -> Vec<Strin
         "mmap-experts",
         "gpu",
         "gpu-mode",
+        "gpu-share",
         "ple-io",
         "spec",
         "drafter",
@@ -430,6 +431,21 @@ pub fn flags_for(entry: &Value, tunables: &BTreeMap<String, Value>) -> Vec<Strin
         if let Some(v) = entry.get(k) {
             merged.insert(k.to_string(), v.clone());
         }
+    }
+    // `gpu-mode pool` is the server's: one single-card engine per card. The bench and the engine take only peer,
+    // split and tensor (docs/configuration/gpus.md), so a pool is measured as one of its replicas: the first card.
+    if merged.get("gpu-mode").and_then(Value::as_str) == Some("pool") {
+        merged.remove("gpu-mode");
+        merged.remove("gpu-share");
+        let first = merged
+            .get("gpu")
+            .and_then(Value::as_str)
+            .and_then(|g| g.split(',').next())
+            .filter(|g| !g.trim().is_empty() && *g != "all")
+            .unwrap_or("0")
+            .trim()
+            .to_string();
+        merged.insert("gpu".into(), json!(first));
     }
     for (k, v) in tunables {
         merged.insert(k.clone(), v.clone());
@@ -488,7 +504,7 @@ impl TuneRunner for BenchTuner<'_> {
         for (k, v) in tunables {
             settings.advanced.insert(k.clone(), v.clone());
         }
-        let (gpu, mut extra) = crate::autoconfig::gpu_choice(&settings);
+        let (gpu, mut extra) = crate::autoconfig::planned_gpu(&settings);
         extra.extend(crate::autoconfig::max_running_args(&settings));
         for (k, v) in tunables {
             if matches!(k.as_str(), "spec" | "drafter") {

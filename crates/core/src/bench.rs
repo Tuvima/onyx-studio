@@ -527,36 +527,70 @@ pub async fn run_bench(
 /// Longest one Auto-tune measurement may take.
 const TUNE_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
-/// Arguments for one Auto-tune measurement: `basalt-bench --model <pack> <engine options> [--fixtures <dir>]`.
+/// The decode fixtures Auto-tune runs. Giving `-t` alone skips the prefill depths (`basalt-bench --help`: "giving
+/// one of -p / -t runs only what is given"), so a try measures decode speed only and takes a few minutes.
+pub const TUNE_FIXTURES: &str = "conv,struct,prose";
+
+/// Arguments for one Auto-tune measurement, exactly as `basalt-bench` takes them without `--community`
+/// (`src/program/bench_options.cpp`): `--model <pack> -t conv,struct,prose -o json [--fixtures <dir>] <engine options>`.
+/// `-o json` prints the full detail as one JSON object on stdout; progress goes to stderr. Engine options go last:
+/// any long flag the bench does not know is passed to the engine with the value that follows it.
 pub fn tune_args(model_path: &Path, flags: &[String], fixtures: Option<&Path>) -> Vec<String> {
-    let mut a = vec!["--model".to_string(), model_path.display().to_string()];
-    a.extend(flags.iter().cloned());
+    let mut a = vec![
+        "--model".to_string(),
+        model_path.display().to_string(),
+        "-t".into(),
+        TUNE_FIXTURES.into(),
+        "-o".into(),
+        "json".into(),
+    ];
     if let Some(f) = fixtures {
         a.push("--fixtures".into());
         a.push(f.display().to_string());
     }
+    a.extend(flags.iter().cloned());
     a
 }
 
-/// Finds the decode speed (`decode_tps`) in what the bench printed: a JSON row, or a `decode_tps: 201.4` line.
+/// The decode speed in `basalt-bench -o json` output (`src/program/bench_report.cpp`). Without `--community` the
+/// bench prints no `decode_tps`: each decode request is a `results` entry with `test` `"tg <fixture>"`, `tokens` and
+/// `decode_ms`. The speed is Basalt's own community definition, tokens over decode time summed over the decode
+/// fixtures (token-weighted); the `summary` rows' `tok_s_mean` are the fallback when `results` lack the counts.
 pub fn parse_tune_output(stdout: &str) -> Option<f64> {
-    let mut found = None;
+    let mut report: Option<Value> = None;
     for (i, _) in stdout.match_indices('{') {
         let mut de = serde_json::Deserializer::from_str(&stdout[i..]).into_iter::<Value>();
         if let Some(Ok(v)) = de.next() {
-            if let Some(t) = v["decode_tps"].as_f64() {
-                found = Some(t);
+            if v.get("results").is_some() || v.get("summary").is_some() {
+                report = Some(v);
             }
         }
     }
-    found.or_else(|| {
-        stdout.lines().find_map(|l| {
-            let l = l.trim();
-            let rest = l.strip_prefix("decode_tps")?;
-            rest.trim_start_matches([':', '=', ' ']).split_whitespace().next()?.parse().ok()
-        })
-    })
-    .filter(|t| *t > 0.0)
+    let report = report?;
+    let is_decode = |r: &&Value| r["test"].as_str().is_some_and(|t| t.starts_with("tg "));
+    let (mut tokens, mut ms) = (0.0, 0.0);
+    for r in report["results"].as_array().into_iter().flatten().filter(is_decode) {
+        if let (Some(t), Some(m)) = (r["tokens"].as_f64(), r["decode_ms"].as_f64()) {
+            tokens += t;
+            ms += m;
+        }
+    }
+    let speed = if tokens > 0.0 && ms > 0.0 {
+        tokens / (ms / 1000.0)
+    } else {
+        let rows: Vec<f64> = report["summary"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(is_decode)
+            .filter_map(|r| r["tok_s_mean"].as_f64())
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        rows.iter().sum::<f64>() / rows.len() as f64
+    };
+    Some(speed).filter(|t| t.is_finite() && *t > 0.0)
 }
 
 /// Runs `basalt-bench` once with the given engine options and returns the decode speed. `Ok(None)` when Basalt

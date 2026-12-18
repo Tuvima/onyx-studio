@@ -2494,7 +2494,7 @@ pub async fn preview_gpu_modes(model_id: Option<String>) -> Result<Vec<onyx_core
 pub async fn preview_max_running(requests: u32, model_id: Option<String>) -> Result<onyx_core::plan::ConcurrencyPreview, ApiError> {
     let setup = PlannerSetup::load(model_id).await?;
     let plans = setup.plans();
-    let (gpu, base) = autoconfig::gpu_choice(&setup.settings);
+    let (gpu, base) = autoconfig::planned_gpu(&setup.settings);
     Ok(onyx_core::plan::preview_max_running(&plans, &gpu, &base, requests).await?)
 }
 
@@ -2541,10 +2541,10 @@ pub async fn start_autotune(
             let (config, _) = autoconfig::generate_config(&inputs.request(&setup.settings)).await?;
             let entry = config["models"][0].clone();
             let plans = setup.plans();
-            let (gpu, extra) = autoconfig::gpu_choice(&setup.settings);
+            let (gpu, extra) = autoconfig::planned_gpu(&setup.settings);
             let arch = onyx_core::plan::PlanSource::plan(&plans, &gpu, &extra).await.map(|p| p.arch).unwrap_or_default();
-            let alias = entry["alias"].as_str().unwrap_or("model").to_string();
-            let profile = loc.app.join("expert-profiles").join(format!("{alias}.prof"));
+            // One placement file per model, in Onyx's own folder (the config writer keeps it per model too).
+            let profile = autoconfig::expert_profile_path(&loc.app.join(autoconfig::EXPERT_PROFILES_DIR), &setup.model.id);
             std::fs::create_dir_all(profile.parent().unwrap_or(&loc.app)).map_err(OnyxError::from)?;
             let tuner = onyx_core::autotune::BenchTuner {
                 basalt_dir: &setup.basalt_dir,

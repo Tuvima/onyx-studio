@@ -213,10 +213,46 @@ fn bench_flags_come_from_the_entry_with_tunables_on_top() {
 #[test]
 fn reads_the_speed_from_what_the_bench_printed() {
     use crate::bench::parse_tune_output as p;
+    // The shape `basalt-bench -o json` prints (bench_report.cpp): no `decode_tps` outside --community.
+    let json = r#"{"engine_version":"0.8.0","summary":[{"test":"tg conv","tok_s_mean":190,"tok_s_stddev":0,"accept_pct_mean":70,"draft_len_mean":3}],"results":[{"repetition":1,"test":"tg conv","tok_s":200,"tokens":1200,"decode_ms":6000},{"repetition":1,"test":"tg struct","tok_s":250,"tokens":800,"decode_ms":3200},{"repetition":1,"test":"pp16384","engine_tok_s":9000}]}"#;
+    // Token-weighted over the decode fixtures: 2000 tokens / 9.2 s.
+    let t = p(&format!("{json}\n")).unwrap();
+    assert!((t - 2000.0 / 9.2).abs() < 1e-9, "{t}");
+    // Only the summary: the mean of the decode rows.
     assert_eq!(
-        p("loading\n{\"decode_tps\": 201.4, \"x\": 1}\n"),
-        Some(201.4)
+        p(r#"{"summary":[{"test":"tg conv","tok_s_mean":100},{"test":"tg prose","tok_s_mean":200},{"test":"pp16384","tok_s_mean":9000}]}"#),
+        Some(150.0)
     );
-    assert_eq!(p("decode_tps: 150.5 tok/s"), Some(150.5));
+    // A markdown table or a community-style line is not what Auto-tune asks for.
+    assert_eq!(p("| tg conv | 201 | - | - |\ndecode_tps: 150.5"), None);
     assert_eq!(p("nothing useful"), None);
+}
+
+#[test]
+fn the_bench_command_is_one_basalt_bench_takes_without_community() {
+    let a = crate::bench::tune_args(
+        std::path::Path::new("/m/q.basalt"),
+        &["--kv".into(), "int8".into(), "--mmap-experts".into()],
+        Some(std::path::Path::new("/b/data/bench")),
+    );
+    assert_eq!(
+        a,
+        [
+            "--model", "/m/q.basalt", "-t", "conv,struct,prose", "-o", "json", "--fixtures", "/b/data/bench",
+            "--kv", "int8", "--mmap-experts"
+        ]
+    );
+    // Nothing that needs --community (or is refused without it).
+    assert!(!a.iter().any(|x| x == "--community" || x == "--submitter" || x == "--community-dir"));
+}
+
+#[test]
+fn a_pool_is_measured_as_one_of_its_cards() {
+    // basalt-bench takes peer, split and tensor only; `gpu-mode pool` is the server's.
+    let entry = json!({"gpu": "1,2", "gpu-mode": "pool", "kv": "int8"});
+    let f = flags_for(&entry, &BTreeMap::new());
+    assert_eq!(f, ["--gpu", "1", "--kv", "int8"]);
+    let entry = json!({"gpu": "0,1", "gpu-mode": "peer", "gpu-share": "3,1"});
+    let f = flags_for(&entry, &BTreeMap::new());
+    assert_eq!(f, ["--gpu", "0,1", "--gpu-mode", "peer", "--gpu-share", "3,1"]);
 }

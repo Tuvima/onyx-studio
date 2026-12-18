@@ -1354,20 +1354,24 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_and_expired_codes_are_refused() {
-        let r = rig_with(Some(Duration::from_millis(80))).await;
+        // Long enough that the wrong try (a TLS connection) always lands before the code expires, even on a busy
+        // machine running every test at once; with 80 ms it could arrive late and be answered "expired".
+        let r = rig_with(Some(Duration::from_millis(1500))).await;
         let p = r.host.start_pairing().unwrap();
-        let wrong = if p.code == "000000" {
-            "111111"
-        } else {
-            "000000"
-        };
+        // Every digit shifted by one: always a different code (a random one could be the real one).
+        let wrong: String = p
+            .code
+            .chars()
+            .map(|c| char::from_digit((c.to_digit(10).unwrap() + 1) % 10, 10).unwrap())
+            .collect();
+        assert_ne!(wrong, p.code);
         let e = r
             .client
-            .pair_with_host(&r.addr, wrong, "Phone", None)
+            .pair_with_host(&r.addr, &wrong, "Phone", None)
             .await
             .unwrap_err();
         assert!(e.message().contains("isn't right"), "{e}");
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(Duration::from_millis(1700)).await;
         let e = r
             .client
             .pair_with_host(&r.addr, &p.code, "Phone", None)

@@ -164,6 +164,13 @@ fn p37_change_detection_compares_hashes_and_ignores_what_it_cannot_check() {
         "file removed"
     );
     let changed = |_: &str| Some(remote(&h('b'), 9));
+    // A record without a known hash can't be compared: never a false "new version is out".
+    let mut unknown = rec.clone();
+    unknown.parts[0].sha256 = String::new();
+    assert!(
+        detect_changes(std::slice::from_ref(&unknown), &changed, 5).is_empty(),
+        "no local hash"
+    );
     let found = detect_changes(&[rec], &changed, 5);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].status, UpdateStatus::Available);

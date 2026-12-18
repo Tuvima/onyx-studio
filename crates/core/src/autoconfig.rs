@@ -502,6 +502,25 @@ pub(crate) fn build_entry(
             entry.insert(k.clone(), v.clone());
         }
     }
+    // Settings kept for every model (Advanced, Auto-tune) that this model's engine does not take would stop its start.
+    if !plan.arch.is_empty() {
+        if plan.arch != "qwen4exp" {
+            for k in QWEN4EXP_ONLY {
+                entry.remove(*k);
+            }
+        }
+        if ONE_SLOT_ARCHS.contains(&plan.arch.as_str()) {
+            entry.remove("max-running");
+        }
+    }
+    // Auto-tune's learned placement lives in Onyx's own folder; each model gets its own file there.
+    if let Some(p) = entry.get("expert-profile-save").and_then(Value::as_str) {
+        let p = Path::new(p);
+        if let Some(dir) = p.parent().filter(|d| d.file_name().is_some_and(|n| n == EXPERT_PROFILES_DIR)) {
+            let own = expert_profile_path(dir, &model.id);
+            entry.insert("expert-profile-save".into(), json!(own.display().to_string()));
+        }
+    }
     // Basalt refuses `gpu-mode` unless `gpu` names two or more cards.
     let several = entry
         .get("gpu")
@@ -559,7 +578,7 @@ pub fn user_mmap_choice(settings: &Settings) -> Option<bool> {
 }
 
 pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
-    let (gpu, mut extra) = gpu_choice(req.settings);
+    let (gpu, mut extra) = planned_gpu(req.settings);
     extra.extend(max_running_args(req.settings));
     plan_for_settings_with(req, &gpu, &extra).await
 }
@@ -584,6 +603,53 @@ pub fn gpu_choice(settings: &Settings) -> (String, Vec<String>) {
         _ => Vec::new(),
     };
     (gpu, extra)
+}
+
+/// The cards and options the memory planner is asked about for the person's choice. Like [`gpu_choice`], except
+/// for `gpu-mode pool`: that is the server's mode (one single-card engine per card, each needing room for the whole
+/// model and its own KV), and the engine's `--gpu-plan` takes only peer, split and tensor
+/// (docs/configuration/gpus.md). A pool is planned as one replica, on its first card.
+pub fn planned_gpu(settings: &Settings) -> (String, Vec<String>) {
+    let (gpu, extra) = gpu_choice(settings);
+    if extra.get(1).map(String::as_str) == Some("pool") {
+        let first = if gpu == "all" {
+            "0".to_string()
+        } else {
+            gpu.split(',').next().unwrap_or("0").trim().to_string()
+        };
+        return (first, Vec::new());
+    }
+    (gpu, extra)
+}
+
+/// Settings only Basalt's `qwen4exp` engine (Qwen4-35B-A3B, Flash-Next) takes (`data/flags.toml`,
+/// `models = ["qwen4exp"]`). Basalt stops the start of a model entry that names a flag its model does not have
+/// (docs/configuration/models.md, "Checks at start"), so they are left out of other models' entries.
+pub const QWEN4EXP_ONLY: &[&str] = &[
+    "drafter",
+    "expert-profile-save",
+    "expert-profile-save-every",
+    "adapt-swaps",
+    "peer-adapt-swaps",
+];
+/// Engines that run one slot and take no `max-running` (`data/flags.toml`, `except`; docs/running.md).
+pub const ONE_SLOT_ARCHS: &[&str] = &["ernie55", "glm5next"];
+/// The folder name Auto-tune keeps learned expert placements in (inside the app folder).
+pub const EXPERT_PROFILES_DIR: &str = "expert-profiles";
+
+/// The expert placement file for one model: `<dir>/<model id with only safe characters>.prof`. One file per model,
+/// so two models (or two router entries) never read or overwrite each other's placement.
+pub fn expert_profile_path(dir: &Path, model_id: &str) -> std::path::PathBuf {
+    let mut name: String = model_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect();
+    name = name.trim_matches('.').to_string();
+    if name.is_empty() {
+        name = "model".into();
+    }
+    name.truncate(120);
+    dir.join(format!("{name}.prof"))
 }
 
 /// How many requests the person chose to answer at once (1 to 8, default 1).
@@ -1162,6 +1228,60 @@ mod tests {
         assert_eq!(fit.badge, crate::plan::FitBadge::RamHelp);
         let (cfg, _) = generate_config(&req).await.unwrap();
         assert_eq!(cfg["models"][0]["max-context"], 691_200);
+    }
+
+    #[test]
+    fn auto_tune_settings_never_stop_another_models_start() {
+        // What Auto-tune keeps on a Qwen4 PC: settings only Basalt's qwen4exp engine takes.
+        let mut s = Settings::default();
+        let profiles = std::path::Path::new("/onyx").join(EXPERT_PROFILES_DIR);
+        s.advanced.insert("drafter".into(), json!("dflash2"));
+        s.advanced.insert(
+            "expert-profile-save".into(),
+            json!(expert_profile_path(&profiles, "Qwen4-35B-A3B").display().to_string()),
+        );
+        s.advanced.insert("max-running".into(), json!(2));
+        s.advanced.insert("spec".into(), json!(4));
+        validate_advanced(&s.advanced).unwrap();
+        let hw = hw(DriveKind::Nvme, OsFamily::Windows);
+        let q = build_config(&qwen4(), &hw, &plan(), &s, &always(), &ServerContext::default()).unwrap();
+        let e = &q["models"][0];
+        assert_eq!(e["drafter"], json!("dflash2"));
+        assert_eq!(e["max-running"], json!(2));
+        // Another model of the same engine gets its own placement file, never the first one's.
+        let mut other = qwen4();
+        other.id = "Qwen3.8-Flash-Next".into();
+        let f = build_config(&other, &hw, &plan(), &s, &always(), &ServerContext::default()).unwrap();
+        assert_ne!(f["models"][0]["expert-profile-save"], e["expert-profile-save"]);
+        assert!(f["models"][0]["expert-profile-save"].as_str().unwrap().ends_with("Qwen3.8-Flash-Next.prof"));
+        // A Gemma or GLM entry naming a flag its engine lacks would be refused by Basalt: those keys are left out.
+        for (arch, keeps_slots) in [("gemma4", true), ("glm5next", false)] {
+            let mut p = plan();
+            p.arch = arch.into();
+            let g = build_config(&qwen4(), &hw, &p, &s, &always(), &ServerContext::default()).unwrap();
+            let g = &g["models"][0];
+            for k in QWEN4EXP_ONLY {
+                assert!(g.get(*k).is_none(), "{arch}: {k}");
+            }
+            assert_eq!(g.get("max-running").is_some(), keeps_slots, "{arch}");
+            assert_eq!(g["spec"], json!(4));
+        }
+        // A model id can't climb out of the profiles folder.
+        let p = expert_profile_path(&profiles, "../../etc/x");
+        assert_eq!(p.parent().unwrap(), profiles);
+    }
+
+    #[test]
+    fn a_pool_is_planned_as_one_card() {
+        let mut s = Settings::default();
+        s.advanced.insert("gpu".into(), json!("1,2"));
+        s.advanced.insert("gpu-mode".into(), json!("pool"));
+        // The settings screen still shows the pool…
+        assert_eq!(gpu_choice(&s), ("1,2".to_string(), vec!["--gpu-mode".to_string(), "pool".to_string()]));
+        // …but Basalt's engine planner takes only peer, split and tensor: one replica on its first card.
+        assert_eq!(planned_gpu(&s), ("1".to_string(), vec![]));
+        s.advanced.insert("gpu-mode".into(), json!("peer"));
+        assert_eq!(planned_gpu(&s), gpu_choice(&s));
     }
 
     #[test]

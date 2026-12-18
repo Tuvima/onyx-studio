@@ -350,3 +350,25 @@ async fn p39_the_memory_planner_is_asked_for_each_model_and_the_config_follows_i
     assert!(fit.badge != FitBadge::WontRun);
     assert!(verdict.message.contains("Gemma 4 sleeps"));
 }
+
+#[test]
+fn ready_models_go_only_on_cards_basalt_runs_on() {
+    // Card 0 is an RTX 4090 (sm_89): official Basalt builds refuse it as a main card, so no model is put there.
+    let mut h = hw(3, OsFamily::Windows);
+    h.gpus[0].name = "NVIDIA GeForce RTX 4090".into();
+    h.gpus[0].compute_cap = "8.9".into();
+    let ids = router_cards(&h);
+    assert_eq!(ids, [1, 2]);
+    let inputs = [
+        input("a", FitBadge::FitsGpu, GIB),
+        input("b", FitBadge::FitsGpu, GIB),
+        input("c", FitBadge::FitsGpu, GIB),
+    ];
+    let mut plan = plan_router(&inputs, ids.len(), false, 0);
+    place_on_cards(&mut plan, &ids);
+    assert_eq!(plan.ready.iter().map(|r| r.gpu).collect::<Vec<_>>(), [1, 2]);
+    // The sleeper loads on a usable card too, never on card 0.
+    assert_eq!(plan.config_order(), [("a", 1), ("b", 2), ("c", 1)]);
+    // No card recognised: the single-model default, card 0.
+    assert_eq!(router_cards(&hw(0, OsFamily::Windows)), [0]);
+}
