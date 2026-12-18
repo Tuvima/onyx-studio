@@ -1707,7 +1707,16 @@ impl McpManager {
                     "Check the command first. It has to be shown to you before it can be turned on.".into(),
                 ));
             }
-            recheck(s).map_err(OnyxError::Invalid)?;
+            recheck(s).map_err(|e| {
+                if e.contains("isn't accepted here") {
+                    // A risky setting ticked when it was added can't be re-approved from a changed file.
+                    OnyxError::Invalid(format!(
+                        "{e} This connection was changed outside Onyx Studio, so remove it and add it again by hand."
+                    ))
+                } else {
+                    OnyxError::Invalid(e)
+                }
+            })?;
             s.enabled = true;
             s.error = None;
             // The person confirmed the command, not the tool list: a changed file may have pointed a tool at
@@ -1798,13 +1807,15 @@ impl McpManager {
                 let old: HashMap<_, _> = s
                     .tools
                     .iter()
-                    .map(|t| (t.name.clone(), t.allow_without_asking))
+                    // Keyed by the server's own tool name: cleaned names can shift when the server reorders tools.
+                    .map(|t| (t.original_name.clone().unwrap_or_else(|| t.name.clone()), t.allow_without_asking))
                     .collect();
                 s.tools = fresh
                     .iter()
                     .cloned()
                     .map(|mut t| {
-                        t.allow_without_asking = old.get(&t.name).copied().unwrap_or(false);
+                        let key = t.original_name.clone().unwrap_or_else(|| t.name.clone());
+                        t.allow_without_asking = old.get(&key).copied().unwrap_or(false);
                         t
                     })
                     .collect();
