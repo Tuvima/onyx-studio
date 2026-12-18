@@ -471,11 +471,11 @@ export type TransportMode = "local" | "remote";
 
 // ---- P18: app updates ----
 
-export type UpdateStatus = "upToDate" | "available" | "notSetUp" | "error";
+export type AppUpdateStatus = "upToDate" | "available" | "notSetUp" | "error";
 
 /** What a check for a newer Onyx Studio found. */
 export interface UpdateCheck {
-  status: UpdateStatus;
+  status: AppUpdateStatus;
   version: string | null;
   /** Release notes ("What's new"). */
   notes: string | null;
@@ -487,4 +487,33 @@ export interface UpdateCheck {
 export interface UpdateSettings {
   /** Check for app updates automatically (on start and daily). */
   autoCheck: boolean;
+}
+
+// ---- P17: Basalt updates ----
+
+export type UpdateStatus = "up-to-date" | "ready" | "not-tested";
+
+export interface UpdateState {
+  /** This PC runs Basalt itself (false on a client). */
+  applicable: boolean;
+  autoCheck: boolean;
+  current: string | null;
+  latest: string | null;
+  status: UpdateStatus;
+  notes: string | null;
+  notesUrl: string | null;
+  /** The older version kept for "Go back". */
+  previous: string | null;
+  lastChecked: number | null;
+  /** The new version was checked by Basalt's health check only; its first real start is watched. */
+  unverified: boolean;
+  /** That first start failed: offer to go back. */
+  startFailed: boolean;
+}
+
+export interface UpdateResult {
+  ok: boolean;
+  version: string;
+  message: string;
+  details: string[];
 }

@@ -40,6 +40,9 @@ pub struct Manifest {
     pub commit: String,
     pub min_driver: u32,
     pub assets: Vec<Asset>,
+    /// Release notes, when Basalt's `release.json` carries them (P17 shows them under "What's new").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 impl Manifest {
@@ -594,6 +597,14 @@ pub fn format_unix_utc(secs: u64) -> String {
 
 /// Unpacks `archive` into `<basalt_root>/<version>/` (via a temporary folder) and writes `current.json`.
 pub fn install_archive(archive: &Path, basalt_root: &Path, version: &str) -> Result<PathBuf> {
+    let target = unpack_version(archive, basalt_root, version)?;
+    write_current(basalt_root, version, &target)?;
+    Ok(target)
+}
+
+/// Unpacks `archive` into `<basalt_root>/<version>/` (via a temporary folder) without touching
+/// `current.json`, so an update can be installed beside the running version (P17).
+pub fn unpack_version(archive: &Path, basalt_root: &Path, version: &str) -> Result<PathBuf> {
     if version.is_empty() || version.contains(['/', '\\']) || version.contains("..") {
         return Err(OnyxError::BadRelease(
             "the version name is not safe to use as a folder".into(),
@@ -609,8 +620,97 @@ pub fn install_archive(archive: &Path, basalt_root: &Path, version: &str) -> Res
         std::fs::remove_dir_all(&target)?;
     }
     std::fs::rename(&tmp, &target)?;
-    write_current(basalt_root, version, &target)?;
     Ok(target)
+}
+
+// ---------- versions on disk (P17) ----------
+
+/// A Basalt version such as `0.9.0` (a leading `v` is allowed; `-rc1` style suffixes mark a pre-release).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    pub pre: bool,
+}
+
+impl Version {
+    /// Reads `0.9`, `0.9.1`, `v0.9.1` or `0.9.1-rc1`. Anything else is `None`.
+    pub fn parse(text: &str) -> Option<Version> {
+        let t = text.trim().trim_start_matches('v');
+        let (core, pre) = match t.split_once(['-', '+']) {
+            Some((c, _)) => (c, true),
+            None => (t, false),
+        };
+        let mut it = core.split('.');
+        let major = it.next()?.parse().ok()?;
+        let minor = it.next()?.parse().ok()?;
+        let patch = match it.next() {
+            Some(p) => p.parse().ok()?,
+            None => 0,
+        };
+        if it.next().is_some() {
+            return None;
+        }
+        Some(Version {
+            major,
+            minor,
+            patch,
+            pre,
+        })
+    }
+
+    fn key(&self) -> (u32, u32, u32, bool) {
+        // a pre-release sorts before its release
+        (self.major, self.minor, self.patch, !self.pre)
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+/// Compares two version texts; `None` when either is not a version.
+pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    Some(Version::parse(a)?.cmp(&Version::parse(b)?))
+}
+
+/// The version folders under `basalt_root`, oldest first. Only folders named like a version count.
+pub fn list_installed_versions(basalt_root: &Path) -> Vec<String> {
+    let mut found: Vec<(Version, String)> = std::fs::read_dir(basalt_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            Version::parse(&name).map(|v| (v, name))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Deletes every version folder except those named in `keep`. Returns what was removed.
+/// Folders that are not named like a version are never touched.
+pub fn prune_versions(basalt_root: &Path, keep: &[&str]) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    for name in list_installed_versions(basalt_root) {
+        if keep.contains(&name.as_str()) {
+            continue;
+        }
+        std::fs::remove_dir_all(basalt_root.join(&name))?;
+        removed.push(name);
+    }
+    Ok(removed)
 }
 
 /// Writes `<basalt_root>/current.json`.
@@ -1035,5 +1135,46 @@ mod tests {
         assert!(install_archive(&z, &root, "../evil").is_err());
         // reinstalling replaces cleanly
         install_archive(&z, &root, "0.8.0").unwrap();
+    }
+
+    #[test]
+    fn versions_parse_and_compare() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare_versions("0.9.0", "0.8.0"), Some(Greater));
+        assert_eq!(compare_versions("v0.8.1", "0.8.0"), Some(Greater));
+        assert_eq!(compare_versions("0.10.0", "0.9.9"), Some(Greater));
+        assert_eq!(compare_versions("0.8", "0.8.0"), Some(Equal));
+        assert_eq!(compare_versions("0.9.0-rc1", "0.9.0"), Some(Less));
+        assert_eq!(compare_versions("nope", "0.9.0"), None);
+        assert!(Version::parse("1.2.3.4").is_none());
+    }
+
+    #[test]
+    fn lists_and_prunes_only_version_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["0.8.0", "0.9.0", "0.10.0", "downloads", "0.9.0.unpacking"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        std::fs::write(dir.path().join("current.json"), "{}").unwrap();
+        assert_eq!(
+            list_installed_versions(dir.path()),
+            vec!["0.8.0", "0.9.0", "0.10.0"]
+        );
+        let removed = prune_versions(dir.path(), &["0.9.0", "0.10.0"]).unwrap();
+        assert_eq!(removed, vec!["0.8.0"]);
+        assert!(dir.path().join("downloads").exists());
+        assert!(dir.path().join("current.json").exists());
+    }
+
+    #[test]
+    fn unpack_version_does_not_switch_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let z = dir.path().join("b.zip");
+        make_zip(&z, &[("basalt/bin/basalt.exe", b"EXE")]);
+        let root = dir.path().join("basalt");
+        install_archive(&z, &root, "0.8.0").unwrap();
+        unpack_version(&z, &root, "0.9.0").unwrap();
+        assert!(root.join("0.9.0/bin/basalt.exe").exists());
+        assert_eq!(read_current(&root).unwrap().version, "0.8.0");
     }
 }

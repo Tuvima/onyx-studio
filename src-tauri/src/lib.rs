@@ -107,6 +107,15 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let _ = downloads.resume_pending();
             });
+            // Look for a newer Basalt once a day (GitHub only; the setting can turn it off).
+            let update_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                loop {
+                    commands::daily_update_check(&update_handle).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
+                }
+            });
             power_os::setup(app, hidden)?;
             if hidden {
                 // Started by the computer: get the AI ready, loading the model only when it is first used.
@@ -140,6 +149,11 @@ pub fn run() {
             commands::list_drives,
             commands::install_basalt,
             commands::get_install_status,
+            commands::get_basalt_update_state,
+            commands::check_basalt_update,
+            commands::set_basalt_auto_check,
+            commands::update_basalt,
+            commands::rollback_basalt,
             commands::run_doctor,
             commands::install_ffmpeg,
             commands::get_ffmpeg_status,

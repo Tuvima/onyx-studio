@@ -184,6 +184,193 @@ fn installed_basalt_dir() -> Result<std::path::PathBuf, ApiError> {
         })
 }
 
+// ---------- P17: Basalt updates ----------
+
+/// Only one update or "Go back" runs at a time.
+static UPDATE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct UpdateSlot;
+
+impl UpdateSlot {
+    fn take() -> Result<Self, ApiError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if UPDATE_RUNNING.swap(true, SeqCst) {
+            return Err(OnyxError::Invalid("An update is already running.".into()).into());
+        }
+        Ok(UpdateSlot)
+    }
+}
+
+impl Drop for UpdateSlot {
+    fn drop(&mut self) {
+        UPDATE_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Lets the update code use the same server start path, health check and setup steps as everything else.
+struct LiveUpdateHost {
+    app: AppHandle,
+}
+
+impl LiveUpdateHost {
+    fn state(&self) -> tauri::State<'_, AppState> {
+        self.app.state::<AppState>()
+    }
+}
+
+#[async_trait::async_trait]
+impl onyx_core::update::UpdateHost for LiveUpdateHost {
+    fn reply_in_progress(&self) -> bool {
+        onyx_core::update::reply_in_progress()
+    }
+    fn server_running(&self) -> bool {
+        use onyx_core::server::ServerState::*;
+        matches!(
+            self.state().server.status().state,
+            Starting | Running | Asleep
+        )
+    }
+    async fn has_model(&self) -> bool {
+        match current_locations() {
+            Ok(loc) => local_models(&loc).await.is_ok_and(|m| !m.is_empty()),
+            Err(_) => false,
+        }
+    }
+    fn block_new_replies(&self) -> Box<dyn std::any::Any + Send> {
+        Box::new(onyx_core::update::UpdatingGuard::begin())
+    }
+    async fn stop_server(&self) -> onyx_core::Result<()> {
+        self.state().server.stop_server().await
+    }
+    async fn start_server(&self) -> onyx_core::Result<()> {
+        let state = self.state();
+        start_server_impl(&state, None, state.started_by_os)
+            .await
+            .map(|_| ())
+            .map_err(|e| OnyxError::Server(e.message))
+    }
+    async fn wait_ready(&self, timeout: std::time::Duration) -> onyx_core::Result<()> {
+        let loc = current_locations().map_err(|e| OnyxError::Server(e.message))?;
+        let key = if remote::get_sharing(&loc.app)? {
+            Some(remote::ensure_basalt_key(&KeyringStore)?)
+        } else {
+            None
+        };
+        onyx_core::update::wait_until_ready(&self.state().server, key.as_deref(), timeout).await
+    }
+    async fn run_doctor(&self, dir: &std::path::Path) -> onyx_core::Result<DoctorReport> {
+        let loc = current_locations().map_err(|e| OnyxError::Server(e.message))?;
+        doctor::run_doctor(dir, &loc.models, &runtime::runtime_env(dir)).await
+    }
+    async fn prepare_runtime(
+        &self,
+        dir: &std::path::Path,
+        progress: onyx_core::ProgressFn<'_>,
+    ) -> onyx_core::Result<()> {
+        let loc = current_locations().map_err(|e| OnyxError::Server(e.message))?;
+        let log = runtime::SetupLog::open(&loc.app)?;
+        log.line(&format!("update: preparing {}", dir.display()));
+        let uv = match runtime::find_uv(bundled_uv().as_deref(), &loc.app) {
+            Some(p) => p,
+            None => runtime::install_uv(&loc.app, progress).await?,
+        };
+        runtime::setup_python(dir, &uv, &log, progress).await?;
+        runtime::setup_cublas(dir, &uv, &log, progress).await
+    }
+    fn log_tail(&self) -> Vec<String> {
+        self.state().server.log_tail(40)
+    }
+}
+
+fn emit_update_state(app: &AppHandle, state: &onyx_core::update::UpdateState) {
+    use tauri::Emitter;
+    let _ = app.emit("onyx://update", state.clone());
+}
+
+/// What is known about Basalt updates (no network). `applicable` is false on a client.
+#[tauri::command]
+pub fn get_basalt_update_state() -> Result<onyx_core::update::UpdateState, ApiError> {
+    Ok(onyx_core::update::get_update_state(&current_locations()?))
+}
+
+/// Looks on GitHub for a newer signed Basalt release.
+#[tauri::command]
+pub async fn check_basalt_update(
+    app: AppHandle,
+) -> Result<onyx_core::update::UpdateState, ApiError> {
+    let state = onyx_core::update::check_for_update(&current_locations()?).await?;
+    emit_update_state(&app, &state);
+    Ok(state)
+}
+
+/// Turns the daily automatic check on or off.
+#[tauri::command]
+pub fn set_basalt_auto_check(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<onyx_core::update::UpdateState, ApiError> {
+    let loc = current_locations()?;
+    onyx_core::update::set_auto_check(&loc.app, enabled)?;
+    let state = onyx_core::update::get_update_state(&loc);
+    emit_update_state(&app, &state);
+    Ok(state)
+}
+
+/// Installs the latest Basalt beside the current one and switches when it works. Progress arrives as
+/// `onyx://progress` with job `update`. A failure comes back as a result, with the old version kept.
+#[tauri::command]
+pub async fn update_basalt(
+    app: AppHandle,
+    allow_untested: Option<bool>,
+) -> Result<onyx_core::update::UpdateResult, ApiError> {
+    let _slot = UpdateSlot::take()?;
+    let loc = current_locations()?;
+    let host = LiveUpdateHost { app: app.clone() };
+    if app.state::<AppState>().server.status().state == onyx_core::server::ServerState::External {
+        return Err(OnyxError::Server(
+            "Another Basalt that Onyx Studio didn't start is running. Close it, then update."
+                .into(),
+        )
+        .into());
+    }
+    let release = onyx_core::release::fetch_latest_release().await?;
+    let emit = progress_emitter(app.clone());
+    let opts = onyx_core::update::ApplyOptions {
+        allow_untested: allow_untested.unwrap_or(false),
+        ..Default::default()
+    };
+    let result = onyx_core::update::apply_update(&host, &loc, &release, &opts, &emit).await;
+    emit_update_state(&app, &onyx_core::update::get_update_state(&loc));
+    Ok(result)
+}
+
+/// Goes back to the previous Basalt version that was kept.
+#[tauri::command]
+pub async fn rollback_basalt(app: AppHandle) -> Result<onyx_core::update::UpdateResult, ApiError> {
+    let _slot = UpdateSlot::take()?;
+    let loc = current_locations()?;
+    let host = LiveUpdateHost { app: app.clone() };
+    let emit = progress_emitter(app.clone());
+    let result = onyx_core::update::rollback_update(&host, &loc, &Default::default(), &emit).await;
+    emit_update_state(&app, &onyx_core::update::get_update_state(&loc));
+    Ok(result)
+}
+
+/// The once-a-day check, run from a timer in `lib.rs`.
+pub(crate) async fn daily_update_check(app: &AppHandle) {
+    let Ok(loc) = current_locations() else { return };
+    let state = onyx_core::update::get_update_state(&loc);
+    if !state.applicable
+        || !state.auto_check
+        || !onyx_core::update::check_due(state.last_checked, onyx_core::update::now_secs())
+    {
+        return;
+    }
+    if let Ok(next) = onyx_core::update::check_for_update(&loc).await {
+        emit_update_state(app, &next);
+    }
+}
+
 // ---------- P5: catalog ----------
 
 pub(crate) fn catalog_service(loc: &Locations) -> Result<CatalogService, ApiError> {
@@ -480,7 +667,37 @@ pub(crate) async fn start_server_impl(
         api_key,
         first_port: 8080,
     };
-    Ok(server::start_server(&state.server, params).await?)
+    let status = server::start_server(&state.server, params).await?;
+    watch_first_start(state, &loc.app);
+    Ok(status)
+}
+
+/// After an update that was checked only by Basalt's health check, watches the first real start:
+/// reaching ready clears the watch, a crash first raises "The new Basalt didn't start. Go back?".
+fn watch_first_start(state: &AppState, app_dir: &std::path::Path) {
+    if !onyx_core::update::is_unverified(app_dir) {
+        return;
+    }
+    let server = state.server.clone();
+    let dir = app_dir.to_path_buf();
+    tauri::async_runtime::spawn(async move {
+        use onyx_core::server::ServerState::*;
+        for _ in 0..600 {
+            match server.status().state {
+                Running | Asleep => {
+                    let _ = onyx_core::update::note_start_result(&dir, true);
+                    return;
+                }
+                Crashed => {
+                    let _ = onyx_core::update::note_start_result(&dir, false);
+                    return;
+                }
+                Stopped | External => return,
+                Starting => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
 }
 
 /// Starts the AI.
@@ -709,6 +926,8 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "send_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
             remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            onyx_core::update::check_not_updating()?;
+            let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
                 .chats
                 .send_message(
@@ -846,6 +1065,9 @@ pub async fn send_message(
     parts: Vec<IncomingPart>,
     options: Option<ChatOptions>,
 ) -> Result<Message, ApiError> {
+    // A Basalt update waits until this reply is finished.
+    onyx_core::update::check_not_updating()?;
+    let _reply = onyx_core::update::ReplyGuard::begin();
     Ok(services
         .chats
         .send_message(
