@@ -153,6 +153,7 @@ pub fn run() {
             commands::list_local_models,
             commands::delete_model,
             commands::move_models_folder,
+            commands::cancel_move_models,
             commands::get_fit,
             commands::recommend,
             commands::start_server,

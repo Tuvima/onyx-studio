@@ -370,10 +370,22 @@ pub async fn move_models_folder(
     let (old, new) = (loc.models.clone(), PathBuf::from(&new_folder));
     let emit = progress_emitter(app);
     let (o, n) = (old.clone(), new.clone());
-    blocking(move || download::move_models_folder(&o, &n, &emit)).await??;
+    MOVE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    blocking(move || download::move_models_folder_cancellable(&o, &n, &emit, &MOVE_CANCEL)).await??;
     onyx_core::paths::set_models_location(&loc.app, &new)?;
     state.downloads.models_moved(&old, &new);
     Ok(())
+}
+
+// ----- P20: cancel a models-folder move -----
+
+/// Set by `cancel_move_models`; read between the files of a running move.
+static MOVE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stops a running models-folder move. Copies already made are removed; the old folder stays the models folder.
+#[tauri::command]
+pub fn cancel_move_models() {
+    MOVE_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 // ---------- P7: fit and recommendations ----------

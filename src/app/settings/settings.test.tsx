@@ -229,6 +229,25 @@ describe("This computer", () => {
     move.mockRestore();
   });
 
+  it("cancels a move in progress and says the models stayed where they were", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const move = vi.spyOn(api, "moveModelsFolder").mockImplementation(() => new Promise<void>((_, reject) => (fail = reject)));
+    const cancel = vi.spyOn(api, "cancelMoveModels").mockResolvedValue();
+    renderWithProviders(<SettingsPage />, "/settings?tab=computer");
+    await userEvent.click(await screen.findByRole("button", { name: "Move models folder" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move your models" });
+    await userEvent.type(within(dialog).getByLabelText("New folder"), "D:\\Models");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Move models" }));
+    await waitFor(() => expect(move).toHaveBeenCalled());
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Cancel the move" }));
+    expect(cancel).toHaveBeenCalled();
+    fail({ code: "cancelled", message: "Cancelled.", fix: null });
+    expect(await within(dialog).findByText(/Move cancelled\. Your models are still in/)).toBeTruthy();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    move.mockRestore();
+    cancel.mockRestore();
+  });
+
   it("shows recent log lines", async () => {
     renderWithProviders(<SettingsPage />, "/settings?tab=computer");
     await userEvent.click(await screen.findByRole("button", { name: "Show recent lines" }));

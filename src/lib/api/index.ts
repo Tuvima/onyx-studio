@@ -73,6 +73,7 @@ const LOCAL_ONLY = new Set([
   "pick_folder",
   "open_folder",
   "open_logs_folder",
+  "cancel_move_models",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -540,6 +541,14 @@ export async function moveModelsFolder(newFolder: string): Promise<void> {
     return;
   }
   return invoke<void>("move_models_folder", { newFolder });
+}
+
+/** Stops a running models-folder move; copies made so far are removed. Maps to `cancel_move_models`. */
+export async function cancelMoveModels(): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  return invoke<void>("cancel_move_models");
 }
 
 // ---- P7: fit and recommendations ----
