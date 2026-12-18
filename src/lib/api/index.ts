@@ -11,6 +11,7 @@ import type {
   ChatSummary,
   CloudModel,
   DeviceInfo,
+  OsSwitch,
   FoundHost,
   IncomingPart,
   Message,
@@ -90,6 +91,11 @@ const LOCAL_ONLY = new Set([
   "forget_host",
   "list_devices",
   "remove_device",
+  "set_device_manage",
+  "get_server_autostart",
+  "set_server_autostart",
+  "get_onyx_command",
+  "set_onyx_command",
   "find_hosts",
   "remote_call",
   "remote_events",
@@ -1939,6 +1945,48 @@ export async function removeDevice(id: string): Promise<void> {
     return;
   }
   return invoke<void>("remove_device", { id });
+}
+
+/** On the host: lets a paired device manage this PC (settings, models, the AI), or takes that away. Maps to `set_device_manage`. */
+export async function setDeviceManage(id: string, canManage: boolean): Promise<void> {
+  if (!isTauri()) {
+    browserDevices = browserDevices.map((d) => (d.id === id ? { ...d, canManage } : d));
+    return;
+  }
+  return invoke<void>("set_device_manage", { id, canManage });
+}
+
+let browserServerAutostart: OsSwitch = { supported: true, enabled: false, note: null };
+let browserOnyxCommand: OsSwitch = { supported: true, enabled: false, note: null };
+
+/** Whether Onyx Studio starts at sign-in with no window (server mode). Maps to `get_server_autostart`. */
+export async function getServerAutostart(): Promise<OsSwitch> {
+  if (!isTauri()) return browserServerAutostart;
+  return invoke<OsSwitch>("get_server_autostart");
+}
+
+/** Turns "start at sign-in without a window" on or off. Maps to `set_server_autostart`. */
+export async function setServerAutostart(enabled: boolean): Promise<OsSwitch> {
+  if (!isTauri()) {
+    browserServerAutostart = { ...browserServerAutostart, enabled };
+    return browserServerAutostart;
+  }
+  return invoke<OsSwitch>("set_server_autostart", { enabled });
+}
+
+/** Whether the onyx command is on the PATH. Maps to `get_onyx_command`. */
+export async function getOnyxCommand(): Promise<OsSwitch> {
+  if (!isTauri()) return browserOnyxCommand;
+  return invoke<OsSwitch>("get_onyx_command");
+}
+
+/** Adds the onyx command to the PATH, or removes it. Maps to `set_onyx_command`. */
+export async function setOnyxCommand(enabled: boolean): Promise<OsSwitch> {
+  if (!isTauri()) {
+    browserOnyxCommand = { ...browserOnyxCommand, enabled };
+    return browserOnyxCommand;
+  }
+  return invoke<OsSwitch>("set_onyx_command", { enabled });
 }
 
 /** Looks for hosts on the local network (about 3 seconds). Maps to `find_hosts`. */

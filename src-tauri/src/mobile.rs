@@ -175,6 +175,15 @@ mod tests {
             "keep_autotune",
             "discard_autotune",
             "undo_autotune",
+            // P40/P41: managing a PC from a phone goes through `remote_call` (the PC checks "Can manage this
+            // PC"); the marks, server mode and the onyx command are set on the PC itself.
+            "set_device_manage",
+            "get_server_autostart",
+            "set_server_autostart",
+            "get_onyx_command",
+            "set_onyx_command",
+            "list_devices",
+            "remove_device",
         ] {
             assert!(
                 !list.contains(host_only),

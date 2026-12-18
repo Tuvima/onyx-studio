@@ -76,3 +76,5 @@ Added with the phone apps (Android and iOS):
 | Android Gradle plugin, Kotlin and AndroidX (from the project Tauri generates) | Google and JetBrains | Apache-2.0 | Used only while building the Android app; AndroidX libraries are included in the APK |
 
 Added with MCP connections and exact answer formats: no new library for MCP (Onyx Studio talks to connections with its own small client; the official Rust SDK `rmcp` is Apache-2.0 only and was not used). `jsonschema` (MIT) moved from tests-only to the app, listed above.
+
+Added with server mode and the `onyx` command (P40, P41): no new library. The command-line tool is hand-written and uses `reqwest`, `tokio` and `serde_json` that are already listed; the terminal QR code uses `qrcode`'s built-in text drawing; the `signal` feature of the existing `tokio` crate and the `Win32_System_Console` feature of the existing `windows` crate (both MIT or Apache-2.0) are switched on.

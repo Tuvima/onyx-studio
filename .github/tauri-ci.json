@@ -1,1 +1,1 @@
-{ "bundle": { "createUpdaterArtifacts": false } }
+{ "bundle": { "createUpdaterArtifacts": false, "externalBin": ["binaries/uv", "binaries/onyx"] } }

@@ -266,6 +266,9 @@ struct DeviceRecord {
     key_hash: String,
     created_at: i64,
     last_seen: i64,
+    /// "Can manage this PC": set by the owner on the host only. Off for every new device.
+    #[serde(default)]
+    can_manage: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -282,6 +285,9 @@ pub struct DeviceInfo {
     /// Seconds since 1970.
     pub created_at: i64,
     pub last_seen: i64,
+    /// Whether the owner allowed this device to manage this PC (settings, models, the AI engine).
+    #[serde(default)]
+    pub can_manage: bool,
 }
 
 /// What `start_pairing` shows on the host.
@@ -520,8 +526,26 @@ impl RemoteHost {
                 name: d.name.clone(),
                 created_at: d.created_at,
                 last_seen: d.last_seen,
+                can_manage: d.can_manage,
             })
             .collect()
+    }
+
+    /// "Can manage this PC" for one device. Only the PC itself calls this (the Tauri command, the local
+    /// `onyx` command); no command reachable from a device does (`manage::HOST_ONLY_COMMANDS`).
+    pub fn set_device_manage(&self, id: &str, can_manage: bool) -> Result<()> {
+        let mut devices = self.inner.devices.lock().unwrap();
+        let d = devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| OnyxError::NotFound("That device isn't paired any more.".into()))?;
+        d.can_manage = can_manage;
+        save_json(
+            &self.inner.dir.join("devices.json"),
+            &DevicesFile {
+                devices: devices.clone(),
+            },
+        )
     }
 
     /// Unpairs a device: its key stops working at once, and an event stream it has open ends within a few
@@ -717,6 +741,7 @@ async fn pair_handler(
             key_hash: sha256_hex(key.as_bytes()),
             created_at: now,
             last_seen: now,
+            can_manage: false,
         });
         if let Err(e) = save_json(
             &inner.dir.join("devices.json"),
@@ -738,11 +763,30 @@ async fn command_handler(
     AxPath(command): AxPath<String>,
     body: Option<Json<Value>>,
 ) -> Response {
-    if let Err(r) = authorize(&inner, &headers) {
-        return r;
-    }
+    let device_id = match authorize(&inner, &headers) {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
     if let Some(r) = check_hours(&inner) {
         return r;
+    }
+    // "Manage this PC": checked here, before the app sees the command, against what the owner saved.
+    match crate::manage::need_for(&command) {
+        crate::manage::Need::Anyone => {}
+        crate::manage::Need::HostOnly => {
+            return (StatusCode::FORBIDDEN, Json(crate::manage::host_only_refused())).into_response()
+        }
+        crate::manage::Need::Manager => {
+            let allowed = inner
+                .devices
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.id == device_id && d.can_manage);
+            if !allowed {
+                return (StatusCode::FORBIDDEN, Json(crate::manage::manage_refused())).into_response();
+            }
+        }
     }
     let args = body.map(|Json(v)| v).unwrap_or(Value::Null);
     match inner.dispatcher.call(&command, args).await {
@@ -1217,6 +1261,10 @@ mod tests {
         async fn call(&self, command: &str, args: Value) -> std::result::Result<Value, ApiError> {
             match command {
                 "echo" => Ok(json!({"command": command, "args": args})),
+                // admin and host-only names the app answers when the host lets them through
+                "delete_model" | "start_server" | "set_device_manage" | "start_pairing" => {
+                    Ok(json!({"ran": command}))
+                }
                 _ => Err(ApiError {
                     code: "unknown-command".into(),
                     message: "That isn't available from another device.".into(),
@@ -1350,6 +1398,88 @@ mod tests {
         let _ = task.await;
         assert_eq!(got.lock().unwrap()[0].name, "onyx://chat");
         assert_eq!(got.lock().unwrap()[0].payload["delta"], "Hi");
+    }
+
+    async fn paired_rig() -> (Rig, String) {
+        let r = rig().await;
+        let p = r.host.start_pairing().unwrap();
+        r.client
+            .pair_with_host(&r.addr, &p.code, "Maya's phone", None)
+            .await
+            .unwrap();
+        let id = r.host.list_devices()[0].id.clone();
+        (r, id)
+    }
+
+    #[tokio::test]
+    async fn managing_this_pc_is_refused_by_default() {
+        let (r, id) = paired_rig().await;
+        assert!(!r.host.list_devices()[0].can_manage);
+        // ordinary commands pass
+        assert!(r.client.call("echo", json!({})).await.is_ok());
+        // every admin-only command is refused before the app sees it
+        for c in crate::manage::ADMIN_COMMANDS {
+            let e = r.client.call(c, json!({})).await.unwrap_err();
+            assert_eq!(e.code, "manage-refused", "{c}");
+        }
+        // owner marks the device on the host: now they pass
+        r.host.set_device_manage(&id, true).unwrap();
+        assert!(r.host.list_devices()[0].can_manage);
+        let ok = r.client.call("delete_model", json!({})).await.unwrap();
+        assert_eq!(ok["ran"], "delete_model");
+        // and unmarking takes effect at once
+        r.host.set_device_manage(&id, false).unwrap();
+        let e = r.client.call("delete_model", json!({})).await.unwrap_err();
+        assert_eq!(e.code, "manage-refused");
+    }
+
+    #[tokio::test]
+    async fn a_device_cannot_mark_itself_or_reach_host_only_commands() {
+        let (r, id) = paired_rig().await;
+        for c in ["set_device_manage", "start_pairing"] {
+            let e = r
+                .client
+                .call(c, json!({"id": id, "canManage": true}))
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, "host-only", "{c}");
+        }
+        assert!(!r.host.list_devices()[0].can_manage);
+        // not even a device that can manage the PC may use them
+        r.host.set_device_manage(&id, true).unwrap();
+        for c in crate::manage::HOST_ONLY_COMMANDS {
+            let e = r.client.call(c, json!({})).await.unwrap_err();
+            assert_eq!(e.code, "host-only", "{c}");
+        }
+        assert!(r.host.set_device_manage("no-such-device", true).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_mark_is_kept_and_does_not_follow_a_new_pairing() {
+        let (r, id) = paired_rig().await;
+        r.host.set_device_manage(&id, true).unwrap();
+        // a restart reads it back
+        let again = RemoteHost::new(r.dir.path(), Arc::new(Echo), EventBus::default(), Arc::new(|| true)).unwrap();
+        assert!(again.list_devices()[0].can_manage);
+        // removing the device and pairing again gives a device that cannot manage
+        r.host.remove_device(&id).unwrap();
+        let p = r.host.start_pairing().unwrap();
+        r.client
+            .pair_with_host(&r.addr, &p.code, "Maya's phone", None)
+            .await
+            .unwrap();
+        assert!(!r.host.list_devices()[0].can_manage);
+        let e = r.client.call("delete_model", json!({})).await.unwrap_err();
+        assert_eq!(e.code, "manage-refused");
+    }
+
+    #[test]
+    fn an_old_device_file_without_the_field_means_no() {
+        let d: DevicesFile = serde_json::from_str(
+            r#"{"devices":[{"id":"a","name":"Old","keyHash":"x","createdAt":1,"lastSeen":1}]}"#,
+        )
+        .unwrap();
+        assert!(!d.devices[0].can_manage);
     }
 
     #[tokio::test]

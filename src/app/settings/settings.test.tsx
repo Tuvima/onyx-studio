@@ -225,13 +225,42 @@ describe("Devices", () => {
   });
 
   it("lists paired devices and removes one", async () => {
-    const list = vi.spyOn(api, "listDevices").mockResolvedValue([{ id: "d1", name: "Shy's iPhone", createdAt: 1, lastSeen: 0 }]);
+    const list = vi.spyOn(api, "listDevices").mockResolvedValue([{ id: "d1", name: "Shy's iPhone", createdAt: 1, lastSeen: 0, canManage: false }]);
     const rm = vi.spyOn(api, "removeDevice").mockResolvedValue();
     renderWithProviders(<SettingsPage />, "/settings?tab=devices");
     await userEvent.click(await screen.findByRole("button", { name: "Remove Shy's iPhone" }));
     await waitFor(() => expect(rm).toHaveBeenCalledWith("d1"));
     list.mockRestore();
     rm.mockRestore();
+  });
+});
+
+describe("Manage this PC (P40)", () => {
+  it("shows 'Can manage this PC' off for a device and lets the owner turn it on", async () => {
+    const list = vi.spyOn(api, "listDevices").mockResolvedValue([{ id: "d1", name: "Shy's iPhone", createdAt: 1, lastSeen: 0, canManage: false }]);
+    const set = vi.spyOn(api, "setDeviceManage").mockResolvedValue();
+    renderWithProviders(<SettingsPage />, "/settings?tab=devices");
+    const sw = await screen.findByRole("switch", { name: "Shy's iPhone can manage this PC" });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(sw);
+    await waitFor(() => expect(set).toHaveBeenCalledWith("d1", true));
+    list.mockRestore();
+    set.mockRestore();
+  });
+
+  it("offers the sign-in-without-a-window and onyx-command switches in Advanced", async () => {
+    const auto = vi.spyOn(api, "setServerAutostart").mockResolvedValue({ supported: true, enabled: true, note: null });
+    const cmd = vi.spyOn(api, "setOnyxCommand").mockResolvedValue({ supported: true, enabled: true, note: null });
+    renderWithProviders(<SettingsPage />, "/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced" }));
+    const a = await screen.findByRole("switch", { name: "Start at sign-in without a window" });
+    expect(a.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(a);
+    await waitFor(() => expect(auto).toHaveBeenCalledWith(true));
+    await userEvent.click(await screen.findByRole("switch", { name: "Add the onyx command" }));
+    await waitFor(() => expect(cmd).toHaveBeenCalledWith(true));
+    auto.mockRestore();
+    cmd.mockRestore();
   });
 });
 

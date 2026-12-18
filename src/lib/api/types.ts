@@ -624,6 +624,17 @@ export interface DeviceInfo {
   /** Seconds since 1970. */
   createdAt: number;
   lastSeen: number;
+  /** "Can manage this PC": off for every new device; only the owner changes it, on this PC. */
+  canManage: boolean;
+}
+
+/** A switch that changes the computer itself (start at sign-in without a window, the onyx command). */
+export interface OsSwitch {
+  /** False where this computer can't do it. */
+  supported: boolean;
+  enabled: boolean;
+  /** Plain words about why it isn't available, when it isn't. */
+  note: string | null;
 }
 
 export interface FoundHost {

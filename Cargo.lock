@@ -3210,6 +3210,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "onyx-cli"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "onyx-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "onyx-core"
 version = "0.4.0"
 dependencies = [

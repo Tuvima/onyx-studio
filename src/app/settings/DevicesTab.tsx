@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Smartphone } from "lucide-react";
-import { forgetHost, getPairedHost, getRole, getServerStatus, getSharing, listDevices, removeDevice, setDevicesCloud, setSharing, startPairing, startServer, stopServer } from "../../lib/api";
+import { forgetHost, getPairedHost, getRole, getServerStatus, getSharing, listDevices, removeDevice, setDeviceManage, setDevicesCloud, setSharing, startPairing, startServer, stopServer } from "../../lib/api";
 import type { PairingInfo } from "../../lib/api";
-import { Button, Card, EmptyState, ErrorState, toShownError } from "../../components";
+import { Button, Card, EmptyState, ErrorState, Switch, toShownError } from "../../components";
 import type { ShownError } from "../../components";
 import { Note, SwitchRow } from "./ui";
 
@@ -95,6 +95,14 @@ function HostDevices() {
       setError(null);
       setPairing(info);
       setSecondsLeft(info.expiresInSecs);
+    },
+    onError: (e) => setError(toShownError(e)),
+  });
+  const manage = useMutation({
+    mutationFn: (v: { id: string; on: boolean }) => setDeviceManage(v.id, v.on),
+    onSuccess: async () => {
+      setError(null);
+      await qc.invalidateQueries({ queryKey: ["devices"] });
     },
     onError: (e) => setError(toShownError(e)),
   });
@@ -197,7 +205,7 @@ function HostDevices() {
         {!on ? <p className="m-0 text-[13px] text-text-secondary">Turn on sharing above first.</p> : null}
       </Card>
 
-      <Card title="Paired devices">
+      <Card title="Paired devices" description={'Every device can chat. "Can manage this PC" also lets a device change settings, download or delete models, and start, stop or update the AI. It is off for new devices, and only you can turn it on, here.'}>
         {devices.error ? (
           <ErrorState message={toShownError(devices.error).message} details={toShownError(devices.error).details} fixLabel="Try again" onFix={() => void devices.refetch()} />
         ) : devices.isLoading ? (
@@ -211,6 +219,8 @@ function HostDevices() {
                 <span className="font-semibold text-stone-50">{d.name}</span>
                 <span className="text-xs text-text-secondary">{formatSeen(d.lastSeen)}</span>
               </div>
+              <Switch label={`${d.name} can manage this PC`} checked={d.canManage} disabled={manage.isPending} onChange={(on) => manage.mutate({ id: d.id, on })} />
+              <span className="text-xs text-text-secondary">Can manage this PC</span>
               <Button variant="ghost" size="sm" aria-label={`Remove ${d.name}`} disabled={remove.isPending} onClick={() => remove.mutate(d.id)}>
                 Remove
               </Button>

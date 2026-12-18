@@ -1074,11 +1074,15 @@ fn app_dir() -> Result<PathBuf, ApiError> {
 }
 
 #[cfg(not(client_only))]
-/// Passes commands from other devices to the same functions the screens use. A paired device can: manage
-/// chats and projects (including deleting them), send messages and stop answers, start/stop the AI, read
-/// status, settings, hardware, catalog and metrics, and download, pause or cancel model downloads. Cloud
-/// models (paid, with this PC's keys) only if the owner turned that on. It cannot install Basalt, delete
-/// downloaded models, move folders, change settings, power or sharing, or touch keys.
+/// Passes commands from other devices to the same functions the screens use. Any paired device can: manage
+/// chats and projects (including deleting them), send messages and stop answers, and read status, settings,
+/// hardware, catalog and metrics. Cloud models (paid, with this PC's keys) only if the owner turned that on.
+/// **Manage this PC (P40):** settings, downloading/deleting/using models, starting/stopping/updating the AI,
+/// the device list and speed measurements are for devices the owner marked "Can manage this PC" (off by
+/// default). That rule is enforced in `onyx_core::manage` and `RemoteHost` before a command gets here (the lists
+/// there are the one source of truth, and a test below keeps this file in step with them). Never from another
+/// device, even a managing one: install Basalt, move folders, power or sharing, pairing, keys, or the
+/// "Can manage" marks themselves (`manage::HOST_ONLY_COMMANDS`).
 pub struct TauriDispatcher {
     app: AppHandle,
 }
@@ -1095,6 +1099,37 @@ impl TauriDispatcher {
 impl Dispatcher for TauriDispatcher {
     async fn call(&self, command: &str, args: Value) -> Result<Value, ApiError> {
         dispatch(&self.app, command, args).await
+    }
+}
+
+#[cfg(not(client_only))]
+/// What the owner's own `onyx` command may ask (through the local control channel): everything a managing
+/// device can, plus the things that only work on this PC: marking a device "Can manage this PC" and showing a
+/// pairing code. A paired device never reaches this type; it only goes through `TauriDispatcher`.
+pub struct OwnerDispatcher {
+    app: AppHandle,
+}
+
+#[cfg(not(client_only))]
+impl OwnerDispatcher {
+    pub fn new(app: AppHandle) -> Self {
+        OwnerDispatcher { app }
+    }
+}
+
+#[cfg(not(client_only))]
+#[async_trait::async_trait]
+impl Dispatcher for OwnerDispatcher {
+    async fn call(&self, command: &str, args: Value) -> Result<Value, ApiError> {
+        let services = self.app.state::<Services>();
+        match command {
+            "set_device_manage" => out(services.remote_host.set_device_manage(
+                &arg::<String>(&args, "id")?,
+                arg(&args, "canManage")?,
+            )?),
+            "start_pairing" => out(start_pairing(services)?),
+            _ => dispatch(&self.app, command, args).await,
+        }
     }
 }
 
@@ -1261,6 +1296,25 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
                 .list_cloud_models(&arg::<String>(&args, "providerId")?)
                 .await?)
         }
+        // P40 "Manage this PC": reached only by a device the owner marked (the host checks before this point).
+        "save_settings" => out(save_settings(arg(&args, "settings")?)?),
+        "delete_model" => out(delete_model(arg(&args, "id")?, arg(&args, "confirmed")?).await?),
+        "check_basalt_update" => out(check_basalt_update(app.clone()).await?),
+        "update_basalt" => out(update_basalt(app.clone(), arg(&args, "allowUntested")?).await?),
+        "rollback_basalt" => out(rollback_basalt(app.clone()).await?),
+        "list_devices" => out(services.remote_host.list_devices()),
+        "remove_device" => out(services
+            .remote_host
+            .remove_device(&arg::<String>(&args, "id")?)?),
+        "start_bench" => out(start_bench(
+            app.clone(),
+            app.state::<AppState>(),
+            app.state::<Services>(),
+            arg(&args, "submitter")?,
+            arg(&args, "modelId")?,
+        )
+        .await?),
+        "cancel_bench" => out(cancel_bench()?),
         "get_server_status" => out(state.server.status()),
         "get_server_log" => out(state
             .server
@@ -1901,6 +1955,51 @@ pub fn list_devices(services: State<'_, Services>) -> Result<Vec<DeviceInfo>, Ap
 #[tauri::command]
 pub fn remove_device(services: State<'_, Services>, id: String) -> Result<(), ApiError> {
     Ok(services.remote_host.remove_device(&id)?)
+}
+
+#[cfg(not(client_only))]
+/// On the host: lets a paired device manage this PC ("Can manage this PC"), or takes that away. Only this PC
+/// can do this; no command a device can send reaches it.
+#[tauri::command]
+pub fn set_device_manage(
+    services: State<'_, Services>,
+    id: String,
+    can_manage: bool,
+) -> Result<(), ApiError> {
+    Ok(services.remote_host.set_device_manage(&id, can_manage)?)
+}
+
+#[cfg(not(client_only))]
+fn this_program() -> Result<PathBuf, ApiError> {
+    Ok(std::env::current_exe().map_err(OnyxError::from)?)
+}
+
+#[cfg(not(client_only))]
+/// Settings > Advanced: start with no window when this person signs in (Windows and Linux).
+#[tauri::command]
+pub fn get_server_autostart() -> onyx_core::oshooks::OsSwitch {
+    onyx_core::oshooks::server_autostart_status()
+}
+
+#[cfg(not(client_only))]
+/// Turns "start at sign-in without a window" on or off, for this person only (no administrator rights).
+#[tauri::command]
+pub fn set_server_autostart(enabled: bool) -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
+    Ok(onyx_core::oshooks::set_server_autostart(enabled, &this_program()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Settings > Advanced: whether the `onyx` command is on this person's PATH.
+#[tauri::command]
+pub fn get_onyx_command() -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
+    Ok(onyx_core::oshooks::onyx_command_status(&this_program()?))
+}
+
+#[cfg(not(client_only))]
+/// Adds the `onyx` command to this person's PATH (or removes it). No administrator rights.
+#[tauri::command]
+pub fn set_onyx_command(enabled: bool) -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
+    Ok(onyx_core::oshooks::set_onyx_command(enabled, &this_program()?)?)
 }
 
 /// Looks for hosts on the local network (3 seconds).
@@ -2962,4 +3061,51 @@ pub async fn save_router(
     }
     onyx_core::router::save_router(&loc.app, &s)?;
     Ok(s)
+}
+
+#[cfg(all(test, not(client_only)))]
+mod manage_tests {
+    use onyx_core::manage::{ADMIN_COMMANDS, DEVICE_COMMANDS, HOST_ONLY_COMMANDS};
+
+    /// The command names `dispatch` answers, read from this file's own source.
+    fn dispatch_arms() -> Vec<String> {
+        let src = include_str!("commands.rs");
+        let start = src.find("pub async fn dispatch(").expect("dispatch");
+        let body = &src[start..];
+        let end = body.find("_ => Err(ApiError {").expect("end of dispatch");
+        body[..end]
+            .lines()
+            .filter_map(|l| {
+                let l = l.strip_prefix("        \"")?;
+                let (name, rest) = l.split_once('"')?;
+                rest.trim_start().starts_with("=>").then(|| name.to_string())
+            })
+            .collect()
+    }
+
+    /// A command that another device can reach must be listed as something a device may do or as a "manage"
+    /// command. A new command that is in neither list fails here, so it can never be reachable by accident.
+    #[test]
+    fn every_command_a_device_can_reach_has_a_permission() {
+        let arms = dispatch_arms();
+        assert!(arms.len() > 40, "found {} arms", arms.len());
+        for a in &arms {
+            assert!(
+                DEVICE_COMMANDS.contains(&a.as_str()) || ADMIN_COMMANDS.contains(&a.as_str()),
+                "{a} is in dispatch but not in onyx_core::manage"
+            );
+            assert!(!HOST_ONLY_COMMANDS.contains(&a.as_str()), "{a} must not be reachable by a device");
+        }
+        for c in ADMIN_COMMANDS {
+            assert!(arms.iter().any(|a| a == c), "{c} is listed as manage but dispatch doesn't answer it");
+        }
+    }
+
+    #[test]
+    fn the_owner_only_commands_are_not_in_the_device_dispatch() {
+        let arms = dispatch_arms();
+        for c in ["set_device_manage", "start_pairing", "set_sharing", "set_role"] {
+            assert!(!arms.iter().any(|a| a == c), "{c}");
+        }
+    }
 }

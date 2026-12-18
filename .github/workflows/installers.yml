@@ -50,6 +50,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Fetch the pinned uv tool for this platform
         run: node scripts/fetch-uv.mjs ${{ matrix.target }}
+      - name: Build the onyx command-line tool (bundled next to the app)
+        run: node scripts/build-cli.mjs ${{ matrix.target }}
       - name: Build installers
         # Test builds skip the update files: those need the private updater key, which only releases have.
         run: pnpm tauri build --target ${{ matrix.target }} --config .github/tauri-ci.json
