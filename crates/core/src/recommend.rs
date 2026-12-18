@@ -5,7 +5,7 @@ use crate::catalog::{Ability, CatalogModel, Pack, Source};
 use crate::download::LocalModel;
 use crate::error::{OnyxError, Result};
 use crate::hardware::HardwareReport;
-use crate::plan::{estimate_fit_with, fit_from_plan, run_plan, Fit, FitBadge};
+use crate::plan::{estimate_fit_with, fit_from_plan, run_plan_auto, Fit, FitBadge};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -113,7 +113,8 @@ pub async fn get_fit(
 ) -> Result<Fit> {
     if let (Some(local), Some((dir, env))) = (local, basalt) {
         let ctx = requested_context(simple, model.max_context).min(131_072);
-        if let Ok(plan) = run_plan(dir, &local.path, kv_for(simple), ctx, "0", env).await {
+        if let Ok(plan) = run_plan_auto(dir, &local.path, kv_for(simple), ctx, "0", None, env).await
+        {
             return Ok(fit_from_plan(&plan));
         }
     }

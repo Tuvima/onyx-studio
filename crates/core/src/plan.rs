@@ -122,6 +122,9 @@ pub struct Plan {
     /// The memory split, when Basalt listed its graphics cards.
     #[serde(default)]
     pub split: Option<MemorySplit>,
+    /// The plan was made with `--mmap-experts` (experts read from the drive instead of copied to RAM).
+    #[serde(default)]
+    pub mmap_experts: bool,
 }
 
 /// Basalt's own verdict words.
@@ -251,6 +254,7 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         host_available: host.available,
         warning: raw.warning,
         split,
+        mmap_experts: false,
     })
 }
 
@@ -356,6 +360,7 @@ pub async fn run_plan(
     kv: &str,
     ctx: u64,
     gpu: &str,
+    mmap_experts: bool,
     env: &[(String, String)],
 ) -> Result<Plan> {
     let exe = basalt_dir.join("bin").join(basalt_exe());
@@ -376,6 +381,11 @@ pub async fn run_plan(
             gpu,
             "--gpu-plan",
         ])
+        .args(if mmap_experts {
+            &["--mmap-experts"][..]
+        } else {
+            &[][..]
+        })
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     for (k, v) in env {
@@ -394,7 +404,40 @@ pub async fn run_plan(
             err.lines().last().unwrap_or("")
         ))
     })?;
-    parse_plan(&stdout[start..])
+    let mut plan = parse_plan(&stdout[start..])?;
+    plan.mmap_experts = mmap_experts;
+    Ok(plan)
+}
+
+/// Plans like Onyx Studio will start the model: if the model only fails because its experts don't fit in
+/// RAM, plans again reading them from the drive (`--mmap-experts`), which is what the config then uses.
+/// `user_choice` is the Advanced "Where model parts live" setting, when the user set one.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_plan_auto(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    user_choice: Option<bool>,
+    env: &[(String, String)],
+) -> Result<Plan> {
+    if user_choice == Some(true) {
+        return run_plan(basalt_dir, model_path, kv, ctx, gpu, true, env).await;
+    }
+    let first = run_plan(basalt_dir, model_path, kv, ctx, gpu, false, env).await?;
+    if !needs_mmap_retry(&first, user_choice) {
+        return Ok(first);
+    }
+    match run_plan(basalt_dir, model_path, kv, ctx, gpu, true, env).await {
+        Ok(second) if second.verdict != Verdict::No => Ok(second),
+        _ => Ok(first),
+    }
+}
+
+/// Whether a plan that says "won't run" is worth trying again with experts read from the drive.
+pub fn needs_mmap_retry(plan: &Plan, user_choice: Option<bool>) -> bool {
+    plan.verdict == Verdict::No && user_choice != Some(false)
 }
 
 #[cfg(test)]
@@ -534,10 +577,68 @@ mod tests {
             "int8",
             131_072,
             "0",
+            false,
             &[],
         )
         .await
         .unwrap();
         assert_eq!(p.verdict, Verdict::Ram);
+        assert!(!p.mmap_experts);
+    }
+
+    #[test]
+    fn only_a_wont_run_plan_is_retried_and_never_against_the_users_choice() {
+        let mut p = parse_plan(FIXTURE).unwrap();
+        assert!(!needs_mmap_retry(&p, None));
+        p.verdict = Verdict::No;
+        assert!(needs_mmap_retry(&p, None));
+        assert!(!needs_mmap_retry(&p, Some(false)));
+    }
+
+    /// A fake Basalt that says "won't run" unless `--mmap-experts` is passed, as the real one does when the
+    /// experts need more RAM than is free (Shy's first install, 2026-12-17).
+    #[cfg(unix)]
+    fn fake_basalt(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let exe = dir.join("bin").join(basalt_exe());
+        let no = FIXTURE
+            .replacen("\"verdict\": \"ram\"", "\"verdict\": \"no\"", 1)
+            .replacen(
+                "\"why\": \"\"",
+                "\"why\": \"the experts need 16 GiB of RAM, 10 GiB is available\"",
+                1,
+            );
+        assert_ne!(no, FIXTURE);
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *--mmap-experts*) cat <<'EOF'\n{FIXTURE}\nEOF\n;; *) cat <<'EOF'\n{no}\nEOF\n;; esac\n"
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn short_ram_plans_again_reading_experts_from_the_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_basalt(dir.path());
+        let m = Path::new("/m/q.basalt");
+        let p = run_plan_auto(dir.path(), m, "int8", 131_072, "0", None, &[])
+            .await
+            .unwrap();
+        assert_eq!(p.verdict, Verdict::Ram);
+        assert!(p.mmap_experts);
+        assert_eq!(fit_from_plan(&p).badge, FitBadge::RamHelp);
+        // The user chose "Keep in RAM": respect it and report the real answer.
+        let p = run_plan_auto(dir.path(), m, "int8", 131_072, "0", Some(false), &[])
+            .await
+            .unwrap();
+        assert_eq!(p.verdict, Verdict::No);
+        assert!(!p.mmap_experts);
+        // The user chose "Read from SSD": one plan, with the flag.
+        let p = run_plan_auto(dir.path(), m, "int8", 131_072, "0", Some(true), &[])
+            .await
+            .unwrap();
+        assert!(p.mmap_experts);
     }
 }

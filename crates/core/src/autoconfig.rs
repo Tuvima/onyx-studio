@@ -4,7 +4,7 @@ use crate::catalog::{Ability, CatalogModel};
 use crate::download::LocalModel;
 use crate::error::{OnyxError, Result};
 use crate::hardware::{DriveInfo, DriveKind, HardwareReport, OsFamily};
-use crate::plan::{fit_from_plan, run_plan, Fit, Plan};
+use crate::plan::{fit_from_plan, run_plan_auto, Fit, Plan};
 use crate::power::{IdleMode, PowerSettings};
 use crate::store::{load_json, save_json};
 use serde::{Deserialize, Serialize};
@@ -417,7 +417,7 @@ pub fn build_config(
         "ple-io".into(),
         json!(if direct { "direct" } else { "ram" }),
     );
-    if plan.host_total > plan.host_available {
+    if plan.mmap_experts || plan.host_total > plan.host_available {
         entry.insert("mmap-experts".into(), json!(true));
     }
     entry.insert("checkpoint-pool-mib".into(), json!(1024));
@@ -477,16 +477,26 @@ pub struct ConfigRequest<'a> {
 }
 
 /// Runs Basalt's plan for the settings (twice for "Longest", whose size is only known from the first answer).
+/// The Advanced "Where model parts live" choice (`mmap-experts`), when the user set one.
+pub fn user_mmap_choice(settings: &Settings) -> Option<bool> {
+    settings
+        .advanced
+        .get("mmap-experts")
+        .and_then(Value::as_bool)
+}
+
 pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
     let simple = &req.settings.simple;
     let kv = kv_for(simple);
     let first_ctx = requested_context(simple, req.model.max_context);
-    let first = run_plan(
+    let user_mmap = user_mmap_choice(req.settings);
+    let first = run_plan_auto(
         req.basalt_dir,
         Path::new(&req.model.path),
         kv,
         first_ctx,
         "0",
+        user_mmap,
         req.env,
     )
     .await?;
@@ -494,12 +504,13 @@ pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
     if ctx == first_ctx || simple.conversation_length != ConversationLength::Longest {
         return Ok((first, ctx));
     }
-    let second = run_plan(
+    let second = run_plan_auto(
         req.basalt_dir,
         Path::new(&req.model.path),
         kv,
         ctx,
         "0",
+        user_mmap,
         req.env,
     )
     .await?;
@@ -777,6 +788,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_plan_made_with_mmap_experts_turns_it_on_in_the_config() {
+        let mut p = plan();
+        p.host_available = p.host_total + 1;
+        p.mmap_experts = true;
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &p,
+            &Settings::default(),
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(cfg["models"][0]["mmap-experts"], json!(true));
     }
 
     #[test]
