@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getHardwareReport, getInstallDir, getLocations, getRole, listDrives, getServerLog, openLogsFolder } from "../../lib/api";
+import { getHardwareReport, getInstallDir, getInstallStatus, getLocations, getRole, listDrives, getServerLog, openLogsFolder } from "../../lib/api";
 import type { Role } from "../../lib/api";
 import { Badge, Button, Card, Dialog, ErrorState, formatBytes, toShownError } from "../../components";
 import { BasaltUpdateBanner } from "../dashboard/BasaltUpdate";
@@ -33,6 +33,7 @@ export function ComputerTab() {
   const report = useQuery({ queryKey: ["hardware-report"], queryFn: () => getHardwareReport(), staleTime: 60_000 });
   const locations = useQuery({ queryKey: ["locations"], queryFn: getLocations });
   const installDir = useQuery({ queryKey: ["install-dir"], queryFn: getInstallDir, staleTime: Infinity });
+  const install = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus, staleTime: 0 });
   const drives = useQuery({ queryKey: ["drives"], queryFn: listDrives, staleTime: 60_000 });
   const [moving, setMoving] = useState(false);
   const [engineMoving, setEngineMoving] = useState(false);
@@ -72,7 +73,7 @@ export function ComputerTab() {
         <LocationRow
           title="Basalt (the AI engine)"
           path={loc?.basalt ?? ""}
-          note={driveNote(loc?.basalt ?? "")}
+          note={install.data?.adopted ? `Your own Basalt install${install.data.version ? ` (${install.data.version})` : ""} in ${install.data.path ?? ""}. Onyx Studio uses it as it is and never changes it. Updates are installed beside it, and “Go back” returns to yours.` : driveNote(loc?.basalt ?? "")}
           action={
             <Button variant="ghost" disabled={!loc} onClick={() => setEngineMoving(true)}>
               Change engine folder

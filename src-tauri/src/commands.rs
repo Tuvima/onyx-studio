@@ -172,6 +172,12 @@ pub async fn run_doctor() -> Result<DoctorReport, ApiError> {
 #[tauri::command]
 pub async fn install_ffmpeg(app: AppHandle) -> Result<FfmpegStatus, ApiError> {
     let dir = installed_basalt_dir()?;
+    if onyx_core::discover::is_adopted_basalt(&current_locations()?.app, &dir) {
+        return Err(OnyxError::Unsupported(
+            "This is your own Basalt install, so Onyx Studio won't add files to it. Put FFmpeg beside it yourself, or install a separate copy of Basalt from Settings.".into(),
+        )
+        .into());
+    }
     let emit = progress_emitter(app);
     Ok(media::install_ffmpeg(&dir, &emit).await?)
 }
@@ -268,6 +274,10 @@ impl onyx_core::update::UpdateHost for LiveUpdateHost {
     }
     async fn run_doctor(&self, dir: &std::path::Path) -> onyx_core::Result<DoctorReport> {
         let loc = current_locations().map_err(|e| OnyxError::Server(e.message))?;
+        if onyx_core::discover::is_adopted_basalt(&loc.app, dir) {
+            // The user's own Basalt: look, don't leave notes in their folder.
+            return doctor::run_doctor_readonly(dir, &loc.models, &runtime::runtime_env(dir)).await;
+        }
         doctor::run_doctor(dir, &loc.models, &runtime::runtime_env(dir)).await
     }
     async fn prepare_runtime(
@@ -527,7 +537,8 @@ pub fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadItem>, A
 pub(crate) async fn local_models(loc: &Locations) -> Result<Vec<LocalModel>, ApiError> {
     let catalog = load_catalog(loc).await.unwrap_or_default();
     let models = loc.models.clone();
-    blocking(move || download::list_local_models(&models, &catalog)).await
+    let app = loc.app.clone();
+    blocking(move || download::list_local_models_adopted(&app, &models, &catalog)).await
 }
 
 /// The models on this computer.
@@ -538,9 +549,11 @@ pub async fn list_local_models() -> Result<Vec<LocalModel>, ApiError> {
 
 /// Deletes a downloaded model from disk.
 #[tauri::command]
-pub async fn delete_model(id: String) -> Result<(), ApiError> {
-    let models = current_locations()?.models;
-    blocking(move || download::delete_model(&models, &id))
+pub async fn delete_model(id: String, confirmed: Option<bool>) -> Result<(), ApiError> {
+    let loc = current_locations()?;
+    let (app, models) = (loc.app, loc.models);
+    let confirmed = confirmed.unwrap_or(false);
+    blocking(move || download::delete_model_checked(&app, &models, &id, confirmed))
         .await?
         .map_err(Into::into)
 }
@@ -1353,4 +1366,163 @@ pub async fn run_speed_test(
 #[tauri::command]
 pub fn get_speed_history() -> Result<Vec<onyx_core::speedtest::SpeedResult>, ApiError> {
     Ok(onyx_core::speedtest::load_history(&app_dir()?)?)
+}
+
+// ---------- P29: use the Basalt and models already on this PC ----------
+
+static SCAN_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Looks (never runs anything) for a Basalt and for model packs already on this PC. Bounded to about 2 seconds.
+#[tauri::command]
+pub async fn scan_existing(
+    extra: Option<Vec<String>>,
+) -> Result<onyx_core::discover::ScanResult, ApiError> {
+    use onyx_core::discover;
+    let loc = current_locations()?;
+    let catalog = load_catalog(&loc).await.unwrap_or_default();
+    SCAN_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    blocking(move || {
+        let drives = hardware::list_drives()
+            .into_iter()
+            .map(|d| PathBuf::from(d.mount))
+            .collect();
+        let extra = extra
+            .unwrap_or_default()
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let env = discover::ScanEnv::from_system(drives, &loc, extra);
+        discover::scan_existing(
+            &env,
+            &catalog,
+            &discover::ScanLimits {
+                budget: discover::SCAN_BUDGET,
+                cancel: &SCAN_CANCEL,
+            },
+        )
+    })
+    .await
+}
+
+/// Stops a scan that is running.
+#[tauri::command]
+pub fn cancel_scan() {
+    SCAN_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Does the folder the person chose already hold a Basalt Onyx Studio could use? Runs nothing.
+#[tauri::command]
+pub fn inspect_engine_folder(
+    folder: String,
+) -> Result<Option<onyx_core::discover::BasaltCandidate>, ApiError> {
+    Ok(onyx_core::discover::inspect_folder(
+        &PathBuf::from(folder),
+        &current_locations()?,
+    ))
+}
+
+/// "Use it": runs that Basalt's `--version` and health check and, if it fits, uses it as it is.
+#[tauri::command]
+pub async fn adopt_basalt(path: String) -> Result<onyx_core::discover::AdoptOutcome, ApiError> {
+    let loc = current_locations()?;
+    Ok(onyx_core::discover::adopt_basalt(
+        &loc,
+        &PathBuf::from(path),
+        &onyx_core::discover::RealProbe,
+    )
+    .await?)
+}
+
+struct LivePreparer {
+    app: PathBuf,
+    emit: Box<dyn Fn(onyx_core::Progress) + Send + Sync>,
+}
+
+#[async_trait::async_trait]
+impl onyx_core::discover::RuntimePreparer for LivePreparer {
+    async fn prepare(&self, dir: &std::path::Path) -> onyx_core::Result<()> {
+        let log = runtime::SetupLog::open(&self.app)?;
+        log.line(&format!(
+            "adopt: adding missing parts to {} (the user said yes)",
+            dir.display()
+        ));
+        let uv = match runtime::find_uv(bundled_uv().as_deref(), &self.app) {
+            Some(p) => p,
+            None => runtime::install_uv(&self.app, &*self.emit).await?,
+        };
+        runtime::setup_python(dir, &uv, &log, &*self.emit).await?;
+        runtime::setup_cublas(dir, &uv, &log, &*self.emit).await
+    }
+}
+
+/// "Add them": adds the missing Python and cuBLAS into the person's own Basalt folder. `consent` must be true.
+#[tauri::command]
+pub async fn repair_adopted_basalt(
+    app: AppHandle,
+    path: String,
+    consent: bool,
+) -> Result<onyx_core::discover::AdoptOutcome, ApiError> {
+    let loc = current_locations()?;
+    let prep = LivePreparer {
+        app: loc.app.clone(),
+        emit: Box::new(progress_emitter(app)),
+    };
+    Ok(onyx_core::discover::repair_adopted(
+        &loc,
+        &PathBuf::from(path),
+        consent,
+        &onyx_core::discover::RealProbe,
+        &prep,
+    )
+    .await?)
+}
+
+/// Model packs in a folder the person chose (not yet added).
+#[tauri::command]
+pub async fn scan_models_folder(
+    folder: String,
+) -> Result<Vec<onyx_core::discover::FoundModel>, ApiError> {
+    let loc = current_locations()?;
+    let catalog = load_catalog(&loc).await.unwrap_or_default();
+    blocking(move || {
+        onyx_core::discover::scan_models_folder(&PathBuf::from(folder), &catalog, &loc.app)
+    })
+    .await
+}
+
+/// "Add them": uses the packs where they are (nothing is copied or moved). `ids` limits which ones.
+#[tauri::command]
+pub async fn adopt_models(
+    folder: String,
+    ids: Option<Vec<String>>,
+) -> Result<Vec<onyx_core::discover::AdoptedModel>, ApiError> {
+    let loc = current_locations()?;
+    let catalog = load_catalog(&loc).await.unwrap_or_default();
+    blocking(move || {
+        onyx_core::discover::adopt_models_in(
+            &loc.app,
+            &PathBuf::from(folder),
+            ids.as_deref(),
+            &catalog,
+        )
+    })
+    .await?
+    .map_err(Into::into)
+}
+
+/// Checks an added model against the official pack in the background. Null when the catalog has no checksum for it.
+#[tauri::command]
+pub async fn check_official_model(id: String) -> Result<Option<bool>, ApiError> {
+    let loc = current_locations()?;
+    let catalog = load_catalog(&loc).await.unwrap_or_default();
+    blocking(move || {
+        onyx_core::discover::check_official(
+            &loc.app,
+            &id,
+            &catalog,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    })
+    .await?
+    .map_err(Into::into)
 }

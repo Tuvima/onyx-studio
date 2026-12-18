@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { pickFolder, setLocations } from "../../lib/api";
+import { inspectEngineFolder, pickFolder, setLocations } from "../../lib/api";
+import type { BasaltCandidate } from "../../lib/api";
+import { AdoptBasalt } from "../launch/AdoptBasalt";
 import { Button, Dialog, ErrorState, toShownError } from "../../components";
 import type { ShownError } from "../../components";
 import { inputClass } from "./ui";
@@ -12,9 +14,12 @@ export function EngineFolderDialog({ open, onClose, current, models }: { open: b
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<ShownError | null>(null);
+  // P29: the chosen folder already holds a Basalt: offer to use it instead of installing.
+  const [existing, setExisting] = useState<BasaltCandidate | null>(null);
 
   useEffect(() => {
     if (open) {
+      setExisting(null);
       setFolder("");
       setBusy(false);
       setDone(false);
@@ -31,10 +36,17 @@ export function EngineFolderDialog({ open, onClose, current, models }: { open: b
     }
   }
 
-  async function save() {
+  async function save(skipExisting = false) {
     setBusy(true);
     setError(null);
     try {
+      if (!skipExisting) {
+        const found = await inspectEngineFolder(folder.trim());
+        if (found) {
+          setExisting(found);
+          return;
+        }
+      }
       await setLocations(folder.trim(), models);
       await qc.refetchQueries({ queryKey: ["locations"] });
       // The engine banner notices there is no engine in the new folder and installs it there.
@@ -64,7 +76,7 @@ export function EngineFolderDialog({ open, onClose, current, models }: { open: b
             <Button variant="ghost" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => void save()} disabled={busy || folder.trim() === "" || same}>
+            <Button variant="primary" onClick={() => void save()} disabled={busy || folder.trim() === "" || same || existing !== null}>
               {busy ? "Saving…" : "Use this folder"}
             </Button>
           </>
@@ -73,7 +85,14 @@ export function EngineFolderDialog({ open, onClose, current, models }: { open: b
     >
       <div className="flex flex-col gap-3">
         <p className="m-0 text-text-secondary">Now in: <span className="text-stone-50">{current}</span></p>
-        {done ? (
+        {existing && !done ? (
+          <div className="flex flex-col gap-2">
+            <p className="m-0 text-stone-50">
+              That folder already has Basalt in it ({existing.dir}). Use it as it is, or install a fresh copy there?
+            </p>
+            <AdoptBasalt dir={existing.dir} onUsed={() => setDone(true)} onInstallFresh={() => void save(true)} installLabel="Install a fresh copy there" />
+          </div>
+        ) : done ? (
           <p role="status" className="m-0 text-ok">Saved. The engine is being set up in the new folder.</p>
         ) : (
           <>

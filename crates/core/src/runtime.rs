@@ -447,22 +447,30 @@ pub struct InstallStatus {
     pub path: Option<PathBuf>,
     /// The last health check passed.
     pub doctor_ok: bool,
+    /// P29: this is the user's own Basalt (found on this PC), not one Onyx Studio installed.
+    #[serde(default)]
+    pub adopted: bool,
 }
 
 /// Reads the install status from `current.json` and the last health check.
 pub fn get_install_status(basalt_root: &Path) -> InstallStatus {
     match read_current(basalt_root) {
         Some(cur) if cur.path.join("bin").join(basalt_exe()).is_file() => {
-            let doctor_ok = std::fs::read(cur.path.join("onyx-doctor.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                .and_then(|v| v.get("ok").and_then(|o| o.as_bool()))
-                .unwrap_or(false);
+            let doctor_ok = if cur.adopted {
+                cur.doctor_ok.unwrap_or(true)
+            } else {
+                std::fs::read(cur.path.join("onyx-doctor.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|v| v.get("ok").and_then(|o| o.as_bool()))
+                    .unwrap_or(false)
+            };
             InstallStatus {
                 installed: true,
                 version: Some(cur.version),
                 path: Some(cur.path),
                 doctor_ok,
+                adopted: cur.adopted,
             }
         }
         _ => InstallStatus {
@@ -470,6 +478,7 @@ pub fn get_install_status(basalt_root: &Path) -> InstallStatus {
             version: None,
             path: None,
             doctor_ok: false,
+            adopted: false,
         },
     }
 }
@@ -510,6 +519,14 @@ async fn install_inner(
 
     // 1-3: release, download, unpack
     let status = get_install_status(&locations.basalt);
+    if status.adopted {
+        // The user's own Basalt: Onyx never installs into it. Just look at it again, writing nothing.
+        let path = status.path.clone().unwrap_or_default();
+        log.line("using the user's own Basalt; nothing is installed or changed there");
+        let report = crate::doctor::run_doctor_readonly(&path, &locations.models, &[]).await?;
+        crate::release::set_current_doctor_ok(&locations.basalt, report.ok);
+        return Ok(report);
+    }
     let basalt_dir = if let (true, Some(path)) = (status.installed, status.path.clone()) {
         log.line(&format!(
             "basalt {} already unpacked, skipping download",

@@ -205,6 +205,21 @@ pub async fn run_doctor(
     models_dir: &Path,
     runtime_env: &[(String, String)],
 ) -> Result<DoctorReport> {
+    let report = run_doctor_readonly(basalt_dir, models_dir, runtime_env).await?;
+    // Remember the verdict for `get_install_status` (best effort).
+    let _ = std::fs::write(
+        basalt_dir.join("onyx-doctor.json"),
+        serde_json::json!({ "ok": report.ok }).to_string(),
+    );
+    Ok(report)
+}
+
+/// [`run_doctor`] without leaving a note in the folder (P29: a Basalt the user adopted is never written to).
+pub async fn run_doctor_readonly(
+    basalt_dir: &Path,
+    models_dir: &Path,
+    runtime_env: &[(String, String)],
+) -> Result<DoctorReport> {
     let exe = basalt_dir.join("bin").join(basalt_exe());
     if !exe.is_file() {
         return Err(OnyxError::Tool("Basalt is not installed yet".into()));
@@ -229,13 +244,7 @@ pub async fn run_doctor(
             err.lines().last().unwrap_or("")
         )));
     }
-    let report = parse_doctor_json(&stdout)?;
-    // Remember the verdict for `get_install_status` (best effort).
-    let _ = std::fs::write(
-        basalt_dir.join("onyx-doctor.json"),
-        serde_json::json!({ "ok": report.ok }).to_string(),
-    );
-    Ok(report)
+    parse_doctor_json(&stdout)
 }
 
 /// Runs the health check on the installed Basalt, with the default models folder and cuBLAS environment.
@@ -244,6 +253,12 @@ pub async fn run_installed_doctor(locations: &crate::paths::Locations) -> Result
     let dir = status
         .path
         .ok_or_else(|| OnyxError::Tool("Basalt is not installed yet".into()))?;
+    if status.adopted {
+        // Their folder: the verdict is kept in Onyx's own `current.json`.
+        let report = run_doctor_readonly(&dir, &locations.models, &[]).await?;
+        crate::release::set_current_doctor_ok(&locations.basalt, report.ok);
+        return Ok(report);
+    }
     run_doctor(&dir, &locations.models, &crate::runtime::runtime_env(&dir)).await
 }
 
