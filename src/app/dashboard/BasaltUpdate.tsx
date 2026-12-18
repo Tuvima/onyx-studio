@@ -66,8 +66,9 @@ export function BasaltUpdateBanner({ always = false }: { always?: boolean }) {
   const s = u.state;
   if (!s || !s.applicable) return null;
   const ready = s.status === "ready";
+  const wentWrong = s.startFailed && s.previous !== null && !u.working;
   const showOutcome = u.working || u.result !== null || u.error !== null;
-  if (!always && !ready && !showOutcome) return null;
+  if (!always && !ready && !showOutcome && !wentWrong) return null;
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-stone-850 bg-stone-900 p-4" aria-label="Basalt update">
@@ -80,6 +81,14 @@ export function BasaltUpdateBanner({ always = false }: { always?: boolean }) {
             Update
           </Button>
           <WhatsNew notes={s.notes} url={s.notesUrl} />
+        </div>
+      ) : null}
+      {wentWrong ? (
+        <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span className="text-stone-50">The new Basalt didn't start. Go back to {vv(s.previous)}?</span>
+          <Button size="sm" variant="primary" onClick={() => u.rollback()}>
+            Go back to {vv(s.previous)}
+          </Button>
         </div>
       ) : null}
       <UpdateOutcome u={u} />

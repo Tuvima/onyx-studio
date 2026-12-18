@@ -278,6 +278,8 @@ let browserUpdate: UpdateState = {
   notesUrl: "https://github.com/jesdga95/basalt/releases/tag/v0.9.0",
   previous: null,
   lastChecked: null,
+  unverified: false,
+  startFailed: false,
 };
 
 /** What is known about Basalt updates, without going online. Maps to `get_basalt_update_state`. */

@@ -24,6 +24,8 @@ const ready: UpdateState = {
   notesUrl: "https://github.com/jesdga95/basalt/releases/tag/v0.9.0",
   previous: null,
   lastChecked: null,
+  unverified: false,
+  startFailed: false,
 };
 
 vi.mock("../../lib/api", async (importOriginal) => {
@@ -104,6 +106,16 @@ describe("Basalt update banner (Dashboard)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Updated to v0.9.0.")).toBeTruthy();
     expect(h.update).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers a one-click way back when the first start of a new version failed", async () => {
+    h.state = { ...ready, current: "0.8.1", status: "up-to-date", previous: "0.8.0", unverified: true, startFailed: true };
+    h.rollback.mockResolvedValue({ ok: true, version: "0.8.0", message: "Went back to v0.8.0.", details: [] });
+    renderWithProviders(<DashboardPage />, "/dashboard");
+    expect(await screen.findByText("The new Basalt didn't start. Go back to v0.8.0?")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Go back to v0.8.0" }));
+    expect(h.rollback).toHaveBeenCalled();
+    expect(await screen.findByText("Went back to v0.8.0.")).toBeTruthy();
   });
 
   it("shows nothing on a client, when up to date, or for an untested release", async () => {

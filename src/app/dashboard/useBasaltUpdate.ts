@@ -15,7 +15,11 @@ export interface UpdateProgress {
 /** Shared by the Dashboard banner, Settings > This computer and Settings > Advanced. */
 export function useBasaltUpdate() {
   const qc = useQueryClient();
-  const state = useQuery({ queryKey: UPDATE_KEY, queryFn: getBasaltUpdateState, staleTime: 60_000 });
+  const state = useQuery({ queryKey: UPDATE_KEY, queryFn: getBasaltUpdateState,
+    staleTime: 60_000,
+    // While the first start of a new version is watched, look again soon.
+    refetchInterval: (q) => (q.state.data?.unverified ? 5000 : false),
+  });
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [result, setResult] = useState<UpdateResult | null>(null);
 

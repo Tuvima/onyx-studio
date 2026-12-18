@@ -39,7 +39,7 @@ impl TestedRange {
 /// The range this build of Onyx Studio was tested against.
 pub const TESTED_BASALT: TestedRange = TestedRange {
     min: (0, 8),
-    max: (0, 9),
+    max: (0, 8),
 };
 
 /// How often the automatic check runs.
@@ -94,6 +94,10 @@ pub struct UpdateState {
     pub previous: Option<String>,
     /// When the last check ran (Unix seconds).
     pub last_checked: Option<u64>,
+    /// The new version passed only Basalt's own health check; its first real start is being watched.
+    pub unverified: bool,
+    /// That first start failed: offer "Go back".
+    pub start_failed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +108,8 @@ struct Stored {
     latest: Option<String>,
     notes: Option<String>,
     notes_url: Option<String>,
+    unverified: bool,
+    start_failed: bool,
 }
 
 impl Default for Stored {
@@ -114,6 +120,8 @@ impl Default for Stored {
             latest: None,
             notes: None,
             notes_url: None,
+            unverified: false,
+            start_failed: false,
         }
     }
 }
@@ -171,6 +179,8 @@ pub fn get_update_state(locations: &Locations) -> UpdateState {
             notes_url: None,
             previous: None,
             last_checked: stored.last_checked,
+            unverified: false,
+            start_failed: false,
         };
     };
     let status = stored
@@ -188,6 +198,34 @@ pub fn get_update_state(locations: &Locations) -> UpdateState {
         notes: stored.notes,
         notes_url: stored.notes_url,
         last_checked: stored.last_checked,
+        unverified: stored.unverified,
+        start_failed: stored.start_failed,
+    }
+}
+
+fn set_flags(app: &Path, unverified: bool, start_failed: bool) -> Result<()> {
+    let mut s = load_stored(app);
+    s.unverified = unverified;
+    s.start_failed = start_failed;
+    store::save_json(&stored_path(app), &s)
+}
+
+/// Whether the first real start after an update is still being watched.
+pub fn is_unverified(app: &Path) -> bool {
+    load_stored(app).unverified
+}
+
+/// Reports how a real start went. While the new version is unverified, a start that reaches ready
+/// clears the watch and one that crashes first raises `start_failed` ("Go back to ...?").
+pub fn note_start_result(app: &Path, reached_ready: bool) -> Result<()> {
+    let s = load_stored(app);
+    if !s.unverified {
+        return Ok(());
+    }
+    if reached_ready {
+        set_flags(app, false, false)
+    } else {
+        set_flags(app, true, true)
     }
 }
 
@@ -294,6 +332,35 @@ pub fn reply_in_progress() -> bool {
     REPLIES.load(AtomicOrdering::SeqCst) > 0
 }
 
+static UPDATING: AtomicUsize = AtomicUsize::new(0);
+
+/// Held while the AI is being switched to another version; new replies are refused meanwhile.
+pub struct UpdatingGuard(());
+
+impl UpdatingGuard {
+    /// Marks the switch as started.
+    pub fn begin() -> Self {
+        UPDATING.fetch_add(1, AtomicOrdering::SeqCst);
+        UpdatingGuard(())
+    }
+}
+
+impl Drop for UpdatingGuard {
+    fn drop(&mut self) {
+        UPDATING.fetch_sub(1, AtomicOrdering::SeqCst);
+    }
+}
+
+/// Refuses a new reply while the AI is being switched to another version.
+pub fn check_not_updating() -> Result<()> {
+    if UPDATING.load(AtomicOrdering::SeqCst) > 0 {
+        return Err(OnyxError::Server(
+            "The AI is updating, back in a moment.".into(),
+        ));
+    }
+    Ok(())
+}
+
 // ---------- applying ----------
 
 /// What the update code needs from the running app. The Tauri shell implements it with the real
@@ -304,6 +371,10 @@ pub trait UpdateHost: Send + Sync {
     fn reply_in_progress(&self) -> bool;
     /// The AI is running (or starting) on this PC.
     fn server_running(&self) -> bool;
+    /// A model is downloaded, so the AI could be started at all.
+    async fn has_model(&self) -> bool;
+    /// Stops new replies from starting until the returned guard is dropped.
+    fn block_new_replies(&self) -> Box<dyn std::any::Any + Send>;
     async fn stop_server(&self) -> Result<()>;
     /// Starts the AI with the user's current settings, using whatever `current.json` names.
     async fn start_server(&self) -> Result<()>;
@@ -406,6 +477,23 @@ async fn wait_for_idle(
     Ok(())
 }
 
+/// Waits for replies to finish, then blocks new ones. Returns the block (held until dropped).
+async fn wait_and_block(
+    host: &dyn UpdateHost,
+    opts: &ApplyOptions,
+    progress: ProgressFn<'_>,
+) -> Result<Box<dyn std::any::Any + Send>> {
+    loop {
+        wait_for_idle(host, opts, progress).await?;
+        let block = host.block_new_replies();
+        // A reply may have started between the last look and the block.
+        if !host.reply_in_progress() {
+            return Ok(block);
+        }
+        drop(block);
+    }
+}
+
 /// Switches `current.json` to `to`, restarts the AI and checks it. On any failure `current.json`
 /// goes back to `from`, the AI is restarted on it (when it was running) and the failure is returned.
 /// `remove_on_fail` deletes the `to` folder (a fresh install that never worked).
@@ -423,9 +511,41 @@ async fn switch_and_verify(
 ) -> std::result::Result<(), Failure> {
     let was_running = host.server_running();
     up(progress, "restart", 0, 1, "Restarting the AI…");
-    if was_running {
-        host.stop_server().await?;
+    if !was_running {
+        // The AI isn't running: don't load a model just for a check (minutes, many GB of memory).
+        // Basalt's own health check must pass; the first real start is watched afterwards.
+        let note = if host.has_model().await {
+            "Checking the new Basalt"
+        } else {
+            "Checking the new Basalt (no model is downloaded yet)"
+        };
+        up(progress, "check", 0, 1, note);
+        write_current(root, to_version, to_dir)?;
+        let verdict = match host.run_doctor(to_dir).await {
+            Ok(r) if r.ok => Ok(()),
+            Ok(_) => Err(OnyxError::Tool(
+                "Basalt's own health check found a problem".into(),
+            )),
+            Err(e) => Err(e),
+        };
+        return match verdict {
+            Ok(()) => {
+                up(progress, "restart", 1, 1, "The new Basalt checks out");
+                Ok(())
+            }
+            Err(error) => {
+                write_current(root, from_version, from_dir)?;
+                if remove_on_fail {
+                    let _ = std::fs::remove_dir_all(to_dir);
+                }
+                Err(Failure {
+                    details: vec![error.message()],
+                    error,
+                })
+            }
+        };
     }
+    host.stop_server().await?;
     write_current(root, to_version, to_dir)?;
     let attempt = async {
         host.start_server().await?;
@@ -441,9 +561,6 @@ async fn switch_and_verify(
     .await;
     match attempt {
         Ok(()) => {
-            if !was_running {
-                let _ = host.stop_server().await;
-            }
             up(progress, "restart", 1, 1, "The AI is running");
             Ok(())
         }
@@ -455,9 +572,7 @@ async fn switch_and_verify(
             if remove_on_fail {
                 let _ = std::fs::remove_dir_all(to_dir);
             }
-            if was_running {
-                let _ = host.start_server().await;
-            }
+            let _ = host.start_server().await;
             Err(Failure { error, details })
         }
     }
@@ -556,14 +671,17 @@ async fn apply_inner(
             1,
             "Installed beside your current version",
         );
-        wait_for_idle(host, opts, progress).await?;
-        Ok::<(), OnyxError>(())
+        wait_and_block(host, opts, progress).await
     }
     .await;
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&new_dir);
-        return Err(e.into());
-    }
+    let block = match result {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return Err(e.into());
+        }
+    };
+    let was_running = host.server_running();
 
     switch_and_verify(
         host,
@@ -577,6 +695,9 @@ async fn apply_inner(
         progress,
     )
     .await?;
+    drop(block);
+    // Only a full start proves the new version; otherwise its first real start is watched.
+    let _ = set_flags(&locations.app, !was_running, false);
 
     // The new version works: keep it and exactly one older version.
     let _ = prune_versions(root, &[plan.version.as_str(), old.version.as_str()]);
@@ -602,7 +723,7 @@ pub async fn rollback_update(
         let prev = previous_version(root, &cur.version).ok_or_else(|| {
             OnyxError::NotFound("There's no earlier version kept on this PC.".into())
         })?;
-        wait_for_idle(host, opts, progress).await?;
+        let block = wait_and_block(host, opts, progress).await?;
         switch_and_verify(
             host,
             root,
@@ -615,6 +736,9 @@ pub async fn rollback_update(
             progress,
         )
         .await?;
+        drop(block);
+        // The older version was proven before; nothing is left to watch.
+        let _ = set_flags(&locations.app, false, false);
         Ok(prev)
     }
     .await;
@@ -719,7 +843,7 @@ mod tests {
     use crate::release::{fetch_release_direct, http_client, Manifest};
     use sha2::{Digest, Sha256};
     use std::io::{Cursor, Write};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -867,6 +991,8 @@ mod tests {
         /// Number of times `reply_in_progress` still answers yes.
         busy_polls: AtomicUsize,
         running: bool,
+        model: bool,
+        blocks: Arc<AtomicUsize>,
         ready_ok: bool,
         doctor_ok: bool,
     }
@@ -878,6 +1004,8 @@ mod tests {
                 events: Mutex::new(vec![]),
                 busy_polls: AtomicUsize::new(0),
                 running: true,
+                model: true,
+                blocks: Arc::new(AtomicUsize::new(0)),
                 ready_ok: true,
                 doctor_ok: true,
             }
@@ -905,13 +1033,29 @@ mod tests {
         fn server_running(&self) -> bool {
             self.running
         }
+        async fn has_model(&self) -> bool {
+            self.model
+        }
+        fn block_new_replies(&self) -> Box<dyn std::any::Any + Send> {
+            struct Block(Arc<AtomicUsize>);
+            impl Drop for Block {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, AtomicOrdering::SeqCst);
+                }
+            }
+            self.blocks.fetch_add(1, AtomicOrdering::SeqCst);
+            Box::new(Block(self.blocks.clone()))
+        }
         async fn stop_server(&self) -> Result<()> {
             self.log("stop");
             Ok(())
         }
         async fn start_server(&self) -> Result<()> {
             let v = read_current(&self.root).unwrap().version;
-            self.log(format!("start {v}"));
+            self.log(format!(
+                "start {v} blocked={}",
+                self.blocks.load(AtomicOrdering::SeqCst)
+            ));
             Ok(())
         }
         async fn wait_ready(&self, _: Duration) -> Result<()> {
@@ -948,7 +1092,7 @@ mod tests {
     #[test]
     fn classify_follows_the_tested_range() {
         assert_eq!(
-            classify("0.8.0", "0.9.0", &TESTED_BASALT),
+            classify("0.8.0", "0.8.1", &TESTED_BASALT),
             UpdateStatus::Ready
         );
         assert_eq!(
@@ -960,7 +1104,7 @@ mod tests {
             UpdateStatus::UpToDate
         );
         assert_eq!(
-            classify("0.9.0", "0.8.0", &TESTED_BASALT),
+            classify("0.8.1", "0.8.0", &TESTED_BASALT),
             UpdateStatus::UpToDate
         );
         assert_eq!(
@@ -986,15 +1130,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", true);
-        let fx = serve("0.9.0", false, false).await;
+        let fx = serve("0.8.1", false, false).await;
         let rel = fetch(&fx).await.unwrap();
         let state = record_check(&loc, &rel, 1000).unwrap();
         assert!(state.applicable);
         assert_eq!(state.status, UpdateStatus::Ready);
-        assert_eq!(state.latest.as_deref(), Some("0.9.0"));
+        assert_eq!(state.latest.as_deref(), Some("0.8.1"));
         assert_eq!(state.notes.as_deref(), Some("Faster and fixed."));
         assert_eq!(state.last_checked, Some(1000));
-        assert!(state.notes_url.unwrap().ends_with("/v0.9.0"));
+        assert!(state.notes_url.unwrap().ends_with("/v0.8.1"));
         // and the plan is allowed without any override
         assert!(plan_update("0.8.0", &rel, PLATFORM, false).is_ok());
     }
@@ -1004,7 +1148,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", true);
-        let fx = serve("0.10.0", false, false).await;
+        let fx = serve("0.9.0", false, false).await;
         let rel = fetch(&fx).await.unwrap();
         let state = record_check(&loc, &rel, 1000).unwrap();
         assert_eq!(state.status, UpdateStatus::NotTested);
@@ -1041,7 +1185,7 @@ mod tests {
 
     #[tokio::test]
     async fn tampered_release_list_is_refused() {
-        let fx = serve("0.9.0", false, true).await;
+        let fx = serve("0.8.1", false, true).await;
         assert!(matches!(fetch(&fx).await, Err(OnyxError::BadRelease(_))));
     }
 
@@ -1050,7 +1194,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", true);
-        let fx = serve("0.9.0", true, false).await;
+        let fx = serve("0.8.1", true, false).await;
         let rel = fetch(&fx).await.unwrap();
         let host = FakeHost::new(&loc.basalt);
         let r = apply_update(&host, &loc, &rel, &fast_opts(), &noop).await;
@@ -1058,7 +1202,7 @@ mod tests {
         assert_eq!(r.version, "0.8.0");
         assert!(r.message.contains("kept v0.8.0"));
         assert_eq!(read_current(&loc.basalt).unwrap().version, "0.8.0");
-        assert!(!loc.basalt.join("0.9.0").exists());
+        assert!(!loc.basalt.join("0.8.1").exists());
         assert!(host.events().is_empty(), "the running AI was never touched");
     }
 
@@ -1070,15 +1214,18 @@ mod tests {
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.7.0", false);
         install_fake(&loc.basalt, "0.8.0", true);
-        let fx = serve("0.9.0", false, false).await;
+        let fx = serve("0.8.1", false, false).await;
         let rel = fetch(&fx).await.unwrap();
         let host = FakeHost::new(&loc.basalt);
         let r = apply_update(&host, &loc, &rel, &fast_opts(), &noop).await;
         assert!(r.ok, "{r:?}");
-        assert_eq!(r.message, "Updated to v0.9.0.");
-        assert_eq!(read_current(&loc.basalt).unwrap().version, "0.9.0");
-        assert_eq!(list_installed_versions(&loc.basalt), vec!["0.8.0", "0.9.0"]);
-        assert_eq!(host.events(), vec!["prepare", "stop", "start 0.9.0"]);
+        assert_eq!(r.message, "Updated to v0.8.1.");
+        assert_eq!(read_current(&loc.basalt).unwrap().version, "0.8.1");
+        assert_eq!(list_installed_versions(&loc.basalt), vec!["0.8.0", "0.8.1"]);
+        assert_eq!(
+            host.events(),
+            vec!["prepare", "stop", "start 0.8.1 blocked=1"]
+        );
         let s = get_update_state(&loc);
         assert_eq!(s.previous.as_deref(), Some("0.8.0"));
         assert_eq!(s.status, UpdateStatus::UpToDate);
@@ -1090,7 +1237,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let loc = locations(dir.path());
             install_fake(&loc.basalt, "0.8.0", true);
-            let fx = serve("0.9.0", false, false).await;
+            let fx = serve("0.8.1", false, false).await;
             let rel = fetch(&fx).await.unwrap();
             let mut host = FakeHost::new(&loc.basalt);
             host.ready_ok = ready_ok;
@@ -1106,13 +1253,18 @@ mod tests {
             assert_eq!(cur.version, "0.8.0");
             assert_eq!(cur.path, loc.basalt.join("0.8.0"));
             assert!(
-                !loc.basalt.join("0.9.0").exists(),
+                !loc.basalt.join("0.8.1").exists(),
                 "the failed version is removed"
             );
             // the old version was started again at the end
             let ev = host.events();
-            assert_eq!(ev.last().unwrap(), "start 0.8.0", "{ev:?}");
-            assert!(ev.contains(&"start 0.9.0".to_string()));
+            assert_eq!(ev.last().unwrap(), "start 0.8.0 blocked=1", "{ev:?}");
+            assert!(ev.contains(&"start 0.8.1 blocked=1".to_string()));
+            assert_eq!(
+                host.blocks.load(AtomicOrdering::SeqCst),
+                0,
+                "replies unblocked"
+            );
         }
     }
 
@@ -1121,7 +1273,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", true);
-        let fx = serve("0.9.0", false, false).await;
+        let fx = serve("0.8.1", false, false).await;
         let rel = fetch(&fx).await.unwrap();
         let host = FakeHost::new(&loc.basalt);
         host.busy_polls.store(3, AtomicOrdering::SeqCst);
@@ -1142,7 +1294,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", true);
-        let fx = serve("0.9.0", false, false).await;
+        let fx = serve("0.8.1", false, false).await;
         let rel = fetch(&fx).await.unwrap();
         let host = FakeHost::new(&loc.basalt);
         host.busy_polls.store(usize::MAX, AtomicOrdering::SeqCst);
@@ -1155,17 +1307,109 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stopped_ai_is_stopped_again_after_the_check() {
+    async fn stopped_ai_with_a_model_is_checked_by_doctor_only() {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", true);
-        let fx = serve("0.9.0", false, false).await;
+        let fx = serve("0.8.1", false, false).await;
         let rel = fetch(&fx).await.unwrap();
         let mut host = FakeHost::new(&loc.basalt);
         host.running = false;
+        // a failing start or readiness would sink the update if they were used
+        host.ready_ok = false;
         let r = apply_update(&host, &loc, &rel, &fast_opts(), &noop).await;
-        assert!(r.ok);
-        assert_eq!(host.events(), vec!["prepare", "start 0.9.0", "stop"]);
+        assert!(r.ok, "{r:?}");
+        assert_eq!(host.events(), vec!["prepare"], "no model was started");
+        assert_eq!(read_current(&loc.basalt).unwrap().version, "0.8.1");
+        let s = get_update_state(&loc);
+        assert!(s.unverified && !s.start_failed);
+    }
+
+    #[tokio::test]
+    async fn no_model_downloaded_still_updates_with_doctor_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.8.0", true);
+        let fx = serve("0.8.1", false, false).await;
+        let rel = fetch(&fx).await.unwrap();
+        let mut host = FakeHost::new(&loc.basalt);
+        host.running = false;
+        host.model = false;
+        let r = apply_update(&host, &loc, &rel, &fast_opts(), &noop).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(host.events(), vec!["prepare"]);
+        assert_eq!(read_current(&loc.basalt).unwrap().version, "0.8.1");
+    }
+
+    #[tokio::test]
+    async fn no_model_and_failing_doctor_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.8.0", true);
+        let fx = serve("0.8.1", false, false).await;
+        let rel = fetch(&fx).await.unwrap();
+        let mut host = FakeHost::new(&loc.basalt);
+        host.running = false;
+        host.model = false;
+        host.doctor_ok = false;
+        let r = apply_update(&host, &loc, &rel, &fast_opts(), &noop).await;
+        assert!(!r.ok);
+        assert!(r.message.contains("kept v0.8.0"));
+        assert_eq!(read_current(&loc.basalt).unwrap().version, "0.8.0");
+        assert!(!loc.basalt.join("0.8.1").exists());
+        assert_eq!(host.events(), vec!["prepare"]);
+        assert_eq!(host.blocks.load(AtomicOrdering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn replies_are_blocked_during_the_switch_and_released_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.8.0", true);
+        let fx = serve("0.8.1", false, false).await;
+        let rel = fetch(&fx).await.unwrap();
+        let host = FakeHost::new(&loc.basalt);
+        assert!(
+            apply_update(&host, &loc, &rel, &fast_opts(), &noop)
+                .await
+                .ok
+        );
+        assert!(host.events().contains(&"start 0.8.1 blocked=1".to_string()));
+        assert_eq!(host.blocks.load(AtomicOrdering::SeqCst), 0);
+        // and released after a failure too (see the rollback test above)
+    }
+
+    #[test]
+    fn new_replies_are_refused_while_updating() {
+        // other tests may hold the block too, so only the "refused while held" direction is exact
+        let g = UpdatingGuard::begin();
+        let err = check_not_updating().unwrap_err();
+        assert_eq!(err.message(), "The AI is updating, back in a moment.");
+        drop(g);
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_start_is_remembered_until_a_start_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.8.0", true);
+        install_fake(&loc.basalt, "0.8.1", false);
+        set_flags(&loc.app, true, false).unwrap();
+        note_start_result(&loc.app, false).unwrap();
+        let s = get_update_state(&loc);
+        assert!(s.unverified && s.start_failed);
+        assert_eq!(s.current.as_deref(), Some("0.8.0"));
+        // one click back (here from 0.8.1)
+        write_current(&loc.basalt, "0.8.1", &loc.basalt.join("0.8.1")).unwrap();
+        let host = FakeHost::new(&loc.basalt);
+        let r = rollback_update(&host, &loc, &fast_opts(), &noop).await;
+        assert!(r.ok, "{r:?}");
+        let s = get_update_state(&loc);
+        assert!(!s.unverified && !s.start_failed);
+        // a good start clears the watch
+        set_flags(&loc.app, true, false).unwrap();
+        note_start_result(&loc.app, true).unwrap();
+        assert!(!is_unverified(&loc.app));
     }
 
     // ----- going back -----
@@ -1175,13 +1419,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", false);
-        install_fake(&loc.basalt, "0.9.0", true);
+        install_fake(&loc.basalt, "0.8.1", true);
         let host = FakeHost::new(&loc.basalt);
         let r = rollback_update(&host, &loc, &fast_opts(), &noop).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(r.version, "0.8.0");
         assert_eq!(read_current(&loc.basalt).unwrap().version, "0.8.0");
-        assert_eq!(list_installed_versions(&loc.basalt), vec!["0.8.0", "0.9.0"]);
+        assert_eq!(list_installed_versions(&loc.basalt), vec!["0.8.0", "0.8.1"]);
         assert!(get_update_state(&loc).previous.is_none());
     }
 
@@ -1190,12 +1434,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loc = locations(dir.path());
         install_fake(&loc.basalt, "0.8.0", false);
-        install_fake(&loc.basalt, "0.9.0", true);
+        install_fake(&loc.basalt, "0.8.1", true);
         let mut host = FakeHost::new(&loc.basalt);
         host.doctor_ok = false;
         let r = rollback_update(&host, &loc, &fast_opts(), &noop).await;
         assert!(!r.ok);
-        assert_eq!(read_current(&loc.basalt).unwrap().version, "0.9.0");
+        assert_eq!(read_current(&loc.basalt).unwrap().version, "0.8.1");
         assert!(
             loc.basalt.join("0.8.0").exists(),
             "the older folder is not deleted"

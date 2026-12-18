@@ -230,6 +230,15 @@ impl onyx_core::update::UpdateHost for LiveUpdateHost {
             Starting | Running | Asleep
         )
     }
+    async fn has_model(&self) -> bool {
+        match current_locations() {
+            Ok(loc) => local_models(&loc).await.is_ok_and(|m| !m.is_empty()),
+            Err(_) => false,
+        }
+    }
+    fn block_new_replies(&self) -> Box<dyn std::any::Any + Send> {
+        Box::new(onyx_core::update::UpdatingGuard::begin())
+    }
     async fn stop_server(&self) -> onyx_core::Result<()> {
         self.state().server.stop_server().await
     }
@@ -658,7 +667,37 @@ pub(crate) async fn start_server_impl(
         api_key,
         first_port: 8080,
     };
-    Ok(server::start_server(&state.server, params).await?)
+    let status = server::start_server(&state.server, params).await?;
+    watch_first_start(state, &loc.app);
+    Ok(status)
+}
+
+/// After an update that was checked only by Basalt's health check, watches the first real start:
+/// reaching ready clears the watch, a crash first raises "The new Basalt didn't start. Go back?".
+fn watch_first_start(state: &AppState, app_dir: &std::path::Path) {
+    if !onyx_core::update::is_unverified(app_dir) {
+        return;
+    }
+    let server = state.server.clone();
+    let dir = app_dir.to_path_buf();
+    tauri::async_runtime::spawn(async move {
+        use onyx_core::server::ServerState::*;
+        for _ in 0..600 {
+            match server.status().state {
+                Running | Asleep => {
+                    let _ = onyx_core::update::note_start_result(&dir, true);
+                    return;
+                }
+                Crashed => {
+                    let _ = onyx_core::update::note_start_result(&dir, false);
+                    return;
+                }
+                Stopped | External => return,
+                Starting => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
 }
 
 /// Starts the AI.
@@ -887,6 +926,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "send_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
             remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            onyx_core::update::check_not_updating()?;
             let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
                 .chats
@@ -1026,6 +1066,7 @@ pub async fn send_message(
     options: Option<ChatOptions>,
 ) -> Result<Message, ApiError> {
     // A Basalt update waits until this reply is finished.
+    onyx_core::update::check_not_updating()?;
     let _reply = onyx_core::update::ReplyGuard::begin();
     Ok(services
         .chats

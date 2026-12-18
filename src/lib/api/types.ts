@@ -485,6 +485,10 @@ export interface UpdateState {
   /** The older version kept for "Go back". */
   previous: string | null;
   lastChecked: number | null;
+  /** The new version was checked by Basalt's health check only; its first real start is watched. */
+  unverified: boolean;
+  /** That first start failed: offer to go back. */
+  startFailed: boolean;
 }
 
 export interface UpdateResult {
