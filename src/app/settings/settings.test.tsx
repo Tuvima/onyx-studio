@@ -1,0 +1,237 @@
+import { describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { renderWithProviders } from "../../test-utils";
+import * as api from "../../lib/api";
+import { SettingsPage, tabFromParam } from "./index";
+
+describe("Settings navigation", () => {
+  it("falls back to General for a missing or unknown tab", () => {
+    expect(tabFromParam(null)).toBe("general");
+    expect(tabFromParam("nope")).toBe("general");
+    expect(tabFromParam("cloud")).toBe("cloud");
+  });
+
+  it("opens the tab named in ?tab=", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=cloud");
+    expect(await screen.findByRole("heading", { level: 1, name: "Cloud models" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Cloud models" }).getAttribute("aria-current")).toBe("page");
+    expect(await screen.findByRole("heading", { name: "Providers" })).toBeTruthy();
+  });
+
+  it("switches tabs with the sub-navigation", async () => {
+    renderWithProviders(<SettingsPage />, "/settings");
+    await userEvent.click(await screen.findByRole("link", { name: "This computer" }));
+    expect(await screen.findByRole("heading", { name: "Where things are kept" })).toBeTruthy();
+  });
+});
+
+describe("General: guard rail", () => {
+  it("shows the Simple view first and checks it against this PC", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    expect(await screen.findByText("Conversation length")).toBeTruthy();
+    expect(await screen.findByText("Will start, with RAM help")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Long" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("blocks saving when the settings won't run", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    await screen.findByText("Will start, with RAM help");
+    await userEvent.click(screen.getByRole("radio", { name: "Longest" }));
+    expect(await screen.findByText("Won't start with these settings")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Save/ }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("switch", { name: "Save memory" }));
+    expect(await screen.findByText("Will start, with RAM help")).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole("button", { name: /Save/ }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("saves the simple settings", async () => {
+    const spy = vi.spyOn(api, "saveSettings");
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    await screen.findByText("Will start, with RAM help");
+    await userEvent.click(screen.getByRole("radio", { name: "Quick" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(api.getSettings()).resolves.toMatchObject({ simple: { thinking: "quick" } }));
+    spy.mockRestore();
+  });
+
+  it("Advanced: shows rows, marks a change and resets it, and shows the Basalt config", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    await screen.findByText("Will start, with RAM help");
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    expect(await screen.findByRole("combobox", { name: "Conversation memory format" })).toBeTruthy();
+    expect((await screen.findAllByText("Recommended")).length).toBeGreaterThan(3);
+    await userEvent.selectOptions(screen.getByLabelText("Conversation memory format"), "fp16");
+    const reset = screen.getByRole("button", { name: "Reset Conversation memory format to recommended" });
+    expect(reset.textContent).toBe("Changed · Reset");
+    await userEvent.click(reset);
+    expect(screen.queryByRole("button", { name: /Reset Conversation memory format/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show the Basalt config" }));
+    expect(screen.getByLabelText("Basalt config").textContent).toContain('"version": 2');
+    await userEvent.click(screen.getByRole("button", { name: "Fastest replies" }));
+    await userEvent.click(screen.getByRole("button", { name: "Simple" }));
+    expect(screen.getByRole("radio", { name: "Standard" }).getAttribute("aria-checked")).toBe("true");
+  });
+});
+
+describe("When it runs", () => {
+  it("saves a power setting at once", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=power");
+    const sw = await screen.findByRole("switch", { name: "Open the window at start" });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(sw);
+    await waitFor(async () => expect((await api.getPowerSettings()).openWindowAtStart).toBe(true));
+    await userEvent.click(screen.getByRole("radio", { name: /Always ready/ }));
+    await waitFor(async () => expect((await api.getPowerSettings()).idleMode).toBe("always"));
+    expect(screen.queryByLabelText("Free memory after")).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: /Free memory when idle/ }));
+    await userEvent.selectOptions(await screen.findByLabelText("Free memory after"), "60");
+    await waitFor(async () => expect((await api.getPowerSettings()).idleMinutes).toBe(60));
+  });
+
+  it("saves device hours and days", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=power");
+    await userEvent.click(await screen.findByRole("switch", { name: "Only during these hours" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sunday" }));
+    await waitFor(async () => {
+      const h = (await api.getPowerSettings()).deviceHours;
+      expect(h.enabled).toBe(true);
+      expect(h.days).not.toContain("sun");
+    });
+  });
+});
+
+describe("Cloud models", () => {
+  it("takes the key in a password field and never shows it back", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=cloud");
+    const spy = vi.spyOn(api, "connectProvider").mockResolvedValue({ id: "anthropic", kind: "anthropic", label: "Anthropic", baseUrl: null, connected: true });
+    const row = (await screen.findByText("Anthropic")).closest("div") as HTMLElement;
+    await userEvent.click(within(row.parentElement as HTMLElement).getByRole("button", { name: "Connect" }));
+    const field = await screen.findByLabelText("API key");
+    expect(field.getAttribute("type")).toBe("password");
+    await userEvent.type(field, "sk-secret-123");
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("anthropic", "sk-secret-123", undefined));
+    await waitFor(() => expect(screen.queryByLabelText("API key")).toBeNull());
+    expect(document.body.textContent).not.toContain("sk-secret-123");
+    spy.mockRestore();
+  });
+
+  it("shows a connected provider with Disconnect", async () => {
+    const list = vi.spyOn(api, "listProviders").mockResolvedValue([{ id: "openai", kind: "openai", label: "OpenAI", baseUrl: null, connected: true }]);
+    const off = vi.spyOn(api, "disconnectProvider").mockResolvedValue();
+    renderWithProviders(<SettingsPage />, "/settings?tab=cloud");
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect OpenAI" }));
+    await waitFor(() => expect(off).toHaveBeenCalledWith("openai"));
+    expect(screen.getByText("Connected")).toBeTruthy();
+    list.mockRestore();
+    off.mockRestore();
+  });
+});
+
+describe("Devices", () => {
+  it("turns sharing on, shows the pairing code and the host fingerprint to compare", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=devices");
+    expect((await screen.findByRole("button", { name: "Show a pairing code" })).hasAttribute("disabled")).toBe(true);
+    await userEvent.click(screen.getByRole("switch", { name: "Let other devices use this PC" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Show a pairing code" }) as HTMLButtonElement).disabled).toBe(false));
+    await userEvent.click(screen.getByRole("button", { name: "Show a pairing code" }));
+    expect(await screen.findByText("482913")).toBeTruthy();
+    expect(screen.getByLabelText("Host certificate fingerprint").textContent).toBe("AB12 CD34 EF56 AB12 CD34 EF56 AB12 CD34 EF56 AB12 CD34 EF56 AB12 CD34 EF56 AB12");
+    expect(screen.getByText(/Expires in 5:00/)).toBeTruthy();
+  });
+
+  it("keeps cloud models off for paired devices until the owner turns the switch on", async () => {
+    const base = { enabled: true, port: 47600, devices: 0, restartAi: false };
+    const get = vi.spyOn(api, "getSharing").mockResolvedValue({ ...base, allowDevicesCloud: false });
+    const spy = vi.spyOn(api, "setDevicesCloud").mockResolvedValue({ ...base, allowDevicesCloud: true });
+    renderWithProviders(<SettingsPage />, "/settings?tab=devices");
+    const name = "Let paired devices use my cloud models (paid)";
+    const cloud = await screen.findByRole("switch", { name });
+    expect(cloud.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect((screen.getByRole("switch", { name }) as HTMLButtonElement).disabled).toBe(false));
+    await userEvent.click(screen.getByRole("switch", { name }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith(true));
+    get.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("offers to restart the AI when sharing changes while it runs", async () => {
+    const spy = vi.spyOn(api, "setSharing").mockResolvedValue({ enabled: true, port: 47600, devices: 0, allowDevicesCloud: false, restartAi: true });
+    renderWithProviders(<SettingsPage />, "/settings?tab=devices");
+    await userEvent.click(await screen.findByRole("switch", { name: "Let other devices use this PC" }));
+    expect(await screen.findByRole("button", { name: "Restart the AI" })).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it("lists paired devices and removes one", async () => {
+    const list = vi.spyOn(api, "listDevices").mockResolvedValue([{ id: "d1", name: "Shy's iPhone", createdAt: 1, lastSeen: 0 }]);
+    const rm = vi.spyOn(api, "removeDevice").mockResolvedValue();
+    renderWithProviders(<SettingsPage />, "/settings?tab=devices");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Shy's iPhone" }));
+    await waitFor(() => expect(rm).toHaveBeenCalledWith("d1"));
+    list.mockRestore();
+    rm.mockRestore();
+  });
+});
+
+describe("Model sources", () => {
+  it("checks a link and notes GGUF models can't run", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=sources");
+    await userEvent.type(await screen.findByLabelText(/Paste a Hugging Face model page/), "https://huggingface.co/someone/model-GGUF");
+    await userEvent.click(screen.getByRole("button", { name: "Check link" }));
+    expect(await screen.findByText(/made for other apps like LM Studio/)).toBeTruthy();
+  });
+
+  it("finds Basalt files for a good link", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=sources");
+    await userEvent.type(await screen.findByLabelText(/Paste a Hugging Face model page/), "https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt");
+    await userEvent.click(screen.getByRole("button", { name: "Check link" }));
+    expect(await screen.findByText("Found Basalt models in this repository")).toBeTruthy();
+    expect(screen.getByText("Already on this PC")).toBeTruthy();
+  });
+
+  it("turns a source off and saves it", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=sources");
+    await userEvent.click(await screen.findByRole("switch", { name: "Hugging Face community" }));
+    await waitFor(async () => expect((await api.getSources()).community).toBe(false));
+  });
+
+  it("keeps the Hugging Face token in a password field and clears it after saving", async () => {
+    const spy = vi.spyOn(api, "setHfToken").mockResolvedValue();
+    renderWithProviders(<SettingsPage />, "/settings?tab=sources");
+    const field = (await screen.findByLabelText("Access token (read only)")) as HTMLInputElement;
+    expect(field.type).toBe("password");
+    await userEvent.type(field, "hf_abc");
+    await userEvent.click(screen.getByRole("button", { name: "Save token" }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("hf_abc"));
+    await waitFor(() => expect(field.value).toBe(""));
+    expect(await screen.findByText(/Connected · stored in/)).toBeTruthy();
+    spy.mockRestore();
+  });
+});
+
+describe("This computer", () => {
+  it("shows the role and the three locations, and moves the models folder", async () => {
+    const move = vi.spyOn(api, "moveModelsFolder").mockResolvedValue();
+    renderWithProviders(<SettingsPage />, "/settings?tab=computer");
+    expect(await screen.findByText("Host")).toBeTruthy();
+    expect(await screen.findByText("E:\\Onyx Studio Models")).toBeTruthy();
+    expect(screen.getByText("Basalt (the AI engine)")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Move models folder" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move your models" });
+    const go = within(dialog).getByRole("button", { name: "Move models" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    await userEvent.type(within(dialog).getByLabelText("New folder"), "D:\\Models");
+    await userEvent.click(go);
+    await waitFor(() => expect(move).toHaveBeenCalledWith("D:\\Models"));
+    expect(await within(dialog).findByText("Your models are in their new folder.")).toBeTruthy();
+    move.mockRestore();
+  });
+
+  it("shows recent log lines", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=computer");
+    await userEvent.click(await screen.findByRole("button", { name: "Show recent lines" }));
+    expect(await screen.findByRole("dialog", { name: "Logs" })).toBeTruthy();
+  });
+});

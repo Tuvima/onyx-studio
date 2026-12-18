@@ -1,0 +1,210 @@
+//! Onyx Studio Tauri shell: builder, plugins and command registration.
+
+mod commands;
+mod events;
+mod power_os;
+mod state;
+
+use onyx_core::chats::ChatService;
+use onyx_core::download::DownloadManager;
+use onyx_core::paths::default_locations;
+use onyx_core::providers::ProviderService;
+use onyx_core::remote::{self, EventBus, RemoteClient, RemoteHost};
+use onyx_core::secrets::KeyringStore;
+use onyx_core::server::ServerManager;
+use state::AppState;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use tauri::{Manager, RunEvent, WindowEvent};
+
+/// Starts the Onyx Studio desktop app.
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            power_os::show_main(app)
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .setup(|app| {
+            let hidden = std::env::args().any(|a| a == "--hidden");
+            let handle = app.handle().clone();
+            let locations = default_locations()?;
+            let bus = EventBus::default();
+            app.manage(bus.clone());
+            let downloads = DownloadManager::new(
+                locations.app.clone(),
+                Arc::new(KeyringStore),
+                events::download_emitter(handle.clone()),
+            )?;
+            let server = ServerManager::new(events::server_emitter(handle.clone()))?;
+            let providers = Arc::new(ProviderService::new(&locations.app, Arc::new(KeyringStore)));
+            let local_server = server.clone();
+            let chats = Arc::new(ChatService::new(
+                &locations.app,
+                providers.clone(),
+                Arc::new(KeyringStore),
+                Arc::new(move || {
+                    format!(
+                        "http://127.0.0.1:{}",
+                        local_server.status().port.unwrap_or(8080)
+                    )
+                }),
+            ));
+            let hours_dir = locations.app.clone();
+            let hours_ok = Arc::new(move || {
+                onyx_core::power::load_power(&hours_dir)
+                    .map(|p| onyx_core::power::within_device_hours_now(&p.device_hours))
+                    .unwrap_or(true)
+            });
+            let remote_host = RemoteHost::new(
+                &locations.app,
+                Arc::new(commands::TauriDispatcher::new(handle.clone())),
+                bus,
+                hours_ok,
+            )?;
+            let remote_client = RemoteClient::new(&locations.app, Arc::new(KeyringStore));
+            app.manage(commands::Services {
+                chats,
+                providers,
+                remote_host: remote_host.clone(),
+                remote_client,
+                forwarder: Mutex::new(None),
+            });
+            // Sharing carries on from last time, and keep-awake follows whether any device is paired.
+            let share_dir = locations.app.clone();
+            let share_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if remote::get_sharing(&share_dir).unwrap_or(false)
+                    && remote_host.start(remote::PORT).await.is_err()
+                {
+                    let _ = remote::save_sharing(&share_dir, false);
+                }
+                loop {
+                    let paired = remote_host.address().is_some() && remote_host.device_count() > 0;
+                    share_handle
+                        .state::<AppState>()
+                        .devices_paired
+                        .store(paired, std::sync::atomic::Ordering::Relaxed);
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+            });
+            app.manage(AppState {
+                downloads: downloads.clone(),
+                server,
+                vram_total_mib: Mutex::new(None),
+                devices_paired: AtomicBool::new(false),
+                started_by_os: hidden,
+            });
+            // Downloads that were running when the app was closed carry on.
+            tauri::async_runtime::spawn(async move {
+                let _ = downloads.resume_pending();
+            });
+            power_os::setup(app, hidden)?;
+            if hidden {
+                // Started by the computer: get the AI ready, loading the model only when it is first used.
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let _ = commands::start_server_impl(&state, None, true).await;
+                });
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && power_os::close_hides_to_tray() {
+                    api.prevent_close();
+                    power_os::hide_main(window.app_handle());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_info,
+            commands::get_locations,
+            commands::set_locations,
+            commands::get_setup_state,
+            commands::save_setup_state,
+            commands::pick_folder,
+            commands::has_hf_token,
+            commands::open_folder,
+            commands::open_logs_folder,
+            commands::get_hardware_report,
+            commands::list_drives,
+            commands::install_basalt,
+            commands::get_install_status,
+            commands::run_doctor,
+            commands::install_ffmpeg,
+            commands::get_ffmpeg_status,
+            commands::get_catalog,
+            commands::inspect_link,
+            commands::add_model_link,
+            commands::set_hf_token,
+            commands::clear_hf_token,
+            commands::get_sources,
+            commands::set_sources,
+            commands::start_download,
+            commands::pause_download,
+            commands::cancel_download,
+            commands::list_downloads,
+            commands::list_local_models,
+            commands::delete_model,
+            commands::move_models_folder,
+            commands::get_fit,
+            commands::recommend,
+            commands::start_server,
+            commands::stop_server,
+            commands::get_server_status,
+            commands::get_server_log,
+            commands::get_settings,
+            commands::save_settings,
+            commands::preview_settings,
+            commands::get_basalt_config,
+            commands::get_power_settings,
+            commands::save_power_settings,
+            commands::get_metrics,
+            commands::list_projects,
+            commands::save_project,
+            commands::delete_project,
+            commands::add_project_file,
+            commands::remove_project_file,
+            commands::list_chats,
+            commands::get_chat,
+            commands::save_chat,
+            commands::delete_chat,
+            commands::send_message,
+            commands::stop_generation,
+            commands::list_providers,
+            commands::connect_provider,
+            commands::disconnect_provider,
+            commands::list_cloud_models,
+            commands::get_role,
+            commands::set_role,
+            commands::get_sharing,
+            commands::set_sharing,
+            commands::set_devices_cloud,
+            commands::start_pairing,
+            commands::pair_with_host,
+            commands::get_paired_host,
+            commands::forget_host,
+            commands::list_devices,
+            commands::remove_device,
+            commands::find_hosts,
+            commands::remote_call,
+            commands::remote_events,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Onyx Studio");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            // Stop the AI we started when the app quits.
+            if let Some(state) = handle.try_state::<AppState>() {
+                let _ = tauri::async_runtime::block_on(state.server.stop_server());
+            }
+        }
+    });
+}

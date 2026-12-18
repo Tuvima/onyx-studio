@@ -1,0 +1,321 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MessageCircle, MoreHorizontal } from "lucide-react";
+import { deleteChat, getChat, getServerStatus, getSettings, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import type { Chat, IncomingPart, ModelRef, Thinking } from "../../lib/api";
+import { Badge } from "../../components/Badge";
+import { Button } from "../../components/Button";
+import { Dialog } from "../../components/Dialog";
+import { EmptyState } from "../../components/EmptyState";
+import { ErrorState } from "../../components/ErrorState";
+import { Menu } from "../../components/Menu";
+import { ModelPicker } from "../../components/ModelPicker";
+import { Progress } from "../../components/Progress";
+import { toShownError, type ShownError } from "../../components/toError";
+import { useModelDirectory } from "../../components/useModelDirectory";
+import { readAttachment, type Attachment } from "./attachments";
+import { Composer } from "./Composer";
+import { MessageList } from "./MessageList";
+import { usePrefs } from "./prefs";
+import { lastSends, useStreamStore, type Stream } from "./streamStore";
+
+const EFFORT: Record<Thinking, string | null> = { off: "none", quick: "low", deep: null };
+
+/** Chat screen. `/chat` starts a new chat (optionally `?project=<id>`); `/chat/:chatId` opens one. */
+export function ChatPage() {
+  const { chatId } = useParams();
+  const [params] = useSearchParams();
+  const project = params.get("project");
+  return <ChatView key={`${chatId ?? "new"}:${project ?? ""}`} chatId={chatId} projectParam={project} />;
+}
+
+function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: string | null }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const directory = useModelDirectory();
+  const lastModel = usePrefs((s) => s.lastModel);
+  const setLastModel = usePrefs((s) => s.setLastModel);
+  const stream: Stream | undefined = useStreamStore((s) => (chatId ? s.streams[chatId] : undefined));
+
+  const chatQuery = useQuery({ queryKey: ["chat", chatId], queryFn: () => getChat(chatId!), enabled: !!chatId });
+  const projects = useQuery({ queryKey: ["projects"], queryFn: listProjects });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
+  const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
+
+  const chat: Chat | undefined = chatQuery.data;
+  const projectId = chat?.projectId ?? projectParam;
+  const project = (projects.data ?? []).find((p) => p.id === projectId);
+
+  const [draftModel, setDraftModel] = useState<ModelRef | null>(null);
+  const draftText = (useLocation().state as { draft?: string } | null)?.draft;
+  const model: ModelRef = chat?.model ?? draftModel ?? project?.defaultModel ?? lastModel ?? localModel("");
+  const described = directory.describe(model);
+
+  const [chosenThinking, setChosenThinking] = useState<Thinking | null>(null);
+  const thinking: Thinking = chosenThinking ?? settings.data?.simple.thinking ?? "quick";
+
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachError, setAttachError] = useState<ShownError | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [loadingModel, setLoadingModel] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<ShownError | null>(null);
+  const [startError, setStartError] = useState<ShownError | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const draggingDepth = useRef(0);
+
+  const generating = !!stream && !stream.done;
+  const aiStopped = model.provider === "local" && server.data !== undefined && server.data.state !== "running" && server.data.state !== "external" && server.data.state !== "asleep";
+
+  async function attach(files: File[]) {
+    setAttachError(null);
+    for (const file of files) {
+      try {
+        const a = await readAttachment(file);
+        setAttachments((prev) => [...prev, a]);
+      } catch (e) {
+        setAttachError(toShownError(e));
+      }
+    }
+  }
+
+  async function run(parts: IncomingPart[], user: Stream["user"]) {
+    let id = chatId;
+    setStartError(null);
+    try {
+      if (!id) {
+        const created = await saveChat({ id: "", title: "New chat", projectId: projectId ?? null, createdAt: "", updatedAt: "", model, messages: [] });
+        id = created.id;
+        void qc.invalidateQueries({ queryKey: ["chats"] });
+      }
+      lastSends.set(id, { parts, user });
+      useStreamStore.getState().begin(id, user);
+      if (!chatId) void navigate(`/chat/${id}`, { replace: true });
+      setLastModel(model);
+      if (aiStopped) qc.setQueryData(["server-status"], await startServer());
+      const message = await sendMessage(id, parts, { reasoningEffort: EFFORT[thinking] });
+      await qc.invalidateQueries({ queryKey: ["chat", id] });
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+      useStreamStore.getState().finish(id, message.id);
+    } catch (e) {
+      if (id) useStreamStore.getState().fail(id, e);
+      else setStartError(toShownError(e));
+    }
+  }
+
+  function send(text: string) {
+    const parts: IncomingPart[] = [...(text ? [{ kind: "text" as const, text }] : []), ...attachments];
+    const user = { text, files: attachments.map((a) => ({ name: a.name, kind: a.kind })) };
+    setAttachments([]);
+    void run(parts, user);
+  }
+
+  async function retry() {
+    const again = chatId ? lastSends.get(chatId) : undefined;
+    if (!again) return;
+    if (aiStopped) {
+      try {
+        qc.setQueryData(["server-status"], await startServer());
+      } catch (e) {
+        useStreamStore.getState().fail(chatId!, e);
+        return;
+      }
+    }
+    void run(again.parts, again.user);
+  }
+
+  async function switchModel(ref: ModelRef) {
+    setSwitchError(null);
+    let next = ref;
+    if (ref.provider === "local" && ref.model !== "") {
+      setLoadingModel(directory.describe(ref).name);
+      try {
+        const status = await startServer(ref.model);
+        qc.setQueryData(["server-status"], status);
+        next = localModel(status.model ?? "");
+      } catch (e) {
+        setSwitchError(toShownError(e));
+        return;
+      } finally {
+        setLoadingModel(null);
+      }
+    }
+    setLastModel(next);
+    if (chat) {
+      await saveChat({ ...chat, model: next });
+      await qc.invalidateQueries({ queryKey: ["chat", chat.id] });
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+    } else {
+      setDraftModel(next);
+    }
+  }
+
+  const remove = useMutation({
+    mutationFn: () => deleteChat(chatId!),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["chats"] });
+      setConfirmDelete(false);
+      void navigate(projectId ? `/projects/${projectId}` : "/chat", { replace: true });
+    },
+  });
+
+  // Dropping files anywhere on the chat attaches them.
+  const dropProps = {
+    onDragEnter: (e: React.DragEvent) => {
+      if (e.dataTransfer.types.includes("Files")) {
+        draggingDepth.current += 1;
+        setDragging(true);
+      }
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+    },
+    onDragLeave: () => {
+      draggingDepth.current = Math.max(0, draggingDepth.current - 1);
+      if (draggingDepth.current === 0) setDragging(false);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      draggingDepth.current = 0;
+      setDragging(false);
+      void attach(Array.from(e.dataTransfer.files));
+    },
+  };
+
+  useEffect(() => {
+    document.title = chat?.title ? `${chat.title} · Onyx Studio` : "Onyx Studio";
+  }, [chat?.title]);
+
+  if (chatId && chatQuery.isError && !stream) {
+    return (
+      <div className="p-5 md:p-7">
+        <ErrorState message={toShownError(chatQuery.error).message} fixLabel="Back to chat" onFix={() => void navigate("/chat")} />
+      </div>
+    );
+  }
+
+  const title = chat?.title && chat.title !== "" ? chat.title : "New chat";
+  const messages = chat?.messages ?? [];
+  const empty = messages.length === 0 && !stream;
+
+  return (
+    <div className="relative flex h-full min-h-0 flex-col" {...dropProps}>
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-850 px-5 py-3.5 md:px-7">
+        <div className="flex min-w-0 items-center gap-2">
+          {project ? (
+            <>
+              <Link to={`/projects/${project.id}`} className="truncate text-text-secondary no-underline hover:text-stone-50">
+                {project.name}
+              </Link>
+              <span aria-hidden="true" className="text-stone-500">
+                /
+              </span>
+            </>
+          ) : null}
+          <h1 className="m-0 truncate text-base font-semibold text-stone-50">{title}</h1>
+        </div>
+        <div className="flex items-center gap-2">
+          {described.cloud ? <Badge>Paid · leaves this PC</Badge> : null}
+          <ModelPicker value={model} onChange={(ref) => void switchModel(ref)} />
+          {chatId ? (
+            <Menu
+              align="right"
+              ariaLabel="Chat options"
+              label={<MoreHorizontal size={18} aria-hidden="true" />}
+              triggerClassName="w-10 px-0"
+              items={[{ id: "delete", label: "Delete chat", danger: true, onSelect: () => setConfirmDelete(true) }]}
+            />
+          ) : null}
+        </div>
+      </header>
+
+      {loadingModel ? (
+        <div role="status" className="flex flex-wrap items-center gap-3 border-b border-stone-850 px-5 py-2.5 md:px-7">
+          <span className="text-stone-50">Loading {loadingModel}…</span>
+          <Progress className="max-w-xs flex-1" label={`Loading ${loadingModel}`} value={server.data?.state === "starting" ? server.data.percent : null} />
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              void stopServer();
+              setLoadingModel(null);
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      ) : null}
+      {switchError ? (
+        <div className="px-5 pt-3 md:px-7">
+          <ErrorState message={switchError.message} fixLabel="Dismiss" onFix={() => setSwitchError(null)} details={switchError.details} />
+        </div>
+      ) : null}
+
+      {chatId && chatQuery.isLoading && !stream ? (
+        <p className="m-0 p-7 text-text-secondary">Opening your chat…</p>
+      ) : empty ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto">
+          <EmptyState
+            icon={<MessageCircle size={32} aria-hidden="true" />}
+            title="What can I help with?"
+            description={aiStopped ? "Your AI isn't running yet. It starts when you send your first message." : "Ask a question, or drop in a picture, video or document."}
+          />
+        </div>
+      ) : (
+        <MessageList
+          messages={messages}
+          model={model}
+          stream={stream}
+          onRetry={() => void retry()}
+          retryLabel={aiStopped ? "Start your AI and try again" : "Try again"}
+        />
+      )}
+
+      {startError ? (
+        <div className="mx-auto w-full max-w-[820px] px-5 md:px-7">
+          <ErrorState message={startError.message} details={startError.details} fixLabel="Dismiss" onFix={() => setStartError(null)} />
+        </div>
+      ) : null}
+      {attachError ? (
+        <div className="mx-auto w-full max-w-[820px] px-5 md:px-7">
+          <ErrorState message={attachError.message} fixLabel="Dismiss" onFix={() => setAttachError(null)} />
+        </div>
+      ) : null}
+      <Composer
+        initialText={draftText}
+        attachments={attachments}
+        onAttach={(files) => void attach(files)}
+        onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, j) => j !== i))}
+        thinking={thinking}
+        onThinking={setChosenThinking}
+        generating={generating}
+        blocked={!!loadingModel}
+        onSend={send}
+        onStop={() => chatId && void stopGeneration(chatId)}
+      />
+
+      {dragging ? (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-ember-500 bg-stone-950/80 text-lg font-semibold text-stone-50">Drop to attach</div>
+      ) : null}
+
+      <Dialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title="Delete this chat?"
+        description="The conversation is removed from this PC. This can't be undone."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
+              Keep it
+            </Button>
+            <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+              Delete chat
+            </Button>
+          </>
+        }
+      >
+        {remove.isError ? <ErrorState message={toShownError(remove.error).message} fixLabel="Try again" onFix={() => remove.mutate()} /> : null}
+      </Dialog>
+    </div>
+  );
+}

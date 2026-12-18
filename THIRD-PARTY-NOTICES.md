@@ -10,7 +10,7 @@ Onyx Studio is an independent project. It is not made by, endorsed by or affilia
 | --- | --- | --- | --- |
 | [Basalt](https://github.com/jesdga95/basalt) inference engine | Jesús Gulfo and contributors | MIT | Downloaded from Basalt's official GitHub releases; the signature and SHA-256 are checked before use. Basalt's own `LICENSE` and `THIRD_PARTY_LICENSES` files are kept with it. |
 | Basalt's Python packages (`uv.lock`) | Various | Listed in Basalt's `THIRD_PARTY_LICENSES` | Downloaded from PyPI by uv, as Basalt's lock file pins them |
-| [uv](https://github.com/astral-sh/uv) | Astral Software Inc. | MIT or Apache-2.0 | Bundled with the app to set up Python |
+| [uv](https://github.com/astral-sh/uv) | Astral Software Inc. | MIT or Apache-2.0 | Bundled with the app (version 0.13.17, downloaded and checked by SHA-256 at build time by `scripts/fetch-uv.mjs`) to set up Python |
 | Python 3.12 | Python Software Foundation | PSF License | Downloaded by uv when the computer has no suitable Python |
 | [Inter](https://github.com/rsms/inter) font | Rasmus Andersson and the Inter project authors | SIL Open Font License 1.1 ([notice](https://github.com/Tuvima/onyx-studio/blob/main/assets/fonts/Inter-OFL.txt)) | Bundled, for all interface text |
 | [Tuvima Sans](https://github.com/Tuvima/onyx-studio/blob/main/assets/fonts/TuvimaSans-OFL.txt) font, based on [Montserrat](https://github.com/JulietaUla/Montserrat) | The Montserrat Project Authors; modified by Tuvima | SIL Open Font License 1.1 | Used only in the logo files, as outlines; the font file is kept for redrawing them |
@@ -26,3 +26,40 @@ Models are downloaded from Hugging Face at your request. Each model has its own 
 ## Libraries used to build the app
 
 The desktop app is built with Tauri, React and other open-source libraries. Before the first release, this section will list every library and its licence, generated from the project's Rust (`cargo`) and JavaScript (`npm`) dependency lists. Only libraries under licences compatible with MIT are accepted.
+
+The main ones, added with the scaffold:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| Rust crates and npm packages (MIT/Apache-2.0): Tauri 2 and its plugins, React 19, React Router 7, Vite, Tailwind CSS 4, Vitest, Testing Library, TypeScript, ESLint, typescript-eslint, serde, thiserror, directories, tempfile | Their respective authors (listed in each package) | MIT or Apache-2.0 | Built into the app or used only while building it |
+
+Added with the install engine (hardware check, Basalt download, Python and FFmpeg setup):
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| tokio, reqwest (with rustls and aws-lc-rs; aws-lc is ISC/Apache-2.0/MIT/BSD-3-Clause), futures-util, sysinfo, sha2, hmac, hex, flate2, tar, zip (with zopfli, Apache-2.0) | Their respective authors | MIT, Apache-2.0 or ISC | Built into the app |
+| minisign-verify | Frank Denis | MIT | Built into the app; checks Basalt's release signature |
+| wiremock, minisign (tests only) | Their respective authors | MIT or Apache-2.0 | Used only while testing; not shipped |
+
+Added with the model library, downloads and server control:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| keyring (with linux-keyutils on Linux, and the native Windows and macOS stores), regex, chrono, libc | Their respective authors | MIT or Apache-2.0 | Built into the app; keyring keeps the Hugging Face token and cloud keys in the operating system's secure store |
+| jsonschema (tests only; without its network features) | Their respective authors | MIT | Used only while testing, to check generated Basalt configs against Basalt's schema; not shipped |
+
+Added with chats, cloud providers and other devices:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| tokio-util, async-trait, base64, rand | Their respective authors | MIT or Apache-2.0 | Built into the app; stops answers on request, encodes pictures and files for models, makes pairing codes and device keys |
+| axum, axum-server, rustls (with aws-lc-rs), rustls-pki-types | Their respective authors | MIT, Apache-2.0 or ISC | Built into the app; the secure HTTPS server other devices connect to, and the client check that pins the host's certificate |
+| rcgen | Their respective authors | MIT or Apache-2.0 | Built into the app; makes the sharing certificate on this PC |
+| mdns-sd | Their respective authors | MIT or Apache-2.0 | Built into the app; lets devices find this PC on the home network (`_onyxstudio._tcp`) |
+| tokio `test-util` feature (tests only) | The Tokio authors | MIT | Used only while testing; not shipped |
+
+Added with the screens (chat, projects and shared components):
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| zustand, @tanstack/react-query, react-markdown, remark-gfm, rehype-highlight (with highlight.js, BSD-3-Clause), lucide-react (ISC) | Their respective authors | MIT, ISC or BSD-3-Clause | Built into the app |

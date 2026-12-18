@@ -15,3 +15,9 @@ src-tauri/gen/
 Thumbs.db
 .vscode/
 .idea/
+
+# Cargo workspace build output
+target/
+
+# TypeScript incremental build info
+*.tsbuildinfo

@@ -1,0 +1,12 @@
+[
+  {"type": "file", "oid": "a1", "size": 1519, "path": ".gitattributes"},
+  {"type": "file", "oid": "a2", "size": 3120, "path": "README.md"},
+  {"type": "file", "oid": "a3", "size": 34384266513, "path": "Qwen4-35B-A3B-NVFP4.basalt",
+   "lfs": {"oid": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0", "size": 34384266513, "pointerSize": 135}},
+  {"type": "file", "oid": "a4", "size": 21474836480, "path": "Qwen4-35B-A3B-MXFP8-01.basalt",
+   "lfs": {"oid": "1111111111111111111111111111111111111111111111111111111111111111", "size": 21474836480, "pointerSize": 135}},
+  {"type": "file", "oid": "a5", "size": 15032385536, "path": "Qwen4-35B-A3B-MXFP8-02.basalt",
+   "lfs": {"oid": "2222222222222222222222222222222222222222222222222222222222222222", "size": 15032385536, "pointerSize": 135}},
+  {"type": "directory", "oid": "d1", "path": "docs"},
+  {"type": "file", "oid": "a6", "size": 900, "path": "docs/notes.txt"}
+]

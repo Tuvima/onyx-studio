@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Setup: where things go</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#16181d}
+a{color:#ff9500}a:hover{color:#ffbd10}
+button{font:inherit}
+</style>
+</helmet>
+<div style="min-height: 1040px; background: #16181d; color: #c4c9d4; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding: 20px 40px; border-bottom: 1px solid #282b32">
+<img src="/_blob/e5a73fd4c47d36ab276352931cc19ecb" alt="Onyx Studio" style="height: 28px; width: auto">
+<ol style="display: flex; gap: 8px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; font-size: 13px">
+<li style="padding: 6px 12px; color: #9a9fab">1 Welcome</li>
+<li style="padding: 6px 12px; color: #9a9fab">2 Check this PC</li>
+<li style="padding: 6px 12px; border-radius: 999px; background: #ff7900; color: #16181d; font-weight: 600">3 Where things go</li>
+<li style="padding: 6px 12px; color: #9a9fab">4 Your goals</li>
+<li style="padding: 6px 12px; color: #9a9fab">5 Your model</li>
+<li style="padding: 6px 12px; color: #9a9fab">6 Set up</li>
+</ol>
+</header>
+<main style="flex: 1; display: flex; flex-wrap: wrap; gap: 40px; padding: 40px 40px 32px; max-width: 1200px; width: 100%; box-sizing: border-box; margin: 0 auto">
+<section style="flex: 999 1 600px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h1 style="margin: 0; font-weight: 600; font-size: 38px; line-height: 1.1; color: #f2f3f5">Where should things go?</h1>
+<p style="margin: 0; font-size: 16px; line-height: 1.5">We've picked the best spots on this PC. Models are big and load faster from a fast drive, so they get their own choice.</p>
+</div>
+<sc-for list="{{places}}" as="p" hint-placeholder-count="3">
+<div style="background: #1c1f26; border: 1px solid {{p.border}}; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+<div style="display: flex; flex-direction: column; gap: 4px; min-width: 0"><span style="color: #f2f3f5; font-weight: 600; font-size: 16px">{{p.title}}</span><span style="color: #9a9fab; line-height: 1.45">{{p.note}}</span></div>
+<span style="padding: 4px 10px; border-radius: 999px; background: #282b32; font-size: 12px; white-space: nowrap">Needs {{p.need}}</span>
+</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center">
+<span style="flex: 1 1 280px; min-height: 42px; display: flex; align-items: center; padding: 0 14px; border-radius: 8px; background: #16181d; border: 1px solid #343740; color: #f2f3f5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{p.path}}</span>
+<button type="button" style="min-height: 42px; padding: 0 16px; border-radius: 8px; background: transparent; color: #c4c9d4; border: 1px solid #454953; cursor: pointer">Change</button>
+</div>
+<span style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: {{p.msgColor}}"><span style="width: 8px; height: 8px; border-radius: 999px; background: {{p.msgColor}}"></span>{{p.msg}}</span>
+</div>
+</sc-for>
+<div style="background: #1c1f26; border: 1px solid #282b32; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px">
+<button type="button" role="switch" aria-checked="{{startOn}}" onClick="{{toggleStart}}" style="display: flex; align-items: center; gap: 16px; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; color: inherit">
+<span style="flex: 1; display: flex; flex-direction: column; gap: 4px"><span style="color: #f2f3f5; font-weight: 600; font-size: 16px">Start Onyx Studio with Windows</span><span style="color: #9a9fab; line-height: 1.45">Recommended if you'll use it from your phone. It waits in the system tray and only loads a model when you ask something.</span></span>
+<span style="flex: none; width: 46px; height: 26px; border-radius: 999px; background: {{startBg}}; position: relative"><span style="position: absolute; top: 3px; left: {{knob}}; width: 20px; height: 20px; border-radius: 999px; background: {{knobBg}}"></span></span>
+</button>
+<span style="font-size: 13px; color: #9a9fab">When nobody's using it, it frees your graphics card after 15 minutes. Change this later in Settings, under When it runs.</span>
+</div>
+</section>
+<aside style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<span style="font-size: 13px; color: #9a9fab; font-weight: 600">Drives on this PC (example)</span>
+<p style="margin: 0; font-size: 13px; color: #9a9fab">Pick a drive for your models:</p>
+<div role="radiogroup" aria-label="Drive for models" style="display: flex; flex-direction: column; gap: 10px">
+<sc-for list="{{drives}}" as="d" hint-placeholder-count="3">
+<button type="button" role="radio" aria-checked="{{d.on}}" onClick="{{d.pick}}" style="display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 12px; cursor: pointer; text-align: left; color: inherit; background: #1c1f26; border: 1px solid {{d.border}}">
+<span style="display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%"><span style="color: #f2f3f5; font-weight: 600">{{d.name}}</span><span style="font-size: 12px; font-weight: 600; color: {{d.speedColor}}">{{d.speed}}</span></span>
+<span style="display: block; width: 100%; height: 6px; border-radius: 999px; background: #343740; overflow: hidden"><span style="display: block; height: 100%; width: {{d.usedPct}}; background: #696e7a"></span></span>
+<span style="font-size: 12px; color: #9a9fab">{{d.free}} free of {{d.total}} · {{d.kind}}</span>
+</button>
+</sc-for>
+</div>
+<div style="margin-top: auto; display: flex; gap: 10px; justify-content: flex-end; padding-top: 12px">
+<button type="button" style="min-height: 44px; padding: 0 18px; border-radius: 8px; background: transparent; color: #c4c9d4; border: 1px solid #454953; cursor: pointer">Back</button>
+<a href="Setup-Goals.dc.html" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 22px; border-radius: 8px; background: #ff7900; color: #16181d; font-weight: 600; text-decoration: none">Continue</a>
+</div>
+</aside>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1040}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { drive: 'E', start: true }; }
+  renderVals() {
+    const ds = {
+      C: { name: 'C:  Windows', kind: 'NVMe SSD', speed: 'Fastest', speedColor: '#22c55e', free: '182 GB', total: '1 TB', used: 82 },
+      E: { name: 'E:  Data', kind: 'NVMe SSD', speed: 'Fastest', speedColor: '#22c55e', free: '1.6 TB', total: '2 TB', used: 20 },
+      D: { name: 'D:  Storage', kind: 'Hard drive', speed: 'Slow', speedColor: '#ffbd10', free: '3.2 TB', total: '4 TB', used: 20 }
+    };
+    const k = this.state.drive, d = ds[k];
+    const modelMsg = k === 'D'
+      ? ['Works, but models will take minutes to load and replies may slow down. A fast SSD is strongly recommended.', '#ffbd10']
+      : k === 'C'
+        ? ['Fast, but your Windows drive fills up quickly. Room for about 5 models of this size.', '#ffbd10']
+        : ['Fast drive with lots of room: about 45 models of this size.', '#22c55e'];
+    const places = [
+      { title: 'Onyx Studio', note: 'The app itself. Small, so your Windows drive is fine.', need: '0.2 GB', path: 'C:\\Users\\Shy\\AppData\\Local\\Onyx Studio', msg: 'Installs for you only, so no admin password needed', msgColor: '#22c55e', border: '#282b32' },
+      { title: 'Basalt engine', note: 'The part that runs models, plus its helpers. Kept separate so it can update on its own.', need: '3 GB', path: 'C:\\Users\\Shy\\AppData\\Local\\Onyx Studio\\Basalt', msg: 'Same drive as the app is fine; it barely affects speed', msgColor: '#22c55e', border: '#282b32' },
+      { title: 'Models', note: 'The big files. Speed matters here: some of each model is read from the drive while it answers.', need: '34 GB for your first model', path: k + ':\\Onyx Studio Models', msg: modelMsg[0], msgColor: modelMsg[1], border: '#ff7900' }
+    ];
+    const drives = Object.entries(ds).map(([key, v]) => ({ ...v, on: key === k, usedPct: v.used + '%', border: key === k ? '#ff7900' : '#282b32', pick: () => this.setState({ drive: key }) }));
+    const on = this.state.start;
+    return { places, drives, startOn: on, toggleStart: () => this.setState({ start: !on }), startBg: on ? '#ff7900' : '#343740', knob: on ? '23px' : '3px', knobBg: on ? '#16181d' : '#9a9fab' };
+  }
+}
+</script>
+</body>
+</html>

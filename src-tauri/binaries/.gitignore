@@ -1,0 +1,3 @@
+# Downloaded build tools (fetched by scripts/fetch-uv.mjs), never committed
+*
+!.gitignore

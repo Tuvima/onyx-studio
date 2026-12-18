@@ -1,0 +1,827 @@
+//! P8: turns the simple settings, this PC and Basalt's memory plan into a Basalt config (v2).
+
+use crate::catalog::{Ability, CatalogModel};
+use crate::download::LocalModel;
+use crate::error::{OnyxError, Result};
+use crate::hardware::{DriveInfo, DriveKind, HardwareReport, OsFamily};
+use crate::plan::{fit_from_plan, run_plan, Fit, Plan};
+use crate::power::{IdleMode, PowerSettings};
+use crate::store::{load_json, save_json};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const SCHEMA: &str = include_str!("../catalog/basalt_config.schema.json");
+
+/// How much of a chat or document the AI can remember.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConversationLength {
+    Standard,
+    Long,
+    Longest,
+}
+
+/// How hard the model thinks before answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Thinking {
+    Off,
+    Quick,
+    Deep,
+}
+
+/// The three choices of the Simple view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SimpleSettings {
+    pub conversation_length: ConversationLength,
+    pub thinking: Thinking,
+    pub save_memory: bool,
+}
+
+impl Default for SimpleSettings {
+    fn default() -> Self {
+        SimpleSettings {
+            conversation_length: ConversationLength::Long,
+            thinking: Thinking::Deep,
+            save_memory: false,
+        }
+    }
+}
+
+/// A saved combination of settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preset {
+    pub name: String,
+    pub simple: SimpleSettings,
+    #[serde(default)]
+    pub advanced: BTreeMap<String, Value>,
+}
+
+/// Everything the Settings screen edits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub simple: SimpleSettings,
+    /// Overrides in Basalt's own names (only keys the config schema knows). They win over the automatic values.
+    pub advanced: BTreeMap<String, Value>,
+    pub presets: Vec<Preset>,
+}
+
+/// The model being served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigModel {
+    /// Path of the `.basalt` file (first part), written to the config as is.
+    pub path: String,
+    /// Catalog id, used for the short name.
+    pub id: String,
+    /// The model's own largest context (0 = unknown).
+    pub max_context: u64,
+    pub reads_images: bool,
+}
+
+impl ConfigModel {
+    /// Builds it from a local file and, when known, its catalog entry.
+    pub fn from_local(local: &LocalModel, catalog: Option<&CatalogModel>) -> Self {
+        ConfigModel {
+            path: local.path.to_string_lossy().to_string(),
+            id: catalog
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| local.file.trim_end_matches(".basalt").to_string()),
+            max_context: catalog.map(|c| c.max_context).unwrap_or(0),
+            reads_images: catalog.is_some_and(|c| c.abilities.contains(&Ability::Pictures)),
+        }
+    }
+}
+
+/// How the server is reached and started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerContext {
+    pub port: u16,
+    /// Let other devices use this PC (listen on every address; needs an API key given on the command line).
+    pub share_with_devices: bool,
+    /// Onyx Studio was started by the operating system, so the model loads on first use.
+    pub started_by_os: bool,
+}
+
+impl Default for ServerContext {
+    fn default() -> Self {
+        ServerContext {
+            port: 8080,
+            share_with_devices: false,
+            started_by_os: false,
+        }
+    }
+}
+
+fn settings_file(app_dir: &Path) -> PathBuf {
+    app_dir.join("config").join("settings.json")
+}
+
+/// Reads the saved settings (defaults when none).
+pub fn load_settings(app_dir: &Path) -> Result<Settings> {
+    let s: Settings = load_json(&settings_file(app_dir))?;
+    Ok(s)
+}
+
+/// Checks and saves the settings.
+pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<()> {
+    validate_advanced(&settings.advanced)?;
+    for p in &settings.presets {
+        validate_advanced(&p.advanced)?;
+    }
+    save_json(&settings_file(app_dir), settings)
+}
+
+fn schema() -> Value {
+    serde_json::from_str(SCHEMA).unwrap_or(Value::Null)
+}
+
+fn keys_at(v: &Value, path: &[&str]) -> Vec<String> {
+    let mut cur = v;
+    for p in path {
+        cur = &cur[*p];
+    }
+    cur.as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Settings keys for the model entry (model settings and engine flags).
+pub fn model_keys() -> Vec<String> {
+    let s = schema();
+    let mut k = keys_at(&s, &["$defs", "modelSettings", "properties"]);
+    k.extend(keys_at(&s, &["$defs", "engineFlags", "properties"]));
+    k.extend(keys_at(
+        &s,
+        &["properties", "models", "items", "properties"],
+    ));
+    k
+}
+
+/// Settings keys for the `server` section.
+pub fn server_keys() -> Vec<String> {
+    keys_at(&schema(), &["properties", "server", "properties"])
+}
+
+/// Refuses advanced keys that Basalt's config does not know.
+pub fn validate_advanced(advanced: &BTreeMap<String, Value>) -> Result<()> {
+    let (m, s) = (model_keys(), server_keys());
+    for k in advanced.keys() {
+        if !m.contains(k) && !s.contains(k) {
+            return Err(OnyxError::Invalid(format!(
+                "“{k}” isn't a Basalt setting that Onyx Studio can change."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Largest power of two not above `n` (0 when `n` is 0).
+pub fn pow2_floor(n: u64) -> u64 {
+    if n == 0 {
+        0
+    } else {
+        1u64 << (63 - n.leading_zeros())
+    }
+}
+
+/// The KV type for the settings.
+pub fn kv_for(simple: &SimpleSettings) -> &'static str {
+    if simple.save_memory {
+        "nvfp4"
+    } else {
+        "int8"
+    }
+}
+
+/// The context to ask Basalt to plan for, before its answer is known.
+pub fn requested_context(simple: &SimpleSettings, model_max: u64) -> u64 {
+    match simple.conversation_length {
+        ConversationLength::Standard => 32_768,
+        ConversationLength::Long => 131_072,
+        ConversationLength::Longest => {
+            if model_max > 0 {
+                model_max
+            } else {
+                1_048_576
+            }
+        }
+    }
+}
+
+/// The context that goes into the config, given the plan: the choice, held to what the plan says starts.
+pub fn resolve_context(simple: &SimpleSettings, plan: &Plan, model_max: u64) -> u64 {
+    let kv = kv_for(simple);
+    let starts = plan
+        .largest_context
+        .get(kv)
+        .map(|l| l.starts)
+        .filter(|s| *s > 0);
+    let cap_model = |n: u64| if model_max > 0 { n.min(model_max) } else { n };
+    match simple.conversation_length {
+        ConversationLength::Longest => cap_model(starts.unwrap_or(131_072)),
+        other => {
+            let want = if other == ConversationLength::Standard {
+                32_768
+            } else {
+                131_072
+            };
+            let capped = starts.map_or(want, |s| want.min(s));
+            pow2_floor(cap_model(capped)).max(1024)
+        }
+    }
+}
+
+fn norm_path(s: &str) -> String {
+    s.replace('\\', "/").to_ascii_lowercase()
+}
+
+/// The kind of drive a path is on.
+pub fn drive_kind_for(path: &str, drives: &[DriveInfo]) -> Option<DriveKind> {
+    let p = norm_path(path);
+    drives
+        .iter()
+        .filter(|d| {
+            let m = norm_path(&d.mount);
+            let m = m.trim_end_matches('/');
+            p.starts_with(m)
+                && (m.is_empty() || p.len() == m.len() || p.as_bytes().get(m.len()) == Some(&b'/'))
+        })
+        .max_by_key(|d| d.mount.len())
+        .map(|d| d.kind)
+}
+
+/// A short name for the API: `Qwen4-35B-A3B` → `qwen4`, `Gemma-4-12B` → `gemma-4`.
+pub fn short_alias(id: &str) -> String {
+    let lower = id.to_ascii_lowercase();
+    let mut parts = lower.split('-');
+    let first = parts.next().unwrap_or("model");
+    match parts.next() {
+        Some(second)
+            if !second.is_empty()
+                && second.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && !first.chars().any(|c| c.is_ascii_digit()) =>
+        {
+            format!("{first}-{second}")
+        }
+        _ => first.to_string(),
+    }
+}
+
+/// Builds the Basalt config (v2) for one model.
+pub fn build_config(
+    model: &ConfigModel,
+    hardware: &HardwareReport,
+    plan: &Plan,
+    settings: &Settings,
+    power: &PowerSettings,
+    ctx: &ServerContext,
+) -> Result<Value> {
+    validate_advanced(&settings.advanced)?;
+    let simple = &settings.simple;
+    let kv = kv_for(simple);
+
+    let mut entry = Map::new();
+    entry.insert("model".into(), json!(model.path));
+    entry.insert("alias".into(), json!(short_alias(&model.id)));
+    entry.insert("gpu".into(), json!("0"));
+    entry.insert("kv".into(), json!(kv));
+    entry.insert(
+        "max-context".into(),
+        json!(resolve_context(simple, plan, model.max_context)),
+    );
+    if model.reads_images {
+        entry.insert("vision".into(), json!("dynamic"));
+    }
+    let direct = matches!(
+        drive_kind_for(&model.path, &hardware.drives),
+        Some(DriveKind::Nvme | DriveKind::Ssd)
+    );
+    entry.insert(
+        "ple-io".into(),
+        json!(if direct { "direct" } else { "ram" }),
+    );
+    if plan.host_total > plan.host_available {
+        entry.insert("mmap-experts".into(), json!(true));
+    }
+    entry.insert("checkpoint-pool-mib".into(), json!(1024));
+    match simple.thinking {
+        Thinking::Off => {
+            entry.insert("reasoning-effort".into(), json!("none"));
+        }
+        Thinking::Quick => {
+            entry.insert("reasoning-effort".into(), json!("low"));
+        }
+        Thinking::Deep => {}
+    }
+    if power.idle_mode == IdleMode::Idle && power.idle_minutes > 0 {
+        let secs = u64::from(power.idle_minutes) * 60;
+        if hardware.os.family == OsFamily::Linux {
+            entry.insert("idle-sleep".into(), json!(secs));
+        } else {
+            entry.insert("idle-unload".into(), json!(secs));
+        }
+    }
+
+    let mut server = Map::new();
+    server.insert(
+        "host".into(),
+        json!(if ctx.share_with_devices {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }),
+    );
+    server.insert("port".into(), json!(ctx.port));
+    if ctx.started_by_os {
+        server.insert("lazy".into(), json!(true));
+    }
+
+    let (mk, sk) = (model_keys(), server_keys());
+    for (k, v) in &settings.advanced {
+        if mk.contains(k) {
+            entry.insert(k.clone(), v.clone());
+        } else if sk.contains(k) {
+            server.insert(k.clone(), v.clone());
+        }
+    }
+
+    Ok(json!({ "version": 2, "models": [Value::Object(entry)], "server": Value::Object(server) }))
+}
+
+/// Everything needed to plan and build.
+pub struct ConfigRequest<'a> {
+    pub basalt_dir: &'a Path,
+    pub env: &'a [(String, String)],
+    pub model: &'a ConfigModel,
+    pub hardware: &'a HardwareReport,
+    pub settings: &'a Settings,
+    pub power: &'a PowerSettings,
+    pub server: &'a ServerContext,
+}
+
+/// Runs Basalt's plan for the settings (twice for "Longest", whose size is only known from the first answer).
+pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
+    let simple = &req.settings.simple;
+    let kv = kv_for(simple);
+    let first_ctx = requested_context(simple, req.model.max_context);
+    let first = run_plan(
+        req.basalt_dir,
+        Path::new(&req.model.path),
+        kv,
+        first_ctx,
+        "0",
+        req.env,
+    )
+    .await?;
+    let ctx = resolve_context(simple, &first, req.model.max_context);
+    if ctx == first_ctx || simple.conversation_length != ConversationLength::Longest {
+        return Ok((first, ctx));
+    }
+    let second = run_plan(
+        req.basalt_dir,
+        Path::new(&req.model.path),
+        kv,
+        ctx,
+        "0",
+        req.env,
+    )
+    .await?;
+    Ok((second, ctx))
+}
+
+/// The guard rail: would these settings run on this PC?
+pub async fn preview_settings(req: &ConfigRequest<'_>) -> Result<Fit> {
+    let (plan, _) = plan_for_settings(req).await?;
+    Ok(fit_from_plan(&plan))
+}
+
+/// Plans and builds the config for the current settings, returning it with the fit.
+pub async fn generate_config(req: &ConfigRequest<'_>) -> Result<(Value, Fit)> {
+    let (plan, _) = plan_for_settings(req).await?;
+    let config = build_config(
+        req.model,
+        req.hardware,
+        &plan,
+        req.settings,
+        req.power,
+        req.server,
+    )?;
+    Ok((config, fit_from_plan(&plan)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hardware::*;
+    use crate::plan::parse_plan;
+
+    const PLAN: &str = include_str!("../../../docs/reference/fixtures/basalt-plan.json");
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const MODEL_PATH: &str = "E:\\Onyx Models\\Qwen4-35B-A3B-Basalt\\Qwen4-35B-A3B-NVFP4.basalt";
+
+    fn hw(kind: DriveKind, os: OsFamily) -> HardwareReport {
+        HardwareReport {
+            os: OsInfo {
+                family: os,
+                name: "x".into(),
+                version: "11".into(),
+                arch: "x64".into(),
+            },
+            cpu: CpuInfo {
+                name: "cpu".into(),
+                cores: 8,
+                threads: 16,
+                avx2: true,
+            },
+            ram: RamInfo {
+                total_bytes: 31 * GIB,
+                available_bytes: 13 * GIB,
+            },
+            gpus: vec![GpuInfo {
+                index: 0,
+                name: "NVIDIA GeForce RTX 5080".into(),
+                vram_mib: 16_303,
+                used_mib: 2_227,
+                driver: "621.47".into(),
+                compute_cap: "12.0".into(),
+            }],
+            glibc: None,
+            drives: vec![
+                DriveInfo {
+                    mount: "C:\\".into(),
+                    label: "C".into(),
+                    kind: DriveKind::Hdd,
+                    total_bytes: 1,
+                    free_bytes: 1,
+                    speed: DriveSpeed::Slow,
+                },
+                DriveInfo {
+                    mount: "E:\\".into(),
+                    label: "E".into(),
+                    kind,
+                    total_bytes: 1,
+                    free_bytes: 1,
+                    speed: DriveSpeed::Fastest,
+                },
+            ],
+            role: Role::Host,
+            role_reason: String::new(),
+            checks: vec![],
+        }
+    }
+
+    fn qwen4() -> ConfigModel {
+        ConfigModel {
+            path: MODEL_PATH.into(),
+            id: "Qwen4-35B-A3B".into(),
+            max_context: 1_048_576,
+            reads_images: true,
+        }
+    }
+
+    fn always() -> PowerSettings {
+        PowerSettings {
+            idle_mode: IdleMode::Always,
+            ..PowerSettings::default()
+        }
+    }
+
+    fn plan() -> Plan {
+        parse_plan(PLAN).unwrap()
+    }
+
+    #[test]
+    fn golden_config_for_the_reference_machine() {
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &plan(),
+            &Settings::default(),
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        let expected = json!({
+            "version": 2,
+            "models": [{
+                "model": MODEL_PATH, "alias": "qwen4", "gpu": "0", "kv": "int8", "max-context": 131072,
+                "vision": "dynamic", "ple-io": "direct", "mmap-experts": true, "checkpoint-pool-mib": 1024
+            }],
+            "server": { "host": "127.0.0.1", "port": 8080 }
+        });
+        assert_eq!(cfg, expected);
+    }
+
+    #[test]
+    fn config_validates_against_the_basalt_schema() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let variants = [
+            (
+                Settings::default(),
+                PowerSettings::default(),
+                ServerContext::default(),
+                OsFamily::Windows,
+            ),
+            (
+                Settings::default(),
+                PowerSettings::default(),
+                ServerContext::default(),
+                OsFamily::Linux,
+            ),
+            (
+                Settings {
+                    simple: SimpleSettings {
+                        conversation_length: ConversationLength::Longest,
+                        thinking: Thinking::Off,
+                        save_memory: true,
+                    },
+                    ..Settings::default()
+                },
+                PowerSettings::default(),
+                ServerContext {
+                    port: 8081,
+                    share_with_devices: true,
+                    started_by_os: true,
+                },
+                OsFamily::Macos,
+            ),
+        ];
+        for (s, p, c, os) in variants {
+            let cfg = build_config(&qwen4(), &hw(DriveKind::Ssd, os), &plan(), &s, &p, &c).unwrap();
+            let errors: Vec<String> = validator.iter_errors(&cfg).map(|e| e.to_string()).collect();
+            assert!(errors.is_empty(), "{errors:?} in {cfg}");
+        }
+        // The validator really rejects unknown keys.
+        assert!(!validator.is_valid(&json!({"version": 2, "models": [{"model": "x", "bogus": 1}]})));
+    }
+
+    #[test]
+    fn context_follows_the_choice_and_the_plan() {
+        let p = plan();
+        let mut s = SimpleSettings::default();
+        assert_eq!(resolve_context(&s, &p, 1_048_576), 131_072);
+        s.conversation_length = ConversationLength::Standard;
+        assert_eq!(resolve_context(&s, &p, 1_048_576), 32_768);
+        s.conversation_length = ConversationLength::Longest;
+        assert_eq!(resolve_context(&s, &p, 1_048_576), 691_200);
+        s.save_memory = true;
+        assert_eq!(resolve_context(&s, &p, 1_048_576), 1_048_576);
+        assert_eq!(resolve_context(&s, &p, 262_144), 262_144);
+        // A plan that only starts 100k tokens limits "Long" to the power of two below it.
+        let mut tight = plan();
+        tight.largest_context.get_mut("int8").unwrap().starts = 100_000;
+        s = SimpleSettings::default();
+        assert_eq!(resolve_context(&s, &tight, 1_048_576), 65_536);
+        assert_eq!(pow2_floor(131_072), 131_072);
+        assert_eq!(pow2_floor(131_071), 65_536);
+        assert_eq!(pow2_floor(0), 0);
+    }
+
+    #[test]
+    fn save_memory_uses_nvfp4() {
+        let s = Settings {
+            simple: SimpleSettings {
+                save_memory: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &plan(),
+            &s,
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(cfg["models"][0]["kv"], "nvfp4");
+    }
+
+    #[test]
+    fn thinking_maps_to_reasoning_effort() {
+        for (t, want) in [
+            (Thinking::Off, Some("none")),
+            (Thinking::Quick, Some("low")),
+            (Thinking::Deep, None),
+        ] {
+            let s = Settings {
+                simple: SimpleSettings {
+                    thinking: t,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let cfg = build_config(
+                &qwen4(),
+                &hw(DriveKind::Nvme, OsFamily::Windows),
+                &plan(),
+                &s,
+                &always(),
+                &ServerContext::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                cfg["models"][0]
+                    .get("reasoning-effort")
+                    .and_then(|v| v.as_str()),
+                want
+            );
+        }
+    }
+
+    #[test]
+    fn drive_decides_ple_io_and_text_models_skip_vision() {
+        let mut m = qwen4();
+        m.reads_images = false;
+        let cfg = build_config(
+            &m,
+            &hw(DriveKind::Hdd, OsFamily::Windows),
+            &plan(),
+            &Settings::default(),
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(cfg["models"][0]["ple-io"], "ram");
+        assert!(cfg["models"][0].get("vision").is_none());
+        assert_eq!(
+            drive_kind_for(
+                "c:/x/y.basalt",
+                &hw(DriveKind::Nvme, OsFamily::Windows).drives
+            ),
+            Some(DriveKind::Hdd)
+        );
+        assert_eq!(
+            drive_kind_for(
+                "Z:\\x.basalt",
+                &hw(DriveKind::Nvme, OsFamily::Windows).drives
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn mmap_experts_only_when_ram_is_short() {
+        let mut p = plan();
+        p.host_available = p.host_total + 1;
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &p,
+            &Settings::default(),
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert!(cfg["models"][0].get("mmap-experts").is_none());
+    }
+
+    #[test]
+    fn idle_memory_uses_the_right_key_per_os() {
+        let idle = PowerSettings::default();
+        let win = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &plan(),
+            &Settings::default(),
+            &idle,
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(win["models"][0]["idle-unload"], 900);
+        assert!(win["models"][0].get("idle-sleep").is_none());
+        let lin = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Linux),
+            &plan(),
+            &Settings::default(),
+            &idle,
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(lin["models"][0]["idle-sleep"], 900);
+        assert!(lin["models"][0].get("idle-unload").is_none());
+    }
+
+    #[test]
+    fn sharing_listens_on_the_network_and_os_start_is_lazy() {
+        let ctx = ServerContext {
+            port: 8082,
+            share_with_devices: true,
+            started_by_os: true,
+        };
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &plan(),
+            &Settings::default(),
+            &always(),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg["server"],
+            json!({"host": "0.0.0.0", "port": 8082, "lazy": true})
+        );
+    }
+
+    #[test]
+    fn advanced_overrides_win_and_unknown_keys_are_refused() {
+        let mut s = Settings::default();
+        s.advanced.insert("kv".into(), json!("fp16"));
+        s.advanced.insert("max-queue".into(), json!(8));
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &plan(),
+            &s,
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(cfg["models"][0]["kv"], "fp16");
+        assert_eq!(cfg["server"]["max-queue"], 8);
+        s.advanced.insert("not-a-setting".into(), json!(1));
+        assert!(build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &plan(),
+            &s,
+            &always(),
+            &ServerContext::default()
+        )
+        .is_err());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(save_settings(dir.path(), &s).is_err());
+    }
+
+    #[test]
+    fn short_names() {
+        assert_eq!(short_alias("Qwen4-35B-A3B"), "qwen4");
+        assert_eq!(short_alias("Gemma-4-12B"), "gemma-4");
+        assert_eq!(short_alias("Qwen3.8-27B"), "qwen3.8");
+        assert_eq!(short_alias("Hy4-flash"), "hy4");
+    }
+
+    #[test]
+    fn settings_round_trip_with_presets() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_settings(dir.path()).unwrap(), Settings::default());
+        let mut s = Settings::default();
+        s.simple.thinking = Thinking::Quick;
+        s.presets.push(Preset {
+            name: "Battery".into(),
+            simple: SimpleSettings {
+                save_memory: true,
+                ..Default::default()
+            },
+            advanced: BTreeMap::new(),
+        });
+        save_settings(dir.path(), &s).unwrap();
+        assert_eq!(load_settings(dir.path()).unwrap(), s);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["simple"]["conversationLength"], "long");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preview_and_generate_use_basalt_plan() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        let exe = dir.path().join("bin").join(crate::release::basalt_exe());
+        std::fs::write(&exe, format!("#!/bin/sh\ncat <<'EOF'\n{PLAN}\nEOF\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hardware = hw(DriveKind::Nvme, OsFamily::Windows);
+        let model = qwen4();
+        let settings = Settings {
+            simple: SimpleSettings {
+                conversation_length: ConversationLength::Longest,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let power = always();
+        let server = ServerContext::default();
+        let req = ConfigRequest {
+            basalt_dir: dir.path(),
+            env: &[],
+            model: &model,
+            hardware: &hardware,
+            settings: &settings,
+            power: &power,
+            server: &server,
+        };
+        let fit = preview_settings(&req).await.unwrap();
+        assert_eq!(fit.badge, crate::plan::FitBadge::RamHelp);
+        let (cfg, _) = generate_config(&req).await.unwrap();
+        assert_eq!(cfg["models"][0]["max-context"], 691_200);
+    }
+}

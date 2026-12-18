@@ -1,0 +1,470 @@
+// TypeScript mirror of the core's serde types (camelCase). Keep in step with crates/core.
+
+/** Name, version and platform of this build. */
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: string;
+  arch: string;
+}
+
+/** Errors from the core, in plain English, with one optional fix. */
+export interface ApiError {
+  code: string;
+  message: string;
+  fix: string | null;
+}
+
+// ---- P1: hardware ----
+
+export type OsFamily = "windows" | "linux" | "macos";
+export type Role = "host" | "limited-host" | "client";
+export type CheckStatus = "ok" | "warn" | "fail";
+export type DriveKind = "nvme" | "ssd" | "hdd" | "network" | "removable" | "unknown";
+export type DriveSpeed = "fastest" | "fast" | "slow" | "unknown";
+
+export interface OsInfo {
+  family: OsFamily;
+  name: string;
+  version: string;
+  arch: string;
+}
+
+export interface CpuInfo {
+  name: string;
+  cores: number;
+  threads: number;
+  avx2: boolean;
+}
+
+export interface RamInfo {
+  totalBytes: number;
+  availableBytes: number;
+}
+
+export interface GpuInfo {
+  index: number;
+  name: string;
+  vramMib: number;
+  usedMib: number;
+  driver: string;
+  computeCap: string;
+}
+
+export interface DriveInfo {
+  mount: string;
+  label: string;
+  kind: DriveKind;
+  totalBytes: number;
+  freeBytes: number;
+  speed: DriveSpeed;
+}
+
+export interface Check {
+  id: string;
+  status: CheckStatus;
+  title: string;
+  detail: string;
+  fix: string | null;
+}
+
+export interface HardwareReport {
+  os: OsInfo;
+  cpu: CpuInfo;
+  ram: RamInfo;
+  gpus: GpuInfo[];
+  glibc: string | null;
+  drives: DriveInfo[];
+  role: Role;
+  roleReason: string;
+  checks: Check[];
+}
+
+// ---- P2/P3: install ----
+
+/** Progress event payload (`onyx://progress`). */
+export interface Progress {
+  job: string;
+  stage: string;
+  done: number;
+  total: number;
+  message: string;
+}
+
+export interface InstallStatus {
+  installed: boolean;
+  version: string | null;
+  path: string | null;
+  doctorOk: boolean;
+}
+
+export interface DoctorGpu {
+  index: number;
+  name: string;
+  arch: string | null;
+  vramMib: number | null;
+}
+
+export interface DoctorCheck {
+  id: string;
+  status: CheckStatus;
+  title: string;
+  detail: string;
+  fix: string | null;
+  fixUrl: string | null;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  driverVersion: string | null;
+  cudaVersion: string | null;
+  gpus: DoctorGpu[];
+  cublasVersion: string | null;
+  pythonVersion: string | null;
+  ramTotalMib: number | null;
+  ramAvailableMib: number | null;
+  diskFreeBytes: number | null;
+  checks: DoctorCheck[];
+}
+
+// ---- P13: FFmpeg ----
+
+export interface FfmpegStatus {
+  available: boolean;
+  version: string | null;
+  source: "onyx" | "system" | "none";
+  fix: string | null;
+}
+
+// ---- P5: catalog ----
+
+export type ModelSource = "onyx-pick" | "basalt-official" | "community" | "added-by-me";
+export type Ability = "text" | "pictures" | "video" | "long-documents";
+
+export interface PackFile {
+  name: string;
+  size: number;
+  /** Lowercase hex SHA-256; empty when not known yet. */
+  sha256: string;
+}
+
+export interface Pack {
+  /** Name of the first part. */
+  file: string;
+  parts: PackFile[];
+  totalSize: number;
+  quant: string;
+}
+
+export interface CatalogModel {
+  id: string;
+  name: string;
+  maker: string;
+  description: string;
+  source: ModelSource;
+  repo: string;
+  abilities: Ability[];
+  maxContext: number;
+  kind: "moe" | "dense";
+  packs: Pack[];
+  recommendedForVramGib: number | null;
+  guideUrl: string | null;
+}
+
+export interface LinkInspection {
+  repo: string;
+  packs: Pack[];
+  ggufOnly: boolean;
+  message: string;
+}
+
+export interface Sources {
+  onyxPicks: boolean;
+  basaltOfficial: boolean;
+  community: boolean;
+  addedByMe: boolean;
+}
+
+// ---- P6: downloads ----
+
+export type DownloadState = "queued" | "downloading" | "verifying" | "paused" | "done" | "failed" | "cancelled";
+
+export interface DownloadItem {
+  id: string;
+  modelId: string;
+  repo: string;
+  file: string;
+  parts: PackFile[];
+  totalSize: number;
+  doneBytes: number;
+  state: DownloadState;
+  /** Moving average, bytes per second. */
+  speedBps: number;
+  etaSecs: number | null;
+  error: string | null;
+  destDir: string;
+}
+
+export interface LocalModel {
+  id: string;
+  file: string;
+  path: string;
+  size: number;
+  catalogId: string | null;
+}
+
+// ---- P7: fit and recommendations ----
+
+export type FitBadge = "fits-gpu" | "ram-help" | "wont-run";
+
+export interface ContextLimit {
+  starts: number;
+  fits: number;
+}
+
+export interface Fit {
+  badge: FitBadge;
+  /** True when guessed from the file size (the model isn't downloaded yet). */
+  estimate: boolean;
+  why: string;
+  largestContext: Record<string, ContextLimit>;
+}
+
+export type Goal = "chat" | "code" | "pictures" | "video" | "long-documents";
+
+export interface Recommendation {
+  modelId: string;
+  pack: Pack;
+  fit: Fit;
+  reason: string;
+}
+
+// ---- P8: server, settings, power ----
+
+export type ServerState = "stopped" | "starting" | "running" | "asleep" | "crashed" | "external";
+
+export interface ServerStatus {
+  state: ServerState;
+  /** Loading progress, 0 to 100. */
+  percent: number | null;
+  model: string | null;
+  port: number | null;
+  lastLines: string[];
+  message: string | null;
+}
+
+export type ConversationLength = "standard" | "long" | "longest";
+export type Thinking = "off" | "quick" | "deep";
+
+export interface SimpleSettings {
+  conversationLength: ConversationLength;
+  thinking: Thinking;
+  saveMemory: boolean;
+}
+
+export interface Preset {
+  name: string;
+  simple: SimpleSettings;
+  advanced: Record<string, unknown>;
+}
+
+export interface Settings {
+  simple: SimpleSettings;
+  /** Overrides in Basalt's own names; only keys of Basalt's config schema. */
+  advanced: Record<string, unknown>;
+  presets: Preset[];
+}
+
+export type IdleMode = "always" | "idle" | "while-open";
+export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface DeviceHours {
+  enabled: boolean;
+  /** HH:MM, 24-hour. */
+  start: string;
+  end: string;
+  days: Day[];
+}
+
+export interface PowerSettings {
+  startWithOs: boolean;
+  openWindowAtStart: boolean;
+  idleMode: IdleMode;
+  idleMinutes: number;
+  freeGpuForGames: boolean;
+  deviceHours: DeviceHours;
+  keepAwakeWhileSharing: boolean;
+}
+
+// ---- P9: metrics ----
+
+export interface Metrics {
+  tokSLast: number | null;
+  ttftS: number | null;
+  /** 0 to 1. */
+  draftsAcceptRate: number | null;
+  vramUsedMib: number;
+  vramTotalMib: number;
+  expertsOnGpu: number;
+  expertsTotal: number;
+  expertsSpilled: number;
+  contextUsed: number;
+  contextCapacity: number;
+  state: string;
+}
+
+// ---- P10: chats and projects ----
+
+/** Where a model runs: `local`, `openai`, `anthropic`, `gemini`, `openrouter` or `compat:<id>`. */
+export interface ModelRef {
+  provider: string;
+  model: string;
+}
+
+export type MessageRole = "user" | "assistant" | "system";
+
+export type Part =
+  | { kind: "text"; text: string }
+  | { kind: "image"; file: string; mime: string }
+  | { kind: "document"; file: string; name: string; mime: string };
+
+/** A part the screen sends; pictures and documents carry their bytes as base64. */
+export type IncomingPart =
+  | { kind: "text"; text: string }
+  | { kind: "image"; name: string; mime: string; data: string }
+  | { kind: "document"; name: string; mime: string; data: string };
+
+export interface MessageStats {
+  tokens: number;
+  tokS: number;
+  ttftS: number;
+}
+
+export interface Message {
+  id: string;
+  role: MessageRole;
+  parts: Part[];
+  model: ModelRef | null;
+  stats: MessageStats | null;
+  reasoning: string | null;
+  createdAt: string;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  projectId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  model: ModelRef;
+  messages: Message[];
+}
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  projectId: string | null;
+  updatedAt: string;
+  model: ModelRef;
+}
+
+export interface ProjectFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  instructions: string;
+  files: ProjectFile[];
+  defaultModel: ModelRef | null;
+  createdAt: string;
+}
+
+export interface ChatOptions {
+  reasoningEffort?: string | null;
+  temperature?: number | null;
+}
+
+/** Sent as `onyx://chat` while an answer is written (batched, at most every 50 ms). */
+export interface ChatEvent {
+  chatId: string;
+  messageId: string;
+  delta: string;
+  reasoningDelta: string;
+  done: boolean;
+  stats: MessageStats | null;
+  error: ApiErrorShape | null;
+}
+
+export interface ApiErrorShape {
+  code: string;
+  message: string;
+  fix: string | null;
+}
+
+// ---- P15: cloud providers ----
+
+export type ProviderKind = "openai" | "anthropic" | "gemini" | "openrouter" | "compat";
+
+export interface ProviderConnection {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  baseUrl: string | null;
+  connected: boolean;
+}
+
+/** Always paid and always sends data off this PC. */
+export interface CloudModel {
+  id: string;
+  name: string;
+  readsImages: boolean;
+  paid: boolean;
+  provider: string;
+}
+
+// ---- P14: this PC and other devices ----
+
+export interface SharingStatus {
+  enabled: boolean;
+  port: number | null;
+  devices: number;
+  /** Paired devices may use this PC's cloud models (paid, with the owner's keys). Off until the owner allows it. */
+  allowDevicesCloud: boolean;
+  /** The AI was running when sharing changed: restart it so it picks up the sharing key. */
+  restartAi: boolean;
+}
+
+export interface PairingInfo {
+  code: string;
+  expiresInSecs: number;
+  fingerprint: string;
+}
+
+export interface PairedHost {
+  address: string;
+  fingerprint: string;
+  hostName: string;
+  deviceName: string;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  /** Seconds since 1970. */
+  createdAt: number;
+  lastSeen: number;
+}
+
+export interface FoundHost {
+  name: string;
+  /** `ip:port`, ready for `pairWithHost`. */
+  address: string;
+  /** Start of the certificate fingerprint the host announced; pairing refuses if the PC answering differs. */
+  fingerprint?: string | null;
+}
+
+export type TransportMode = "local" | "remote";

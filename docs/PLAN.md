@@ -1,6 +1,6 @@
 # Onyx Studio: MVP plan
 
-_Status: plan, updated 2026-12-17. Nothing is built yet._
+_Status: MVP built (early access), updated 2026-12-17. This plan is the spec it was built from._
 
 ## What we’re building
 

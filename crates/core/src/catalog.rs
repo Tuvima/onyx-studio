@@ -1,0 +1,1366 @@
+//! P5: the model catalog. Merges Basalt's official list, Onyx picks, Hugging Face file listings,
+//! community uploads and models the user added by link.
+
+use crate::error::{OnyxError, Result};
+use crate::secrets::{hf_token, SecretStore};
+use crate::store::{load_json, save_json};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Basalt's own model list, embedded as a fallback.
+pub const EMBEDDED_BASALT_MODELS: &str = include_str!("../catalog/basalt-models.json");
+/// The Onyx picks, embedded as a fallback.
+pub const EMBEDDED_CATALOG: &str = include_str!("../catalog/catalog.json");
+/// Where a fresher copy of the Onyx picks lives.
+pub const CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/Tuvima/onyx-studio/main/crates/core/catalog/catalog.json";
+/// Hugging Face.
+pub const HF_BASE: &str = "https://huggingface.co";
+/// How long a fetched listing stays fresh.
+pub const CACHE_SECS: u64 = 24 * 60 * 60;
+/// Message shown for models that only come as GGUF files.
+pub const GGUF_MESSAGE: &str =
+    "This model is made for other apps like LM Studio. Basalt can't run it yet.";
+/// Message shown for links that are not Hugging Face links.
+pub const NOT_HF_MESSAGE: &str = "Paste a Hugging Face model link.";
+/// Where Basalt's model guides live.
+pub const GUIDE_BASE: &str = "https://github.com/jesdga/basalt/blob/main/docs/models/";
+
+// ---------- types ----------
+
+/// Where a model came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    OnyxPick,
+    BasaltOfficial,
+    Community,
+    AddedByMe,
+}
+
+/// What a model can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Ability {
+    Text,
+    Pictures,
+    Video,
+    LongDocuments,
+}
+
+/// Mixture-of-experts or dense.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelKind {
+    Moe,
+    Dense,
+}
+
+/// One `.basalt` file of a pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackFile {
+    pub name: String,
+    pub size: u64,
+    /// Lowercase hex SHA-256; empty when not known yet.
+    pub sha256: String,
+}
+
+/// A downloadable version of a model: one file, or several numbered parts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pack {
+    /// Name of the first part (the one handed to Basalt).
+    pub file: String,
+    pub parts: Vec<PackFile>,
+    pub total_size: u64,
+    pub quant: String,
+}
+
+/// One model in the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogModel {
+    pub id: String,
+    pub name: String,
+    pub maker: String,
+    pub description: String,
+    pub source: Source,
+    pub repo: String,
+    pub abilities: Vec<Ability>,
+    pub max_context: u64,
+    pub kind: ModelKind,
+    pub packs: Vec<Pack>,
+    pub recommended_for_vram_gib: Option<u32>,
+    pub guide_url: Option<String>,
+}
+
+/// One entry of Basalt's `models.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BasaltModel {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub max_context: u64,
+    #[serde(default)]
+    pub input: Vec<String>,
+    #[serde(default)]
+    pub pack: Option<String>,
+    #[serde(default)]
+    pub guide: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BasaltModelList {
+    models: Vec<BasaltModel>,
+}
+
+/// One Onyx pick.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnyxPick {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub maker: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub recommended_for_vram_gib: Option<u32>,
+    /// Known packs (used until a Hugging Face listing is available). A missing `sha256` means "look it up first".
+    #[serde(default)]
+    pub packs: Vec<PickPack>,
+}
+
+/// A pack named in the Onyx picks file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickPack {
+    pub file: String,
+    pub total_size: u64,
+    #[serde(default)]
+    pub quant: String,
+    #[serde(default)]
+    pub sha256: String,
+}
+
+/// Friendly details for a community repository.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub maker: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// The Onyx catalog file (`catalog.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnyxCatalog {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub picks: Vec<OnyxPick>,
+    #[serde(default)]
+    pub community: BTreeMap<String, CommunityInfo>,
+}
+
+/// A file in a Hugging Face repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfFile {
+    pub path: String,
+    pub size: u64,
+    /// SHA-256 from the LFS record.
+    pub sha256: Option<String>,
+}
+
+/// Which sources are shown. CivitAI is not a source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Sources {
+    pub onyx_picks: bool,
+    pub basalt_official: bool,
+    pub community: bool,
+    pub added_by_me: bool,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Sources {
+            onyx_picks: true,
+            basalt_official: true,
+            community: true,
+            added_by_me: true,
+        }
+    }
+}
+
+/// A model the user added by pasting a link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedModel {
+    pub repo: String,
+    pub packs: Vec<Pack>,
+}
+
+/// What a pasted link turned out to be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkInspection {
+    pub repo: String,
+    pub packs: Vec<Pack>,
+    pub gguf_only: bool,
+    pub message: String,
+}
+
+// ---------- pure helpers ----------
+
+/// Maps Basalt's `input` list and context size to abilities. Text is always there.
+pub fn abilities_for(input: &[String], max_context: u64) -> Vec<Ability> {
+    let mut a = vec![Ability::Text];
+    if input.iter().any(|i| i == "image") {
+        a.push(Ability::Pictures);
+    }
+    if input.iter().any(|i| i == "video") {
+        a.push(Ability::Video);
+    }
+    if max_context >= 262_144 {
+        a.push(Ability::LongDocuments);
+    }
+    a
+}
+
+/// A repository named in a link, and the file if the link pointed at one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfLink {
+    pub repo: String,
+    pub file: Option<String>,
+}
+
+fn valid_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 96
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Parses `https://huggingface.co/<owner>/<repo>` and `.../blob|resolve|tree/<rev>/<file>` links.
+pub fn parse_hf_link(url: &str) -> Option<HfLink> {
+    let url = url.trim();
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = rest.split_once('/')?;
+    if !matches!(
+        host.to_ascii_lowercase().as_str(),
+        "huggingface.co" | "www.huggingface.co" | "hf.co"
+    ) {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.len() < 2
+        || matches!(
+            segs[0],
+            "datasets" | "spaces" | "docs" | "api" | "blog" | "papers" | "collections"
+        )
+    {
+        return None;
+    }
+    if !valid_segment(segs[0]) || !valid_segment(segs[1]) {
+        return None;
+    }
+    let repo = format!("{}/{}", segs[0], segs[1]);
+    let file = match segs.get(2) {
+        Some(&"blob") | Some(&"resolve") if segs.len() > 4 => Some(segs[4..].join("/")),
+        _ => None,
+    };
+    Some(HfLink { repo, file })
+}
+
+/// Splits `NAME-01.basalt` into (`NAME`, 1).
+pub fn split_part_name(file_name: &str) -> Option<(String, u32)> {
+    let re = Regex::new(r"^(.*)-(\d{2})\.basalt$").ok()?;
+    let c = re.captures(file_name)?;
+    Some((c[1].to_string(), c[2].parse().ok()?))
+}
+
+fn is_basalt_file(f: &HfFile) -> bool {
+    f.path.to_ascii_lowercase().ends_with(".basalt")
+}
+
+/// Keeps only the `.basalt` files of a listing.
+pub fn basalt_files(files: &[HfFile]) -> Vec<HfFile> {
+    files
+        .iter()
+        .filter(|f| is_basalt_file(f))
+        .cloned()
+        .collect()
+}
+
+fn norm(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Removes a model id from the start of a file stem, ignoring case and punctuation. Returns the rest.
+fn strip_model_prefix(stem: &str, id: &str) -> Option<String> {
+    let want = norm(id);
+    let mut got = String::new();
+    let mut end = 0;
+    for (i, c) in stem.char_indices() {
+        if got == want {
+            break;
+        }
+        if c.is_ascii_alphanumeric() {
+            got.push(c.to_ascii_lowercase());
+            if !want.starts_with(&got) {
+                return None;
+            }
+        }
+        end = i + c.len_utf8();
+    }
+    if got != want {
+        return None;
+    }
+    Some(stem[end..].trim_matches(['-', '_', ' ']).to_string())
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Groups `.basalt` files into packs: numbered parts become one pack, other files one pack each.
+pub fn group_packs(files: &[HfFile]) -> Vec<Pack> {
+    let mut groups: BTreeMap<String, Vec<(u32, &HfFile)>> = BTreeMap::new();
+    for f in files.iter().filter(|f| is_basalt_file(f)) {
+        let base = base_name(&f.path);
+        let dir = &f.path[..f.path.len() - base.len()];
+        let (key, n) = match split_part_name(base) {
+            Some((stem, n)) => (format!("{dir}{stem}"), n),
+            None => (format!("{dir}{}", base.trim_end_matches(".basalt")), 0),
+        };
+        groups.entry(key).or_default().push((n, f));
+    }
+    groups
+        .into_iter()
+        .map(|(key, mut parts)| {
+            parts.sort_by_key(|(n, _)| *n);
+            let parts: Vec<PackFile> = parts
+                .into_iter()
+                .map(|(_, f)| PackFile {
+                    name: f.path.clone(),
+                    size: f.size,
+                    sha256: f.sha256.clone().unwrap_or_default().to_ascii_lowercase(),
+                })
+                .collect();
+            let total_size = parts.iter().map(|p| p.size).sum();
+            let stem = base_name(&key).to_string();
+            Pack {
+                file: parts[0].name.clone(),
+                total_size,
+                quant: quant_from_stem(&stem),
+                parts,
+            }
+        })
+        .collect()
+}
+
+fn quant_from_stem(stem: &str) -> String {
+    // The quantisation is the last dash-separated word of the name, for example `NVFP4`.
+    stem.rsplit(['-', '_'])
+        .next()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+/// The packs of a shared repository that belong to `model_id`, with `quant` read from the file name.
+pub fn packs_for_model(model_id: &str, repo_packs: &[Pack], models_in_repo: usize) -> Vec<Pack> {
+    let mut out = Vec::new();
+    for p in repo_packs {
+        let stem = base_name(&p.file).trim_end_matches(".basalt");
+        let stem = match split_part_name(base_name(&p.file)) {
+            Some((s, _)) => s,
+            None => stem.to_string(),
+        };
+        match strip_model_prefix(&stem, model_id) {
+            Some(rest) => {
+                let mut p = p.clone();
+                if !rest.is_empty() {
+                    p.quant = rest;
+                }
+                out.push(p);
+            }
+            None if models_in_repo <= 1 => out.push(p.clone()),
+            None => {}
+        }
+    }
+    out
+}
+
+fn repo_of_pack_url(url: &str) -> Option<String> {
+    parse_hf_link(url).map(|l| l.repo)
+}
+
+fn guess_maker(id: &str) -> String {
+    let lower = id.to_ascii_lowercase();
+    let table = [
+        ("qwen", "Alibaba Qwen"),
+        ("gemma", "Google"),
+        ("deepseek", "DeepSeek"),
+        ("glm", "Zhipu AI"),
+        ("ernie", "Baidu"),
+        ("hy", "Tencent"),
+        ("inkling", "Inkling"),
+    ];
+    table
+        .iter()
+        .find(|(p, _)| lower.starts_with(p))
+        .map(|(_, m)| m.to_string())
+        .unwrap_or_default()
+}
+
+/// Everything the merge needs.
+#[derive(Debug, Default)]
+pub struct BuildInput {
+    pub basalt: Vec<BasaltModel>,
+    pub onyx: OnyxCatalog,
+    /// Repo → its `.basalt` files.
+    pub listings: HashMap<String, Vec<HfFile>>,
+    pub community_repos: Vec<String>,
+    pub added: Vec<AddedModel>,
+    pub sources: Sources,
+}
+
+/// Merges all sources. Onyx picks override Basalt's name and description.
+pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
+    let mut models: Vec<CatalogModel> = Vec::new();
+
+    let mut repo_counts: HashMap<String, usize> = HashMap::new();
+    for m in &input.basalt {
+        if let Some(r) = m.pack.as_deref().and_then(repo_of_pack_url) {
+            *repo_counts.entry(r).or_default() += 1;
+        }
+    }
+
+    for b in &input.basalt {
+        let repo = b
+            .pack
+            .as_deref()
+            .and_then(repo_of_pack_url)
+            .unwrap_or_default();
+        let pick = if input.sources.onyx_picks {
+            input.onyx.picks.iter().find(|p| p.id == b.id)
+        } else {
+            None
+        };
+        if !input.sources.basalt_official && pick.is_none() {
+            continue;
+        }
+        let mut packs = match input.listings.get(&repo) {
+            Some(files) => packs_for_model(
+                &b.id,
+                &group_packs(files),
+                repo_counts.get(&repo).copied().unwrap_or(1),
+            ),
+            None => Vec::new(),
+        };
+        if packs.is_empty() {
+            if let Some(p) = pick {
+                packs = p.packs.iter().map(pick_pack_to_pack).collect();
+            }
+        }
+        let mut m = CatalogModel {
+            id: b.id.clone(),
+            name: b.name.clone(),
+            maker: guess_maker(&b.id),
+            description: String::new(),
+            source: Source::BasaltOfficial,
+            repo: repo.clone(),
+            abilities: abilities_for(&b.input, b.max_context),
+            max_context: b.max_context,
+            kind: if b.kind == "dense" {
+                ModelKind::Dense
+            } else {
+                ModelKind::Moe
+            },
+            packs,
+            recommended_for_vram_gib: None,
+            guide_url: b.guide.as_ref().map(|g| format!("{GUIDE_BASE}{g}")),
+        };
+        if let Some(p) = pick {
+            m.source = Source::OnyxPick;
+            m.name = p.name.clone();
+            if !p.maker.is_empty() {
+                m.maker = p.maker.clone();
+            }
+            m.description = p.description.clone();
+            m.recommended_for_vram_gib = p.recommended_for_vram_gib;
+        }
+        models.push(m);
+    }
+
+    if input.sources.community {
+        let known: Vec<&str> = models.iter().map(|m| m.repo.as_str()).collect();
+        let mut extra = Vec::new();
+        for repo in &input.community_repos {
+            if known.contains(&repo.as_str())
+                || extra.iter().any(|m: &CatalogModel| &m.repo == repo)
+            {
+                continue;
+            }
+            let Some(files) = input.listings.get(repo) else {
+                continue;
+            };
+            let packs = group_packs(files);
+            if packs.is_empty() {
+                continue;
+            }
+            let info = input.onyx.community.get(repo).cloned().unwrap_or_default();
+            extra.push(simple_model(repo, packs, Source::Community, Some(info)));
+        }
+        models.extend(extra);
+    }
+
+    if input.sources.added_by_me {
+        for a in &input.added {
+            if models
+                .iter()
+                .any(|m| m.repo == a.repo && m.source == Source::AddedByMe)
+            {
+                continue;
+            }
+            models.push(simple_model(
+                &a.repo,
+                a.packs.clone(),
+                Source::AddedByMe,
+                None,
+            ));
+        }
+    }
+    models
+}
+
+fn pick_pack_to_pack(p: &PickPack) -> Pack {
+    Pack {
+        file: p.file.clone(),
+        total_size: p.total_size,
+        quant: p.quant.clone(),
+        parts: vec![PackFile {
+            name: p.file.clone(),
+            size: p.total_size,
+            sha256: p.sha256.to_ascii_lowercase(),
+        }],
+    }
+}
+
+fn simple_model(
+    repo: &str,
+    packs: Vec<Pack>,
+    source: Source,
+    info: Option<CommunityInfo>,
+) -> CatalogModel {
+    let short = repo.split('/').next_back().unwrap_or(repo);
+    let info = info.unwrap_or_default();
+    let name = if info.name.is_empty() {
+        short.trim_end_matches("-Basalt").replace(['-', '_'], " ")
+    } else {
+        info.name
+    };
+    CatalogModel {
+        id: short.to_string(),
+        name,
+        maker: if info.maker.is_empty() {
+            repo.split('/').next().unwrap_or("").to_string()
+        } else {
+            info.maker
+        },
+        description: if info.description.is_empty() {
+            match source {
+                Source::Community => "Shared by the community. Onyx Studio can't vouch for it, but it will tell you if it fits your PC.".into(),
+                _ => "A model you added from a link.".into(),
+            }
+        } else {
+            info.description
+        },
+        source,
+        repo: repo.to_string(),
+        abilities: vec![Ability::Text],
+        max_context: 0,
+        kind: ModelKind::Moe,
+        packs,
+        recommended_for_vram_gib: None,
+        guide_url: None,
+    }
+}
+
+/// Builds a [`LinkInspection`] from a repository's listing.
+pub fn inspect_listing(repo: &str, files: &[HfFile]) -> LinkInspection {
+    let packs = group_packs(files);
+    let has_gguf = files
+        .iter()
+        .any(|f| f.path.to_ascii_lowercase().ends_with(".gguf"));
+    if packs.is_empty() && has_gguf {
+        return LinkInspection {
+            repo: repo.into(),
+            packs,
+            gguf_only: true,
+            message: GGUF_MESSAGE.into(),
+        };
+    }
+    let message = if packs.is_empty() {
+        "This repository doesn't have any Basalt model files.".to_string()
+    } else if packs.len() == 1 {
+        "Found 1 model file you can download.".to_string()
+    } else {
+        format!("Found {} model files you can download.", packs.len())
+    };
+    LinkInspection {
+        repo: repo.into(),
+        packs,
+        gguf_only: false,
+        message,
+    }
+}
+
+/// Parses a Hugging Face tree listing (`/api/models/{repo}/tree/main?recursive=true`), keeping files only.
+pub fn parse_hf_tree(json: &[u8]) -> Result<Vec<HfFile>> {
+    #[derive(Deserialize)]
+    struct Lfs {
+        oid: String,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        #[serde(rename = "type")]
+        kind: String,
+        path: String,
+        #[serde(default)]
+        size: u64,
+        lfs: Option<Lfs>,
+    }
+    let items: Vec<Item> = serde_json::from_slice(json)?;
+    Ok(items
+        .into_iter()
+        .filter(|i| i.kind == "file")
+        .map(|i| HfFile {
+            path: i.path,
+            size: i.size,
+            sha256: i.lfs.map(|l| l.oid),
+        })
+        .collect())
+}
+
+// ---------- caches on disk ----------
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogCache {
+    fetched_at: u64,
+    catalog: Option<OnyxCatalog>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HfCache {
+    repos: HashMap<String, RepoCache>,
+    community: Option<CommunityCache>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoCache {
+    fetched_at: u64,
+    files: Vec<HfFile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommunityCache {
+    fetched_at: u64,
+    repos: Vec<String>,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn config_dir(app_dir: &Path) -> PathBuf {
+    app_dir.join("config")
+}
+
+/// Reads the saved sources switches.
+pub fn get_sources(app_dir: &Path) -> Result<Sources> {
+    load_json(&config_dir(app_dir).join("sources.json"))
+}
+
+/// Saves the sources switches.
+pub fn set_sources(app_dir: &Path, sources: &Sources) -> Result<()> {
+    save_json(&config_dir(app_dir).join("sources.json"), sources)
+}
+
+/// Models added by link.
+pub fn load_added(app_dir: &Path) -> Result<Vec<AddedModel>> {
+    load_json(&config_dir(app_dir).join("added-models.json"))
+}
+
+/// Remembers a model added by link (replacing an earlier one from the same repository).
+pub fn add_model(app_dir: &Path, added: AddedModel) -> Result<()> {
+    let mut all = load_added(app_dir)?;
+    all.retain(|a| a.repo != added.repo);
+    all.push(added);
+    save_json(&config_dir(app_dir).join("added-models.json"), &all)
+}
+
+/// Forgets a model added by link.
+pub fn remove_added(app_dir: &Path, repo: &str) -> Result<()> {
+    let mut all = load_added(app_dir)?;
+    all.retain(|a| a.repo != repo);
+    save_json(&config_dir(app_dir).join("added-models.json"), &all)
+}
+
+// ---------- network ----------
+
+/// Reads and merges everything. Network endpoints are fields so tests can point them at a local server.
+pub struct CatalogService {
+    pub app_dir: PathBuf,
+    /// The installed Basalt folder, if any (its `docs/models/models.json` is preferred).
+    pub basalt_dir: Option<PathBuf>,
+    pub hf_base: String,
+    pub catalog_url: String,
+    pub secrets: Arc<dyn SecretStore>,
+    client: reqwest::Client,
+}
+
+impl CatalogService {
+    /// A service using the real endpoints.
+    pub fn new(
+        app_dir: PathBuf,
+        basalt_dir: Option<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self> {
+        Ok(CatalogService {
+            app_dir,
+            basalt_dir,
+            hf_base: HF_BASE.into(),
+            catalog_url: CATALOG_URL.into(),
+            secrets,
+            client: crate::release::http_client()?,
+        })
+    }
+
+    fn token(&self) -> Option<String> {
+        hf_token(self.secrets.as_ref())
+    }
+
+    async fn hf_get(&self, url: &str) -> Result<reqwest::Response> {
+        let mut req = self.client.get(url);
+        if let Some(t) = self.token() {
+            req = req.bearer_auth(t);
+        }
+        Ok(req.send().await?.error_for_status()?)
+    }
+
+    /// Lists the `.basalt` (and `.gguf`) files of a repository.
+    pub async fn fetch_listing(&self, repo: &str) -> Result<Vec<HfFile>> {
+        let url = format!(
+            "{}/api/models/{repo}/tree/main?recursive=true",
+            self.hf_base
+        );
+        let bytes = self.hf_get(&url).await?.bytes().await?;
+        parse_hf_tree(&bytes)
+    }
+
+    /// Searches Hugging Face for repositories that mention Basalt.
+    pub async fn search_community(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Hit {
+            id: String,
+        }
+        let url = format!("{}/api/models?search=Basalt&limit=50", self.hf_base);
+        let hits: Vec<Hit> = serde_json::from_slice(&self.hf_get(&url).await?.bytes().await?)?;
+        Ok(hits.into_iter().map(|h| h.id).collect())
+    }
+
+    /// The Basalt model list: the installed copy, else the embedded one.
+    pub fn basalt_models(&self) -> Vec<BasaltModel> {
+        let installed = self
+            .basalt_dir
+            .as_ref()
+            .and_then(|d| std::fs::read(d.join("docs").join("models").join("models.json")).ok())
+            .and_then(|b| serde_json::from_slice::<BasaltModelList>(&b).ok());
+        installed
+            .or_else(|| serde_json::from_str::<BasaltModelList>(EMBEDDED_BASALT_MODELS).ok())
+            .map(|l| l.models)
+            .unwrap_or_default()
+    }
+
+    /// The Onyx picks: a copy fetched within the last day, else a fresh fetch, else the embedded one.
+    pub async fn onyx_catalog(&self) -> OnyxCatalog {
+        let cache_path = config_dir(&self.app_dir).join("catalog-cache.json");
+        let cache: CatalogCache = load_json(&cache_path).unwrap_or_default();
+        if let Some(c) = &cache.catalog {
+            if now_secs().saturating_sub(cache.fetched_at) < CACHE_SECS {
+                return c.clone();
+            }
+        }
+        let fetched = async {
+            let resp = self
+                .client
+                .get(&self.catalog_url)
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?;
+            let bytes = resp.bytes().await.ok()?;
+            serde_json::from_slice::<OnyxCatalog>(&bytes).ok()
+        }
+        .await;
+        if let Some(c) = fetched {
+            let _ = save_json(
+                &cache_path,
+                &CatalogCache {
+                    fetched_at: now_secs(),
+                    catalog: Some(c.clone()),
+                },
+            );
+            return c;
+        }
+        cache
+            .catalog
+            .unwrap_or_else(|| serde_json::from_str(EMBEDDED_CATALOG).unwrap_or_default())
+    }
+
+    /// Builds the whole catalog. Network trouble never fails it: stale or embedded data is used instead.
+    pub async fn get_catalog(&self) -> Result<Vec<CatalogModel>> {
+        let sources = get_sources(&self.app_dir)?;
+        let basalt = self.basalt_models();
+        let onyx = self.onyx_catalog().await;
+        let added = load_added(&self.app_dir)?;
+
+        let cache_path = config_dir(&self.app_dir).join("hf-cache.json");
+        let mut cache: HfCache = load_json(&cache_path).unwrap_or_default();
+        let mut listings: HashMap<String, Vec<HfFile>> = HashMap::new();
+
+        let mut repos: Vec<String> = basalt
+            .iter()
+            .filter_map(|m| m.pack.as_deref().and_then(repo_of_pack_url))
+            .collect();
+        repos.sort();
+        repos.dedup();
+        for repo in repos {
+            if let Some(files) = self.listing_cached(&mut cache, &repo).await {
+                listings.insert(repo, basalt_files(&files));
+            }
+        }
+
+        let mut community_repos = Vec::new();
+        if sources.community {
+            let fresh = cache
+                .community
+                .as_ref()
+                .filter(|c| now_secs().saturating_sub(c.fetched_at) < CACHE_SECS);
+            let found = match fresh {
+                Some(c) => c.repos.clone(),
+                None => match self.search_community().await {
+                    Ok(found) => {
+                        cache.community = Some(CommunityCache {
+                            fetched_at: now_secs(),
+                            repos: found.clone(),
+                        });
+                        found
+                    }
+                    Err(_) => cache
+                        .community
+                        .as_ref()
+                        .map(|c| c.repos.clone())
+                        .unwrap_or_default(),
+                },
+            };
+            let official: Vec<String> = basalt
+                .iter()
+                .filter_map(|m| m.pack.as_deref().and_then(repo_of_pack_url))
+                .collect();
+            for repo in found.into_iter().chain(onyx.community.keys().cloned()) {
+                if official.contains(&repo) || community_repos.contains(&repo) {
+                    continue;
+                }
+                if let Some(files) = self.listing_cached(&mut cache, &repo).await {
+                    let b = basalt_files(&files);
+                    if !b.is_empty() {
+                        listings.insert(repo.clone(), b);
+                        community_repos.push(repo);
+                    }
+                }
+            }
+        }
+        let _ = save_json(&cache_path, &cache);
+
+        Ok(build_catalog(&BuildInput {
+            basalt,
+            onyx,
+            listings,
+            community_repos,
+            added,
+            sources,
+        }))
+    }
+
+    async fn listing_cached(&self, cache: &mut HfCache, repo: &str) -> Option<Vec<HfFile>> {
+        if let Some(c) = cache.repos.get(repo) {
+            if now_secs().saturating_sub(c.fetched_at) < CACHE_SECS {
+                return Some(c.files.clone());
+            }
+        }
+        match self.fetch_listing(repo).await {
+            Ok(files) => {
+                cache.repos.insert(
+                    repo.to_string(),
+                    RepoCache {
+                        fetched_at: now_secs(),
+                        files: files.clone(),
+                    },
+                );
+                Some(files)
+            }
+            Err(_) => cache.repos.get(repo).map(|c| c.files.clone()),
+        }
+    }
+
+    /// Looks at a pasted link and says what is behind it.
+    pub async fn inspect_link(&self, url: &str) -> Result<LinkInspection> {
+        let Some(link) = parse_hf_link(url) else {
+            return Ok(LinkInspection {
+                repo: String::new(),
+                packs: Vec::new(),
+                gguf_only: false,
+                message: NOT_HF_MESSAGE.into(),
+            });
+        };
+        let files = match self.fetch_listing(&link.repo).await {
+            Ok(f) => f,
+            Err(OnyxError::Network(m)) if m.contains("404") || m.contains("401") || m.contains("403") => {
+                return Ok(LinkInspection {
+                    repo: link.repo,
+                    packs: Vec::new(),
+                    gguf_only: false,
+                    message: "We couldn't open that model. It may be private or the link may have a typo.".into(),
+                })
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(inspect_listing(&link.repo, &files))
+    }
+
+    /// Checks a Hugging Face token with `whoami-v2`, then saves it to the secure store.
+    pub async fn set_hf_token(&self, token: &str) -> Result<()> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(OnyxError::Invalid(
+                "Paste your Hugging Face token first.".into(),
+            ));
+        }
+        let resp = self
+            .client
+            .get(format!("{}/api/whoami-v2", self.hf_base))
+            .bearer_auth(token)
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(OnyxError::Invalid(
+                "Hugging Face didn't accept that token. Check that you copied all of it.".into(),
+            ));
+        }
+        resp.error_for_status()?;
+        self.secrets.set(crate::secrets::HF_ACCOUNT, token)
+    }
+
+    /// Removes the saved Hugging Face token.
+    pub fn clear_hf_token(&self) -> Result<()> {
+        self.secrets.delete(crate::secrets::HF_ACCOUNT)
+    }
+
+    /// Whether a token is saved.
+    pub fn has_hf_token(&self) -> bool {
+        self.token().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MemoryStore;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const TREE: &str = include_str!("../tests/fixtures/hf-tree-qwen4.json");
+
+    fn tree() -> Vec<HfFile> {
+        parse_hf_tree(TREE.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn parses_the_tree_and_keeps_lfs_hashes() {
+        let files = tree();
+        assert!(files.iter().all(|f| f.path != "docs"));
+        let nv = files
+            .iter()
+            .find(|f| f.path == "Qwen4-35B-A3B-NVFP4.basalt")
+            .unwrap();
+        assert_eq!(nv.size, 34_384_266_513);
+        assert_eq!(nv.sha256.as_deref().map(str::len), Some(64));
+        assert_eq!(basalt_files(&files).len(), 3);
+    }
+
+    #[test]
+    fn groups_numbered_parts_into_one_pack() {
+        let packs = group_packs(&tree());
+        assert_eq!(packs.len(), 2);
+        let mx = packs.iter().find(|p| p.quant == "MXFP8").unwrap();
+        assert_eq!(mx.file, "Qwen4-35B-A3B-MXFP8-01.basalt");
+        assert_eq!(mx.parts.len(), 2);
+        assert_eq!(mx.total_size, 21_474_836_480 + 15_032_385_536);
+        let nv = packs.iter().find(|p| p.quant == "NVFP4").unwrap();
+        assert_eq!(nv.parts.len(), 1);
+        assert_eq!(nv.total_size, 34_384_266_513);
+    }
+
+    #[test]
+    fn split_part_names() {
+        assert_eq!(
+            split_part_name("Big-Model-03.basalt"),
+            Some(("Big-Model".into(), 3))
+        );
+        assert_eq!(split_part_name("Model-NVFP4.basalt"), None);
+        assert_eq!(split_part_name("Model-1.basalt"), None);
+    }
+
+    #[test]
+    fn parses_hugging_face_links() {
+        let l = parse_hf_link("https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt").unwrap();
+        assert_eq!(
+            l,
+            HfLink {
+                repo: "jesdga/Qwen4-35B-A3B-Basalt".into(),
+                file: None
+            }
+        );
+        let l = parse_hf_link("https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/blob/main/Qwen4-35B-A3B-NVFP4.basalt?download=true").unwrap();
+        assert_eq!(l.file.as_deref(), Some("Qwen4-35B-A3B-NVFP4.basalt"));
+        let l = parse_hf_link(" https://huggingface.co/a/b/resolve/abc123/dir/x.basalt ").unwrap();
+        assert_eq!(
+            (l.repo.as_str(), l.file.as_deref()),
+            ("a/b", Some("dir/x.basalt"))
+        );
+        assert_eq!(
+            parse_hf_link("https://huggingface.co/a/b/tree/main")
+                .unwrap()
+                .file,
+            None
+        );
+        assert!(parse_hf_link("https://example.com/a/b").is_none());
+        assert!(parse_hf_link("https://huggingface.co/datasets/a/b").is_none());
+        assert!(parse_hf_link("https://huggingface.co/onlyone").is_none());
+        assert!(parse_hf_link("not a link").is_none());
+        assert!(parse_hf_link("https://huggingface.co/a b/c").is_none());
+    }
+
+    #[test]
+    fn maps_abilities() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(abilities_for(&s(&["text"]), 8192), vec![Ability::Text]);
+        assert_eq!(
+            abilities_for(&s(&["text", "image"]), 8192),
+            vec![Ability::Text, Ability::Pictures]
+        );
+        assert_eq!(
+            abilities_for(&s(&["text", "image", "video"]), 262_144),
+            vec![
+                Ability::Text,
+                Ability::Pictures,
+                Ability::Video,
+                Ability::LongDocuments
+            ]
+        );
+        assert!(!abilities_for(&s(&["text"]), 262_143).contains(&Ability::LongDocuments));
+    }
+
+    fn basalt_list() -> Vec<BasaltModel> {
+        serde_json::from_str::<BasaltModelList>(EMBEDDED_BASALT_MODELS)
+            .unwrap()
+            .models
+    }
+
+    #[test]
+    fn embedded_files_parse() {
+        assert!(basalt_list().len() >= 10);
+        let onyx: OnyxCatalog = serde_json::from_str(EMBEDDED_CATALOG).unwrap();
+        assert!(onyx
+            .picks
+            .iter()
+            .any(|p| p.id == "Qwen4-35B-A3B" && p.recommended_for_vram_gib == Some(16)));
+    }
+
+    #[test]
+    fn onyx_pick_overrides_basalt_name_and_description() {
+        let onyx: OnyxCatalog = serde_json::from_str(EMBEDDED_CATALOG).unwrap();
+        let mut listings = HashMap::new();
+        listings.insert(
+            "jesdga/Qwen4-35B-A3B-Basalt".to_string(),
+            basalt_files(&tree()),
+        );
+        let cat = build_catalog(&BuildInput {
+            basalt: basalt_list(),
+            onyx,
+            listings,
+            ..Default::default()
+        });
+        let q = cat.iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
+        assert_eq!(q.source, Source::OnyxPick);
+        assert_eq!(q.name, "Qwen4 (35B)");
+        assert!(q.description.contains("16 GB"));
+        assert_eq!(q.recommended_for_vram_gib, Some(16));
+        assert_eq!(q.packs.len(), 2);
+        assert!(
+            q.abilities.contains(&Ability::Video) && q.abilities.contains(&Ability::LongDocuments)
+        );
+        let g = cat.iter().find(|m| m.id == "Gemma-4-12B").unwrap();
+        assert_eq!(g.source, Source::OnyxPick);
+        let ernie = cat.iter().find(|m| m.id == "ERNIE-5.5-Flash").unwrap();
+        assert_eq!(ernie.source, Source::BasaltOfficial);
+        assert_eq!(ernie.abilities, vec![Ability::Text, Ability::LongDocuments]);
+        assert_eq!(ernie.maker, "Baidu");
+    }
+
+    #[test]
+    fn embedded_pick_packs_are_used_without_a_listing() {
+        let onyx: OnyxCatalog = serde_json::from_str(EMBEDDED_CATALOG).unwrap();
+        let cat = build_catalog(&BuildInput {
+            basalt: basalt_list(),
+            onyx,
+            ..Default::default()
+        });
+        let q = cat.iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
+        assert_eq!(q.packs[0].total_size, 34_384_266_513);
+        assert_eq!(q.packs[0].parts[0].sha256, "");
+    }
+
+    #[test]
+    fn shared_repo_packs_go_to_the_matching_model() {
+        let files = vec![
+            HfFile {
+                path: "Gemma-4-12B-FP8.basalt".into(),
+                size: 14_400_000_000,
+                sha256: Some("a".repeat(64)),
+            },
+            HfFile {
+                path: "Gemma-4-31B-FP8.basalt".into(),
+                size: 33_000_000_000,
+                sha256: Some("b".repeat(64)),
+            },
+        ];
+        let mut listings = HashMap::new();
+        listings.insert("jesdga/Gemma-4-Basalt".to_string(), files);
+        let cat = build_catalog(&BuildInput {
+            basalt: basalt_list(),
+            listings,
+            ..Default::default()
+        });
+        let g12 = cat.iter().find(|m| m.id == "Gemma-4-12B").unwrap();
+        assert_eq!(g12.packs.len(), 1);
+        assert_eq!(g12.packs[0].file, "Gemma-4-12B-FP8.basalt");
+        assert_eq!(g12.packs[0].quant, "FP8");
+        let g26 = cat.iter().find(|m| m.id == "Gemma-4-26B-A4B").unwrap();
+        assert!(g26.packs.is_empty());
+    }
+
+    #[test]
+    fn sources_can_be_switched_off() {
+        let onyx: OnyxCatalog = serde_json::from_str(EMBEDDED_CATALOG).unwrap();
+        let sources = Sources {
+            basalt_official: false,
+            ..Sources::default()
+        };
+        let cat = build_catalog(&BuildInput {
+            basalt: basalt_list(),
+            onyx,
+            sources,
+            ..Default::default()
+        });
+        assert!(cat.iter().all(|m| m.source == Source::OnyxPick));
+        let sources = Sources {
+            onyx_picks: false,
+            ..Sources::default()
+        };
+        let cat = build_catalog(&BuildInput {
+            basalt: basalt_list(),
+            sources,
+            ..Default::default()
+        });
+        assert!(cat.iter().all(|m| m.source == Source::BasaltOfficial));
+    }
+
+    #[test]
+    fn community_and_added_models_are_labelled() {
+        let mut listings = HashMap::new();
+        listings.insert("someone/Cool-Basalt".to_string(), basalt_files(&tree()));
+        let cat = build_catalog(&BuildInput {
+            basalt: Vec::new(),
+            listings,
+            community_repos: vec!["someone/Cool-Basalt".into()],
+            added: vec![AddedModel {
+                repo: "me/Mine".into(),
+                packs: group_packs(&tree()),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(cat.len(), 2);
+        assert_eq!(cat[0].source, Source::Community);
+        assert_eq!(cat[0].name, "Cool");
+        assert_eq!(cat[1].source, Source::AddedByMe);
+    }
+
+    #[test]
+    fn inspects_listings() {
+        let gguf = vec![HfFile {
+            path: "m.Q4_K_M.gguf".into(),
+            size: 5,
+            sha256: None,
+        }];
+        let i = inspect_listing("a/b", &gguf);
+        assert!(i.gguf_only);
+        assert_eq!(i.message, GGUF_MESSAGE);
+        let i = inspect_listing("a/b", &tree());
+        assert!(!i.gguf_only);
+        assert_eq!(i.packs.len(), 2);
+        let i = inspect_listing("a/b", &[]);
+        assert!(i.packs.is_empty() && !i.gguf_only);
+    }
+
+    #[test]
+    fn sources_and_added_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(get_sources(dir.path()).unwrap(), Sources::default());
+        let s = Sources {
+            community: false,
+            ..Sources::default()
+        };
+        set_sources(dir.path(), &s).unwrap();
+        assert_eq!(get_sources(dir.path()).unwrap(), s);
+        add_model(
+            dir.path(),
+            AddedModel {
+                repo: "me/x".into(),
+                packs: vec![],
+            },
+        )
+        .unwrap();
+        add_model(
+            dir.path(),
+            AddedModel {
+                repo: "me/x".into(),
+                packs: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(load_added(dir.path()).unwrap().len(), 1);
+        remove_added(dir.path(), "me/x").unwrap();
+        assert!(load_added(dir.path()).unwrap().is_empty());
+    }
+
+    async fn service(server: &MockServer, dir: &Path) -> CatalogService {
+        let mut s =
+            CatalogService::new(dir.to_path_buf(), None, Arc::new(MemoryStore::default())).unwrap();
+        s.hf_base = server.uri();
+        s.catalog_url = format!("{}/catalog.json", server.uri());
+        s
+    }
+
+    #[tokio::test]
+    async fn fetches_listing_with_the_token_and_validates_it() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/whoami-v2"))
+            .and(header("authorization", "Bearer hf_good"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/whoami-v2"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/models/jesdga/Qwen4-35B-A3B-Basalt/tree/main"))
+            .and(query_param("recursive", "true"))
+            .and(header("authorization", "Bearer hf_good"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(TREE))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&server, dir.path()).await;
+        assert!(svc.set_hf_token("hf_bad").await.is_err());
+        assert!(!svc.has_hf_token());
+        svc.set_hf_token("hf_good").await.unwrap();
+        assert!(svc.has_hf_token());
+        let files = svc
+            .fetch_listing("jesdga/Qwen4-35B-A3B-Basalt")
+            .await
+            .unwrap();
+        assert_eq!(files.len(), 6);
+        let i = svc
+            .inspect_link("https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt")
+            .await
+            .unwrap();
+        assert_eq!(i.packs.len(), 2);
+        let i = svc.inspect_link("https://example.com/x/y").await.unwrap();
+        assert_eq!(i.message, NOT_HF_MESSAGE);
+        svc.clear_hf_token().unwrap();
+        assert!(!svc.has_hf_token());
+    }
+
+    #[tokio::test]
+    async fn catalog_survives_the_network_being_down_and_caches_listings() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/models/jesdga/Qwen4-35B-A3B-Basalt/tree/main"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(TREE))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/models"))
+            .and(query_param("search", "Basalt"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/catalog.json"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&server, dir.path()).await;
+        let first = svc.get_catalog().await.unwrap();
+        let q = first.iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
+        assert_eq!(q.packs.len(), 2);
+        // Second call: the Qwen4 listing is cached (expect(1) above would fail otherwise).
+        let second = svc.get_catalog().await.unwrap();
+        assert_eq!(first.len(), second.len());
+    }
+}

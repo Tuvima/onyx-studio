@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Client: connect to a host</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#16181d}
+a{color:#ff9500}a:hover{color:#ffbd10}
+button,input{font:inherit}
+</style>
+</helmet>
+<div style="min-height: 800px; background: #16181d; color: #c4c9d4; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding: 20px 40px; border-bottom: 1px solid #282b32">
+<img src="/_blob/e5a73fd4c47d36ab276352931cc19ecb" alt="Onyx Studio" style="height: 28px; width: auto">
+<span style="color: #9a9fab">Setting up this Mac</span>
+</header>
+<main style="flex: 1; display: flex; flex-direction: column; gap: 28px; padding: 44px 40px; max-width: 1200px; width: 100%; box-sizing: border-box; margin: 0 auto">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h1 style="margin: 0; font-weight: 600; font-size: 36px; line-height: 1.15; color: #f2f3f5">This Mac can't run AI models, but it can use them</h1>
+<p style="margin: 0; font-size: 16px; line-height: 1.5; max-width: 760px">Running models needs an NVIDIA RTX 50-series graphics card. You can still chat, browse models and change settings here by connecting to a PC that has one, or by using a cloud AI.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 24px; align-items: stretch">
+<section style="flex: 3 1 480px; min-width: 0; background: #1c1f26; border: 1px solid #ff7900; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 18px">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+<h2 style="margin: 0; font-size: 20px; font-weight: 600; color: #f2f3f5">Connect to a host PC on your network</h2>
+<span style="font-size: 13px; color: #ff9500; font-weight: 600">Recommended</span>
+</div>
+<p style="margin: 0; color: #9a9fab">Onyx Studio found one PC on your home network:</p>
+<div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px; border-radius: 10px; background: #282b32">
+<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#c4c9d4" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path></svg>
+<div style="flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px">
+<span style="color: #f2f3f5; font-weight: 600; font-size: 15px">Gaming PC</span>
+<span style="color: #9a9fab">Windows · RTX 5080 · Qwen4 35B ready</span>
+</div>
+<span style="display: inline-flex; align-items: center; gap: 6px; color: #22c55e; font-size: 13px"><span style="width: 8px; height: 8px; border-radius: 999px; background: #22c55e"></span>Online</span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<label for="code1" style="color: #f2f3f5; font-weight: 600">Enter the 6-digit code shown on Gaming PC</label>
+<div style="display: flex; gap: 8px; flex-wrap: wrap">
+<input id="code1" value="4" aria-label="Digit 1" style="width: 52px; height: 60px; text-align: center; font-size: 24px; border-radius: 8px; border: 1px solid #454953; background: #16181d; color: #f2f3f5">
+<input id="code2" value="8" aria-label="Digit 2" style="width: 52px; height: 60px; text-align: center; font-size: 24px; border-radius: 8px; border: 1px solid #454953; background: #16181d; color: #f2f3f5">
+<input id="code3" value="1" aria-label="Digit 3" style="width: 52px; height: 60px; text-align: center; font-size: 24px; border-radius: 8px; border: 1px solid #454953; background: #16181d; color: #f2f3f5">
+<input id="code4" value="" aria-label="Digit 4" style="width: 52px; height: 60px; text-align: center; font-size: 24px; border-radius: 8px; border: 2px solid #ff7900; background: #16181d; color: #f2f3f5">
+<input id="code5" value="" aria-label="Digit 5" style="width: 52px; height: 60px; text-align: center; font-size: 24px; border-radius: 8px; border: 1px solid #454953; background: #16181d; color: #f2f3f5">
+<input id="code6" value="" aria-label="Digit 6" style="width: 52px; height: 60px; text-align: center; font-size: 24px; border-radius: 8px; border: 1px solid #454953; background: #16181d; color: #f2f3f5">
+</div>
+<span style="color: #9a9fab">On the host PC, open Onyx Studio and go to Settings, then Other devices, then Pair a device.</span>
+</div>
+<div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: auto">
+<button type="button" style="min-height: 44px; padding: 0 28px; border-radius: 8px; background: #ff7900; color: #16181d; border: 0; font-weight: 600; cursor: pointer">Connect</button>
+<button type="button" style="min-height: 44px; padding: 0 12px; background: none; border: 0; color: #9a9fab; text-decoration: underline; cursor: pointer">Type an address instead</button>
+</div>
+</section>
+<section style="flex: 2 1 340px; min-width: 0; background: #1c1f26; border: 1px solid #282b32; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 16px">
+<h2 style="margin: 0; font-size: 20px; font-weight: 600; color: #f2f3f5">Or use a cloud AI</h2>
+<p style="margin: 0; line-height: 1.5">Connect a service with your own API key. Your messages are sent to that company, and it charges you per use.</p>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<button type="button" style="min-height: 52px; border-radius: 8px; background: #282b32; color: #f2f3f5; border: 1px solid #343740; cursor: pointer">OpenAI</button>
+<button type="button" style="min-height: 52px; border-radius: 8px; background: #282b32; color: #f2f3f5; border: 1px solid #343740; cursor: pointer">Anthropic</button>
+<button type="button" style="min-height: 52px; border-radius: 8px; background: #282b32; color: #f2f3f5; border: 1px solid #343740; cursor: pointer">Google Gemini</button>
+<button type="button" style="min-height: 52px; border-radius: 8px; background: #282b32; color: #f2f3f5; border: 1px solid #343740; cursor: pointer">OpenRouter</button>
+</div>
+<button type="button" style="min-height: 44px; border-radius: 8px; background: transparent; color: #c4c9d4; border: 1px dashed #454953; cursor: pointer">Another service that works like OpenAI's</button>
+<p style="margin: 0; color: #9a9fab; line-height: 1.5">A ChatGPT Plus or Claude Pro subscription usually doesn't include an API key. We'll show you where to get one.</p>
+</section>
+</div>
+</main>
+<footer style="display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 20px 40px; border-top: 1px solid #282b32">
+<a href="Main.dc.html" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 20px; border-radius: 8px; color: #c4c9d4; border: 1px solid #454953; text-decoration: none">Back to the hardware check</a>
+<span style="align-self: center; color: #9a9fab">You can do both, and add more later in Settings.</span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

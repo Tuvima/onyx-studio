@@ -1,0 +1,55 @@
+//! Onyx Studio core: all logic lives here, with no Tauri dependency.
+
+pub mod app;
+pub mod autoconfig;
+pub mod catalog;
+pub mod chat_stream;
+pub mod chats;
+pub mod doctor;
+pub mod download;
+pub mod error;
+pub mod hardware;
+pub mod media;
+pub mod metrics;
+pub mod paths;
+pub mod plan;
+pub mod power;
+pub mod providers;
+pub mod recommend;
+pub mod release;
+pub mod remote;
+pub mod runtime;
+pub mod secrets;
+pub mod server;
+pub mod store;
+
+use serde::{Deserialize, Serialize};
+
+pub use error::{ApiError, OnyxError, Result};
+
+/// A progress update from a long job (install, download). Forwarded to the UI as `onyx://progress`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub job: String,
+    pub stage: String,
+    pub done: u64,
+    pub total: u64,
+    pub message: String,
+}
+
+impl Progress {
+    /// Builds a progress update.
+    pub fn new(job: &str, stage: &str, done: u64, total: u64, message: impl Into<String>) -> Self {
+        Progress {
+            job: job.into(),
+            stage: stage.into(),
+            done,
+            total,
+            message: message.into(),
+        }
+    }
+}
+
+/// Callback for progress updates.
+pub type ProgressFn<'a> = &'a (dyn Fn(Progress) + Send + Sync);
