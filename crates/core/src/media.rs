@@ -207,7 +207,7 @@ pub fn get_ffmpeg_status(basalt_dir: &Path) -> FfmpegStatus {
         decide_status(
             onyx,
             system,
-            "Turn on video in setup and Onyx Studio will download FFmpeg for you.".into(),
+            "Attach a video in a chat and Onyx Studio will offer to download FFmpeg for you.".into(),
         )
     } else if cfg!(target_os = "linux") {
         let ld = std::process::Command::new("ldconfig")
@@ -540,7 +540,12 @@ mod tests {
             b"DLL"
         );
         assert!(!dir.path().join(".ffmpeg-download").exists());
-        assert!(status.available);
+        // Only Windows reads the downloaded libraries; Linux reports what the system has installed.
+        if cfg!(windows) {
+            assert!(status.available);
+        } else {
+            assert_eq!(status, get_ffmpeg_status(dir.path()));
+        }
 
         // A swapped file (different bytes, same address) is refused and leaves nothing behind.
         let other = build_zip(&[("ffmpeg-n8.1/bin/avformat-62.dll", b"EVIL")]);
