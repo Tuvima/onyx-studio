@@ -224,10 +224,11 @@ impl SandboxHost {
         };
         let found = scan(&root)?;
         let engine = base64::engine::general_purpose::STANDARD;
+        let mut budget = MAX_FOLDER_BYTES;
         found
             .into_iter()
             .map(|(rel, abs)| {
-                let bytes = std::fs::read(&abs)?;
+                let bytes = read_regular(&abs, &mut budget)?;
                 Ok(SandboxFile {
                     path: rel,
                     data_base64: engine.encode(bytes),
@@ -235,6 +236,47 @@ impl SandboxHost {
             })
             .collect()
     }
+}
+
+/// Opens `path` without following a link (a file swapped for a link after the scan is refused), checks the opened
+/// handle is a regular file within the size budget, and reads at most that many bytes.
+fn read_regular(path: &Path, budget: &mut u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let refused = || OnyxError::Invalid("A file in the folder changed while Python was starting, so it was not shared. Try again.".into());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself instead of what it points to.
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts.open(path).map_err(|_| refused())?;
+    let meta = file.metadata().map_err(|_| refused())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(refused());
+        }
+    }
+    if !meta.is_file() || meta.len() > *budget {
+        return Err(refused());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    // One byte past the size we saw, so a file that grew is noticed.
+    file.take(meta.len() + 1).read_to_end(&mut bytes).map_err(|_| refused())?;
+    if bytes.len() as u64 > meta.len() {
+        return Err(refused());
+    }
+    *budget -= bytes.len() as u64;
+    Ok(bytes)
 }
 
 fn folder_info(root: &Path) -> Result<SandboxFolderInfo> {
@@ -438,6 +480,38 @@ mod tests {
             std::fs::write(d.path().join(format!("f{i}")), "").unwrap();
         }
         assert!(scan(d.path()).is_err());
+    }
+
+    #[test]
+    fn a_regular_file_is_read_and_counted_against_the_budget() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.txt"), "hello").unwrap();
+        let mut budget = 10;
+        assert_eq!(read_regular(&d.path().join("a.txt"), &mut budget).unwrap(), b"hello");
+        assert_eq!(budget, 5);
+        // Over what is left: refused.
+        std::fs::write(d.path().join("b.txt"), "too long").unwrap();
+        assert!(read_regular(&d.path().join("b.txt"), &mut budget).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_for_a_link_after_the_scan_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+        std::fs::write(d.path().join("a.csv"), "1,2").unwrap();
+        let files = scan(d.path()).unwrap();
+        assert_eq!(files.len(), 1);
+        // After the scan, the file becomes a link to something outside the folder.
+        std::fs::remove_file(&files[0].1).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), &files[0].1).unwrap();
+        let mut budget = MAX_FOLDER_BYTES;
+        assert!(read_regular(&files[0].1, &mut budget).is_err());
+        // And a folder swapped for a link is not a regular file either.
+        let dir_link = d.path().join("dl");
+        std::os::unix::fs::symlink(outside.path(), &dir_link).unwrap();
+        assert!(read_regular(&dir_link, &mut budget).is_err());
     }
 
     #[test]

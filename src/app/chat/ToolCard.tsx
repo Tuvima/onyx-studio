@@ -83,12 +83,25 @@ function download(name: string, data: Uint8Array) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const HIDDEN = /\p{Cf}/gu;
+
+/** Shows invisible format characters (bidirectional controls, zero-width marks, BOM...) as ⟦U+202E⟧. */
+export function revealHidden(code: string): { text: string; hidden: boolean } {
+  let hidden = false;
+  const text = code.replace(HIDDEN, (c) => {
+    hidden = true;
+    return `⟦U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`;
+  });
+  return { text, hidden };
+}
+
 /** One tool the AI wants to use or used: plain words, the three choices while it waits, details on request. */
 export function ToolCard({ summary, name, args, status, result, server, callId, chatId, onAnswer }: ToolCardProps) {
   const [open, setOpen] = useState(false);
   const asking = status === "asking" && !!onAnswer;
   const python = name === "run_python";
   const code = python ? pythonCodeOf(args) : "";
+  const shown = revealHidden(code);
   const outputs = useRunOutputs(python ? chatId : undefined, python ? callId : undefined);
   return (
     <div role="group" aria-label={`Tool: ${summary}`} className={cx("flex max-w-[680px] flex-col gap-2.5 rounded-[12px] border bg-stone-900 p-3.5", asking ? "border-ember-500" : "border-stone-800")}>
@@ -101,8 +114,11 @@ export function ToolCard({ summary, name, args, status, result, server, callId, 
           {WORDS[status]}
         </span>
       </div>
+      {python && shown.hidden ? (
+        <p role="alert" className="m-0 text-[13px] font-semibold text-ember-500">This code contains hidden characters that can make it look different from what runs.</p>
+      ) : null}
       {python && code ? (
-        <pre aria-label="The Python code" className="m-0 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-stone-950 p-2.5 text-[13px] text-stone-200">{code}</pre>
+        <pre aria-label="The Python code" className="m-0 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-stone-950 p-2.5 text-[13px] text-stone-200">{shown.text}</pre>
       ) : null}
       {python && asking && chatId ? <PythonFolder chatId={chatId} canChange={getTransportMode() === "local"} /> : null}
       {python && outputs?.images.map((im) => <img key={im.url} src={im.url} alt="A picture the code drew" className="max-w-full rounded-lg bg-stone-950" />)}

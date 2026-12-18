@@ -104,4 +104,16 @@ describe("the Python card (P42)", () => {
     expect(onAnswer.mock.calls.map((c) => c[0])).toEqual(["once", "deny"]);
     expect(await screen.findByText("The code can't see any of your files.")).toBeTruthy();
   });
+
+  it("warns about hidden characters and shows each one in the code", () => {
+    const sneaky = "print('hi')\u202E # \u200Bx\uFEFF";
+    renderWithProviders(<ToolCard summary="Run this Python code" name="run_python" args={JSON.stringify({ code: sneaky })} status="asking" callId="k" chatId="c" onAnswer={vi.fn()} />);
+    expect(screen.getByText("This code contains hidden characters that can make it look different from what runs.")).toBeTruthy();
+    expect(screen.getByLabelText("The Python code").textContent).toBe("print('hi')⟦U+202E⟧ # ⟦U+200B⟧x⟦U+FEFF⟧");
+  });
+
+  it("shows no warning for ordinary code, accents and emoji", () => {
+    renderWithProviders(<ToolCard summary="Run this Python code" name="run_python" args={JSON.stringify({ code: "print('café 😀')" })} status="asking" callId="k" chatId="c" onAnswer={vi.fn()} />);
+    expect(screen.queryByText(/hidden characters/)).toBeNull();
+  });
 });
