@@ -156,15 +156,15 @@ jobs:
         shell: bash
         run: test -n "${{ needs.create.outputs.id }}" || { echo "::error::No release id from the create step."; exit 1; }
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ". -> target"
       - name: Install Linux build libraries
@@ -219,7 +219,7 @@ jobs:
       - name: Build and attach the installers
         # Windows with SignPath on is built further down, without uploading, so the signed file is what users get.
         if: ${{ !(startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true') }}
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -246,7 +246,7 @@ jobs:
       # ---- Windows signing through SignPath (switched on by the repository variable SIGNPATH_ENABLED) ----
       - name: Build the Windows installer (not uploaded yet)
         if: ${{ startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true' }}
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
