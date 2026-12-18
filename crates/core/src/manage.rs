@@ -44,6 +44,14 @@ pub const HOST_ONLY_COMMANDS: &[&str] = &[
     "disconnect_provider",
     "set_server_autostart",
     "set_onyx_command",
+    // 0.4/0.5: connections to outside tools (MCP), the model router and the connect config are the owner's, on the PC
+    "add_mcp_server",
+    "remove_mcp_server",
+    "confirm_mcp_server",
+    "set_mcp_enabled",
+    "set_mcp_tool_policy",
+    "save_router",
+    "write_connect_config",
 ];
 
 /// Everything an ordinary paired device may ask for (chat, reading status, choosing from what is on offer, and
@@ -72,6 +80,7 @@ pub const DEVICE_COMMANDS: &[&str] = &[
     "export_instruction",
     "import_instructions",
     "answer_tool_call",
+    "pending_tool_calls",
     "get_tool_settings",
     "get_mcp_summary",
     "get_answer_format",

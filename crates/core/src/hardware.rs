@@ -288,12 +288,10 @@ pub fn detect_gpus() -> Vec<GpuInfo> {
     let Some(smi) = find_nvidia_smi() else {
         return Vec::new();
     };
-    let out = Command::new(smi)
-        .args([
-            "--query-gpu=index,name,memory.total,memory.used,driver_version,compute_cap",
-            "--format=csv,noheader,nounits",
-        ])
-        .output();
+    let out = crate::proc::output_std(Command::new(smi).args([
+        "--query-gpu=index,name,memory.total,memory.used,driver_version,compute_cap",
+        "--format=csv,noheader,nounits",
+    ]));
     match out {
         Ok(o) if o.status.success() => parse_nvidia_smi(&String::from_utf8_lossy(&o.stdout)),
         _ => Vec::new(),
@@ -342,7 +340,7 @@ fn detect_glibc() -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let out = Command::new("ldd").arg("--version").output().ok()?;
+    let out = crate::proc::output_std(Command::new("ldd").arg("--version")).ok()?;
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     parse_glibc_version(&text)

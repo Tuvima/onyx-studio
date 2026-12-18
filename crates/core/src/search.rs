@@ -286,6 +286,7 @@ mod tests {
             created_at: at.into(),
             parent_id: None,
             siblings: vec![],
+            note: None,
         }
     }
 

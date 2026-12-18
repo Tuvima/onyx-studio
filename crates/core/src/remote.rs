@@ -151,6 +151,21 @@ pub fn check_send(app: &Path, chat_id: &str, caller: Caller) -> Result<()> {
     Ok(())
 }
 
+/// For "Compare with…": the chat's own model and the second model both follow the rule of [`check_send`], so a
+/// phone can't reach a paid cloud model through the second answer. The owner is never refused.
+pub fn check_device_compare(
+    app: &Path,
+    chat_id: &str,
+    other: &crate::chats::ModelRef,
+    caller: Caller,
+) -> Result<()> {
+    check_send(app, chat_id, caller)?;
+    if other.provider != "local" && !cloud_allowed_for(app, caller)? {
+        return Err(OnyxError::Invalid(DEVICES_CLOUD_REFUSED.into()));
+    }
+    Ok(())
+}
+
 /// Cloud providers and cloud model lists: empty for a paired device unless the owner allowed them; the owner
 /// always gets the whole list.
 pub fn cloud_list_for<T>(app: &Path, caller: Caller, list: Vec<T>) -> Result<Vec<T>> {
@@ -1534,9 +1549,11 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_and_expired_codes_are_refused() {
-        // Long enough that the wrong try (a TLS connection) always lands before the code expires, even on a busy
-        // machine running every test at once; with 80 ms it could arrive late and be answered "expired".
-        let r = rig_with(Some(Duration::from_millis(1500))).await;
+        // A code lives 2 s: long enough that the wrong-code request (checked before expiry) always arrives while
+        // it is still valid, and the wait below runs to a fixed moment after expiry instead of a guessed sleep.
+        let ttl = Duration::from_secs(2);
+        let r = rig_with(Some(ttl)).await;
+        let started = Instant::now();
         let p = r.host.start_pairing().unwrap();
         // Every digit shifted by one: always a different code (a random one could be the real one).
         let wrong: String = p
@@ -1551,7 +1568,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.message().contains("isn't right"), "{e}");
-        tokio::time::sleep(Duration::from_millis(1700)).await;
+        assert!(started.elapsed() < ttl, "the wrong code was tried while the code was still valid");
+        tokio::time::sleep_until(tokio::time::Instant::from_std(started + ttl + Duration::from_millis(300))).await;
         let e = r
             .client
             .pair_with_host(&r.addr, &p.code, "Phone", None)
@@ -1874,6 +1892,16 @@ mod tests {
         assert!(check_send(dir.path(), &local, device).is_ok());
         let e = check_send(dir.path(), &cloud, device).unwrap_err();
         assert_eq!(e.to_string(), DEVICES_CLOUD_REFUSED);
+        // P36: "Compare with…" a cloud model from a phone is refused too, even in a chat on this PC's own AI.
+        let gpt = ModelRef {
+            provider: "openai".into(),
+            model: "gpt-4o".into(),
+        };
+        let e = check_device_compare(dir.path(), &local, &gpt, device).unwrap_err();
+        assert_eq!(e.to_string(), DEVICES_CLOUD_REFUSED);
+        assert!(check_device_compare(dir.path(), &local, &ModelRef::local("other"), device).is_ok());
+        assert!(check_device_compare(dir.path(), &cloud, &ModelRef::local("other"), device).is_err());
+        assert!(check_device_compare(dir.path(), &local, &gpt, Caller::Owner).is_ok());
         assert!(cloud_list_for(dir.path(), device, vec![1, 2])
             .unwrap()
             .is_empty());
@@ -1884,6 +1912,7 @@ mod tests {
         assert!(cloud_allowed_for(dir.path(), Caller::Owner).unwrap());
         save_devices_cloud(dir.path(), true).unwrap();
         assert!(check_send(dir.path(), &cloud, device).is_ok());
+        assert!(check_device_compare(dir.path(), &local, &gpt, device).is_ok());
         assert_eq!(cloud_list_for(dir.path(), device, vec![1, 2]).unwrap().len(), 2);
         // and turning it off again applies to devices at once
         save_devices_cloud(dir.path(), false).unwrap();

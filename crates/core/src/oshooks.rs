@@ -43,8 +43,7 @@ fn quiet(cmd: &mut Command) -> &mut Command {
 }
 
 fn run(cmd: &mut Command) -> Result<String> {
-    let out = quiet(cmd)
-        .output()
+    let out = crate::proc::output_std(quiet(cmd))
         .map_err(|e| OnyxError::Invalid(format!("Couldn't run the computer's own tool: {e}")))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
