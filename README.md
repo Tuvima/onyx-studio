@@ -9,7 +9,16 @@
 
 **Run powerful AI models on your own PC, without being a computer expert.** Onyx Studio is a free, open-source app that sets up the [Basalt](https://github.com/jesdga95/basalt) AI engine for you, helps you pick a model for what you want to do, downloads it to a folder you choose, sets every technical option automatically, and lets you chat with it, in the spirit of LM Studio and Unsloth Studio.
 
-> **Status: early development.** The plan is in [docs/PLAN.md](docs/PLAN.md) and the app is being built in 16 small work packets. Follow along, open an issue, or pick up a packet.
+> **Status: early access.** All 16 work packets of the MVP are built. Expect rough edges, and please report what you find. The plan it was built from is in [docs/PLAN.md](docs/PLAN.md).
+
+## Download
+
+Installers for Windows (`.msi` and `.exe`), Linux (`.AppImage` and `.deb`) and macOS (`.dmg`, client only) are on the [Releases page](https://github.com/Tuvima/onyx-studio/releases). They are not code-signed yet:
+
+- **Windows:** SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+- **macOS:** right-click the app, choose **Open**, then **Open** again.
+
+Onyx Studio installs for your user only and never asks for an admin password.
 
 ## At a glance
 
@@ -78,6 +87,20 @@ A [Tauri 2](https://tauri.app) app: a small Rust core handles downloads, verific
 ## Documentation
 
 User guides will be published at [docs.tuvima.com/products/onyx-studio](https://docs.tuvima.com/products/onyx-studio/).
+
+## Building from source
+
+You need Node 22 with pnpm, Rust (stable), and on Linux the WebKitGTK 4.1 development packages.
+
+```sh
+pnpm install
+pnpm fetch-uv "$(rustc -vV | sed -n 's/^host: //p')"   # bundled uv, checked against its SHA-256
+pnpm tauri dev                                         # run the app
+pnpm lint && pnpm test && cargo test --workspace       # checks
+pnpm tauri build                                       # installers for this platform
+```
+
+`pnpm dev` alone opens the screens in a browser with sample data, handy for design work. How the code is organised: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How releases are made: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Contributing
 

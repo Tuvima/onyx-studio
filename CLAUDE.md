@@ -42,10 +42,12 @@ User docs: Tuvima/tuvima-docs, content/products/onyx-studio/.
   (performance, reliability, privacy, ease of use) and end plans and finished work
   with a Plain English Summary.
 
-## Commands (once scaffolded in P0)
-- Dev: `pnpm tauri dev`
-- Build: `pnpm tauri build`
-- Rust tests: `cd src-tauri && cargo test`
+## Commands
+- First time: `pnpm install`, then `pnpm fetch-uv <host triple>` (bundled uv; see README)
+- Dev: `pnpm tauri dev` (app) or `pnpm dev` (screens in a browser with sample data)
+- Checks: `pnpm lint`, `pnpm test`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`
+- Build: `pnpm tauri build`; releases: docs/RELEASING.md
+- Structure and command list: docs/ARCHITECTURE.md; packet briefs: docs/packets/
 
 ## Reference machine
 Windows 11, RTX 5080 16 GB, 31 GB RAM, Basalt v0.8.0, Qwen4-35B-A3B NVFP4:

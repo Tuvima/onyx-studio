@@ -27,13 +27,40 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "msi",
+      "nsis",
+      "appimage",
+      "deb",
+      "dmg"
+    ],
+    "externalBin": [
+      "binaries/uv"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "category": "Productivity",
+    "shortDescription": "Run AI models on your own PC",
+    "longDescription": "Onyx Studio installs and runs AI models on your own computer. Windows and Linux PCs with an NVIDIA RTX 50-series graphics card can host models for the other computers in your home; any other computer can connect as a client.",
+    "publisher": "Tuvima",
+    "copyright": "© 2026 Tuvima. MIT License.",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
   }
 }

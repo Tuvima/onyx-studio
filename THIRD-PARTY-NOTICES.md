@@ -10,7 +10,7 @@ Onyx Studio is an independent project. It is not made by, endorsed by or affilia
 | --- | --- | --- | --- |
 | [Basalt](https://github.com/jesdga95/basalt) inference engine | Jesús Gulfo and contributors | MIT | Downloaded from Basalt's official GitHub releases; the signature and SHA-256 are checked before use. Basalt's own `LICENSE` and `THIRD_PARTY_LICENSES` files are kept with it. |
 | Basalt's Python packages (`uv.lock`) | Various | Listed in Basalt's `THIRD_PARTY_LICENSES` | Downloaded from PyPI by uv, as Basalt's lock file pins them |
-| [uv](https://github.com/astral-sh/uv) | Astral Software Inc. | MIT or Apache-2.0 | Bundled with the app to set up Python |
+| [uv](https://github.com/astral-sh/uv) | Astral Software Inc. | MIT or Apache-2.0 | Bundled with the app (version 0.13.17, downloaded and checked by SHA-256 at build time by `scripts/fetch-uv.mjs`) to set up Python |
 | Python 3.12 | Python Software Foundation | PSF License | Downloaded by uv when the computer has no suitable Python |
 | [Inter](https://github.com/rsms/inter) font | Rasmus Andersson and the Inter project authors | SIL Open Font License 1.1 ([notice](https://github.com/Tuvima/onyx-studio/blob/main/assets/fonts/Inter-OFL.txt)) | Bundled, for all interface text |
 | [Tuvima Sans](https://github.com/Tuvima/onyx-studio/blob/main/assets/fonts/TuvimaSans-OFL.txt) font, based on [Montserrat](https://github.com/JulietaUla/Montserrat) | The Montserrat Project Authors; modified by Tuvima | SIL Open Font License 1.1 | Used only in the logo files, as outlines; the font file is kept for redrawing them |

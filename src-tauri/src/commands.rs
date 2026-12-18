@@ -107,7 +107,16 @@ pub async fn list_drives() -> Result<Vec<DriveInfo>, ApiError> {
 pub async fn install_basalt(app: AppHandle) -> Result<DoctorReport, ApiError> {
     let locations = current_locations()?;
     let emit = progress_emitter(app);
-    Ok(runtime::install_basalt(&locations, &emit).await?)
+    let uv = bundled_uv();
+    Ok(runtime::install_basalt_with(&locations, uv.as_deref(), &emit).await?)
+}
+
+/// The uv that ships beside the app executable as a Tauri external binary (no target suffix there).
+/// `find_uv` falls back to other places when this file is not present (for example in dev builds).
+fn bundled_uv() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = if cfg!(windows) { "uv.exe" } else { "uv" };
+    Some(exe.parent()?.join(name))
 }
 
 /// Whether Basalt is installed and its last health check passed.
