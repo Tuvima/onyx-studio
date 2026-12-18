@@ -44,6 +44,11 @@ jobs:
             exit 1
           fi
           echo "version=$app" >> "$GITHUB_OUTPUT"
+      - name: Mac updates need the app bundle
+        run: |
+          # Without the "app" target the Mac build makes only a .dmg, so there is no
+          # update file for Macs and the release can't be published (0.2.1 failed this way).
+          node -e "const t=require('./src-tauri/tauri.conf.json').bundle.targets; if(!t.includes('app')){console.error('::error::bundle.targets in tauri.conf.json must include \"app\" for Mac updates.');process.exit(1)}"
       - name: Is there already a published release for it?
         id: exists
         env:
