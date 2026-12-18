@@ -56,11 +56,11 @@ The public half of the updater key is in `src-tauri/tauri.conf.json` (`plugins.u
 
 ## Phone test builds
 
-`.github/workflows/mobile-release.yml` builds the Android and iOS apps and sends test builds to **Google Play (internal testing track)** and **TestFlight**. It runs when a release is published, and by hand (**Actions → Phone store builds → Run workflow**). Publishing to the public stores is **not** automated: that is a separate, manual step.
+`.github/workflows/mobile-release.yml` builds the Android and iOS apps and sends test builds to **Google Play (internal testing track)** and **TestFlight**. It runs straight after each desktop release (the release workflow calls it), and by hand (**Actions → Phone store builds → Run workflow**). Publishing to the public stores is **not** automated: that is a separate, manual step.
 
 Each store checks its own secrets first. If they are missing, that store is skipped with a notice, and the other store still runs. Nothing is uploaded until the secrets exist.
 
-A release made by `release.yml` does not start this workflow automatically (GitHub does not start other workflows from releases made with the built-in token). Run it by hand after a desktop release until it is chained.
+`release.yml` calls it after publishing, because GitHub does not start other workflows from releases made with the built-in token.
 
 ### Secrets to add (Settings › Secrets and variables › Actions)
 
