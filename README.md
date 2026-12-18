@@ -100,7 +100,7 @@ pnpm lint && pnpm test && cargo test --workspace       # checks
 pnpm tauri build                                       # installers for this platform
 ```
 
-`pnpm dev` alone opens the screens in a browser with sample data, handy for design work. How the code is organised: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How releases are made: [docs/RELEASING.md](docs/RELEASING.md).
+`pnpm dev` alone opens the screens in a browser with sample data, handy for design work. How the code is organised: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How releases are made: [docs/RELEASING.md](docs/RELEASING.md) (in short: `pnpm release patch` in a pull request, then merge).
 
 ## Contributing
 

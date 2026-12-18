@@ -52,7 +52,7 @@ User docs: Tuvima/tuvima-docs, content/products/onyx-studio/.
 - First time: `pnpm install`, then `pnpm fetch-uv <host triple>` (bundled uv; see README)
 - Dev: `pnpm tauri dev` (app) or `pnpm dev` (screens in a browser with sample data)
 - Checks: `pnpm lint`, `pnpm test`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`
-- Build: `pnpm tauri build`; releases: docs/RELEASING.md
+- Build: `pnpm tauri build`. Release: `pnpm release patch|minor|major` in a PR; merging to main publishes it (docs/RELEASING.md)
 - Structure and command list: docs/ARCHITECTURE.md; packet briefs: docs/packets/
 
 ## Reference machine

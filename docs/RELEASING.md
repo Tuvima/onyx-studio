@@ -1,26 +1,25 @@
 # Releasing Onyx Studio
 
-Releases are built by `.github/workflows/release.yml`. It builds the installers for Windows (x64), Linux (x64), and macOS (Apple silicon and Intel), then attaches them to a **draft** GitHub release. Nothing goes public until you publish the draft.
+Releases are automatic. `.github/workflows/release.yml` runs on every push to `main` and publishes a release whenever the app version is new.
 
-## Cutting a release
+## Making a release
 
-1. **Pick the version**, for example `0.2.0`. Change it in all three places, and keep them the same:
-   - `Cargo.toml` (the `[workspace.package]` `version` line)
-   - `package.json` (`version`)
-   - `src-tauri/tauri.conf.json` (`version`)
-2. **Merge the change** to the main branch once checks pass.
-3. **Tag the commit** and push the tag:
+1. In a branch, raise the version:
    ```
-   git tag v0.2.0
-   git push origin v0.2.0
+   pnpm release patch     # 0.1.0 -> 0.1.1, for fixes
+   pnpm release minor     # 0.1.0 -> 0.2.0, for new features
+   pnpm release 1.0.0     # or an exact version
    ```
-   The tag push starts the release workflow. You can also start it by hand from the Actions tab (**Release → Run workflow**); the release is then named after the version in `tauri.conf.json`.
-4. **Wait for the four build jobs** to finish (about 10 to 20 minutes). Each one adds its installers to the draft.
-5. **Check the draft** on the Releases page:
-   - It has the Windows installers (`.msi`, `.exe`), the Linux packages (`.AppImage`, `.deb`), and the macOS disk images (`.dmg`, one per Mac type).
-   - Install at least one of them on a clean machine and open the app.
-   - Read the release notes and fix the text if needed.
-6. **Publish** the draft. Until you do, nobody outside the team can download it.
+   This sets the same version in `src-tauri/tauri.conf.json`, `package.json` and `Cargo.toml` (and `Cargo.lock`).
+2. Open a pull request with that change (it can be part of a bigger one). Checks and test installers run as usual.
+3. **Merge it.** That's all. The release workflow then:
+   - checks the three version files agree and that `v<version>` isn't released yet (any other push to `main` stops here and releases nothing)
+   - creates a hidden draft release `v<version>` with the install notes and a list of the merged pull requests
+   - builds the installers on Windows (x64), Linux (x64) and macOS (Apple silicon and Intel) and attaches them
+   - publishes the release, only if every installer built. If any build fails, the draft stays hidden: fix the problem, then re-run the failed jobs from the Actions tab, or delete the draft and merge a fix
+4. Versions starting `0.` are marked **pre-release** (early access). From `1.0.0` they are normal releases.
+
+You can also start the workflow by hand: **Actions → Release → Run workflow** on `main`. It does the same version check, so it only releases a version that isn't released yet.
 
 ## Things to know
 
@@ -36,4 +35,4 @@ Releases are built by `.github/workflows/release.yml`. It builds the installers 
 | Windows code signing | A code-signing certificate, or Azure Trusted Signing (recommended, cheaper and no hardware token) | The SmartScreen "Windows protected your PC" warning |
 | Apple Developer ID signing and notarisation | An Apple Developer Program membership (paid, yearly), plus the certificate and an app-specific password stored as repository secrets | The macOS "cannot be opened" block on first launch |
 
-Both need secrets added to the repository's Actions settings. The release workflow does not reference them yet, so add them to `release.yml` at the same time as the signing setup.
+Both need secrets added to the repository's Actions settings. The release workflow does not reference them yet: add them to the `build` job in `release.yml` (tauri-action reads the Windows and Apple signing variables) at the same time as the signing setup.
