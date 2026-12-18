@@ -117,6 +117,10 @@ const LOCAL_ONLY = new Set([
   "start_bench",
   "cancel_bench",
   "prepare_bench_share",
+  // The "Don't ask again" link sites belong to this device (the host has no such remote command).
+  "get_trusted_link_sites",
+  "add_trusted_link_site",
+  "reset_trusted_link_sites",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */

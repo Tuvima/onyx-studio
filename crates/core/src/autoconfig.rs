@@ -140,7 +140,10 @@ pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<()> {
     validate_presets(&settings.presets)?;
     // The trusted-sites list has its own commands; a screen holding an older copy must not undo them.
     let mut to_save = settings.clone();
-    to_save.trusted_link_sites = load_settings(app_dir)?.trusted_link_sites;
+    // A damaged settings file must not block the save that repairs it, so a failed read keeps no sites.
+    to_save.trusted_link_sites = load_settings(app_dir)
+        .map(|s| s.trusted_link_sites)
+        .unwrap_or_default();
     save_json(&settings_file(app_dir), &to_save)
 }
 

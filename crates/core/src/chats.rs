@@ -837,7 +837,8 @@ pub fn delete_project(app: &Path, id: &str) -> Result<()> {
         if s.project_id.as_deref() == Some(id) {
             let mut chat = get_chat(app, &s.id)?;
             chat.project_id = None;
-            save_chat_exact(app, chat)?;
+            // Not `save_chat_exact`: this copy was read before the lock, so an answer saved meanwhile must stay shown.
+            save_chat(app, chat)?;
         }
     }
     Ok(())
