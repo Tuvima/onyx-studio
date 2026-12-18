@@ -207,7 +207,8 @@ pub fn get_ffmpeg_status(basalt_dir: &Path) -> FfmpegStatus {
         decide_status(
             onyx,
             system,
-            "Attach a video in a chat and Onyx Studio will offer to download FFmpeg for you.".into(),
+            "Attach a video in a chat and Onyx Studio will offer to download FFmpeg for you."
+                .into(),
         )
     } else if cfg!(target_os = "linux") {
         let ld = std::process::Command::new("ldconfig")

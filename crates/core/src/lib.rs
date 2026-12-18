@@ -23,8 +23,8 @@ pub mod secrets;
 pub mod server;
 pub mod speedtest;
 pub mod store;
-pub mod update;
 pub mod uninstall;
+pub mod update;
 
 use serde::{Deserialize, Serialize};
 
