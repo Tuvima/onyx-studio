@@ -38,6 +38,8 @@ pub const HOST_ONLY_COMMANDS: &[&str] = &[
     "set_role",
     "set_locations",
     "save_tool_settings",
+    // P42: which folder Python may read in a chat is chosen on the PC.
+    "set_sandbox_folder",
     "save_answer_format",
     "save_power_settings",
     "connect_provider",
@@ -81,6 +83,10 @@ pub const DEVICE_COMMANDS: &[&str] = &[
     "import_instructions",
     "answer_tool_call",
     "pending_tool_calls",
+    // P42: the screen that approved a Python card (this PC or a paired phone) runs the code and sends the result.
+    "sandbox_result",
+    "sandbox_input_files",
+    "get_sandbox_folder",
     "get_tool_settings",
     "get_mcp_summary",
     "get_answer_format",

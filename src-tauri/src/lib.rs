@@ -7,6 +7,7 @@ mod commands;
 mod events;
 #[cfg(client_only)]
 mod mobile;
+mod sandbox_scheme;
 #[cfg(not(client_only))]
 mod power_os;
 #[cfg(not(client_only))]
@@ -102,6 +103,9 @@ pub fn run() {
         context.config_mut().app.windows.clear();
     }
     let app = builder
+        // P42: the Python sandbox's own address and strict policy (the app window never allows eval).
+        .register_asynchronous_uri_scheme_protocol(sandbox_scheme::SCHEME, sandbox_scheme::handle)
+        .on_page_load(sandbox_scheme::on_page_load)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // P18: app updates from GitHub releases (see updates.rs).
@@ -158,6 +162,7 @@ pub fn run() {
                     )
                 }),
             ));
+            chats.sandbox().set_asker(events::sandbox_asker(handle.clone()));
             let hours_dir = locations.app.clone();
             let hours_ok = Arc::new(move || {
                 onyx_core::power::load_power(&hours_dir)
@@ -370,6 +375,10 @@ pub fn run() {
             commands::stop_generation,
             commands::answer_tool_call,
             commands::pending_tool_calls,
+            commands::sandbox_result,
+            commands::sandbox_input_files,
+            commands::get_sandbox_folder,
+            commands::set_sandbox_folder,
             commands::get_tool_settings,
             commands::get_mcp_summary,
             commands::list_mcp_servers,

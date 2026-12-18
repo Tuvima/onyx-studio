@@ -1271,10 +1271,12 @@ pub async fn dispatch(
         // P33: a paired phone answers the approval card for a tool call that runs on this PC. It can read the
         // tool settings but never change them (folders are chosen only on this PC).
         "answer_tool_call" => {
-            services.chats.answer_tool_call(
+            // `runner`: the secret of the screen that will run Python if this is "Allow once" on a Python card.
+            services.chats.answer_tool_call_from(
                 &arg::<String>(&args, "chatId")?,
                 &arg::<String>(&args, "callId")?,
                 arg(&args, "decision")?,
+                arg::<Option<String>>(&args, "runner")?.as_deref(),
             )?;
             Ok(Value::Null)
         }
@@ -1283,6 +1285,27 @@ pub async fn dispatch(
             .chats
             .pending_tool_calls(&arg::<String>(&args, "chatId")?)),
         "get_tool_settings" => out(onyx_core::tools::load_tool_settings(&dir)?),
+        // P42: the screen that approved a Python card runs the code (a paired phone runs it on the phone) and
+        // sends back the result; the files of the picked folder are read here, read-only, for that call only.
+        // Both need the secret of the screen that allowed the card: any other device gets "not found".
+        "sandbox_result" => {
+            services.chats.sandbox().complete(
+                &arg::<String>(&args, "chatId")?,
+                &arg::<String>(&args, "callId")?,
+                &arg::<String>(&args, "runner")?,
+                arg(&args, "result")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "sandbox_input_files" => {
+            let (chat_id, call_id) = (arg::<String>(&args, "chatId")?, arg::<String>(&args, "callId")?);
+            let runner = arg::<String>(&args, "runner")?;
+            let sandbox = services.chats.sandbox().clone();
+            out(tokio::task::spawn_blocking(move || sandbox.input_files(&chat_id, &call_id, &runner))
+                .await
+                .map_err(|_| OnyxError::Invalid("Reading the folder stopped unexpectedly.".into()))??)
+        }
+        "get_sandbox_folder" => out(services.chats.sandbox().folder(&arg::<String>(&args, "chatId")?)?),
         // P34/P36: a paired device may read what is on offer and compare models; it cannot manage connections
         // or change the answer format.
         "get_mcp_summary" => out(services.chats.mcp().summary()),
@@ -1535,8 +1558,11 @@ pub fn answer_tool_call(
     chat_id: String,
     call_id: String,
     decision: onyx_core::tools::Decision,
+    runner: Option<String>,
 ) -> Result<(), ApiError> {
-    Ok(services.chats.answer_tool_call(&chat_id, &call_id, decision)?)
+    Ok(services
+        .chats
+        .answer_tool_call_from(&chat_id, &call_id, decision, runner.as_deref())?)
 }
 
 #[cfg(not(client_only))]
@@ -1547,6 +1573,56 @@ pub fn pending_tool_calls(
     chat_id: String,
 ) -> Vec<onyx_core::tools::ToolEvent> {
     services.chats.pending_tool_calls(&chat_id)
+}
+
+#[cfg(not(client_only))]
+/// The screen's result for Python code it was asked to run (`onyx://sandbox-run`).
+#[tauri::command]
+pub fn sandbox_result(
+    services: State<'_, Services>,
+    chat_id: String,
+    call_id: String,
+    runner: String,
+    result: onyx_core::sandbox::SandboxResult,
+) -> Result<(), ApiError> {
+    Ok(services.chats.sandbox().complete(&chat_id, &call_id, &runner, result)?)
+}
+
+#[cfg(not(client_only))]
+/// The files of the folder picked for this chat, for a Python run that is waiting (read-only, links skipped).
+#[tauri::command]
+pub async fn sandbox_input_files(
+    services: State<'_, Services>,
+    chat_id: String,
+    call_id: String,
+    runner: String,
+) -> Result<Vec<onyx_core::sandbox::SandboxFile>, ApiError> {
+    let sandbox = services.chats.sandbox().clone();
+    tokio::task::spawn_blocking(move || sandbox.input_files(&chat_id, &call_id, &runner))
+        .await
+        .map_err(|_| OnyxError::Invalid("Reading the folder stopped unexpectedly.".into()))?
+        .map_err(Into::into)
+}
+
+#[cfg(not(client_only))]
+/// The folder Python may read in this chat, if one was picked.
+#[tauri::command]
+pub fn get_sandbox_folder(
+    services: State<'_, Services>,
+    chat_id: String,
+) -> Result<Option<onyx_core::sandbox::SandboxFolderInfo>, ApiError> {
+    Ok(services.chats.sandbox().folder(&chat_id)?)
+}
+
+#[cfg(not(client_only))]
+/// Picks (or with null, clears) the folder Python may read in this chat. PC only.
+#[tauri::command]
+pub fn set_sandbox_folder(
+    services: State<'_, Services>,
+    chat_id: String,
+    path: Option<String>,
+) -> Result<Option<onyx_core::sandbox::SandboxFolderInfo>, ApiError> {
+    Ok(services.chats.sandbox().set_folder(&chat_id, path.as_deref())?)
 }
 
 #[cfg(not(client_only))]

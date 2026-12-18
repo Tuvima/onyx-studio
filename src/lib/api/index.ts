@@ -1,6 +1,6 @@
 // The Onyx API. This is the ONLY file group allowed to import @tauri-apps/*.
 // Screens call these functions; each one maps to a Tauri command in snake_case.
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppInfo,
@@ -62,7 +62,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings, ImageModel, AttachmentData, SpeechStatus } from "./types";
+import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings, ImageModel, AttachmentData, SpeechStatus, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
 
 export type * from "./types";
 
@@ -1381,7 +1381,7 @@ function browserAnswer(chat: Chat, chatId: string): Message {
 
 // ---- P33: tools the AI can use ----
 
-const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, makePicture: false, imageProvider: "", imageModel: "", folders: [] };
+const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, runPython: false, makePicture: false, imageProvider: "", imageModel: "", folders: [] };
 
 /**
  * What the AI may use (Settings > Tools). On a phone this is the PC's setting, because tools run there.
@@ -1402,10 +1402,13 @@ export async function saveToolSettings(settings: ToolSettings): Promise<ToolSett
   return invoke<ToolSettings>("save_tool_settings", { settings });
 }
 
-/** Answers the card for a tool call (works from a paired phone too). Maps to `answer_tool_call`. */
-export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision): Promise<void> {
+/**
+ * Answers the card for a tool call (works from a paired phone too). Maps to `answer_tool_call`. `runner` is this
+ * screen's secret for a Python card it allows: the PC then asks this screen, and only this one, to run the code.
+ */
+export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision, runner?: string): Promise<void> {
   if (!isTauri()) return;
-  return invoke<void>("answer_tool_call", { chatId, callId, decision });
+  return invoke<void>("answer_tool_call", runner ? { chatId, callId, decision, runner } : { chatId, callId, decision });
 }
 
 /**
@@ -1419,6 +1422,51 @@ export async function getPendingToolCalls(chatId: string): Promise<ToolEvent[]> 
   } catch {
     return [];
   }
+}
+
+// ---- P42: Python sandbox ----
+
+/** Subscribes to requests to run approved Python code (`onyx://sandbox-run`). Returns an unsubscribe function. */
+export async function onSandboxRun(handler: (r: SandboxRequest) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<SandboxRequest>("onyx://sandbox-run", (event) => handler(event.payload));
+}
+
+/** The files of the folder picked for this chat, for a run that is waiting (read-only). Maps to `sandbox_input_files`. */
+export async function sandboxInputFiles(chatId: string, callId: string, runner: string): Promise<SandboxFile[]> {
+  if (!isTauri()) return [];
+  return invoke<SandboxFile[]>("sandbox_input_files", { chatId, callId, runner });
+}
+
+/** Sends back what the code did. Maps to `sandbox_result`. */
+export async function submitSandboxResult(chatId: string, callId: string, runner: string, result: SandboxResult): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("sandbox_result", { chatId, callId, runner, result });
+}
+
+/**
+ * The address of the Python sandbox page, on the sandbox's own scheme (served by the app; `onyx-sandbox://localhost`
+ * on Mac, Linux and iPhone, `http://onyx-sandbox.localhost` on Windows and Android). Empty outside the app.
+ */
+export function sandboxPageUrl(): string {
+  if (!isTauri()) return "";
+  return convertFileSrc("sandbox.html", "onyx-sandbox");
+}
+
+/** The folder Python may read in this chat, or null. Maps to `get_sandbox_folder`. */
+export async function getSandboxFolder(chatId: string): Promise<SandboxFolderInfo | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<SandboxFolderInfo | null>("get_sandbox_folder", { chatId });
+  } catch {
+    return null;
+  }
+}
+
+/** Picks (or with null, clears) the folder Python may read in this chat. PC only. Maps to `set_sandbox_folder`. */
+export async function setSandboxFolder(chatId: string, path: string | null): Promise<SandboxFolderInfo | null> {
+  if (!isTauri()) return null;
+  return invoke<SandboxFolderInfo | null>("set_sandbox_folder", { chatId, path });
 }
 
 // ---- P34: MCP connections (PC only) ----

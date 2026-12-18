@@ -6,6 +6,7 @@ import { Sidebar } from "./components/Sidebar";
 import { DownloadToasts } from "./components/Downloads";
 import { ChatPage } from "./app/chat";
 import { useChatEvents } from "./app/chat/useChatEvents";
+import { startSandboxService } from "./lib/sandbox/service";
 import { ProjectPage } from "./app/projects";
 import { ModelsPage } from "./app/models";
 import { DashboardPage } from "./app/dashboard";
@@ -23,6 +24,8 @@ import "./styles/phone.css";
  */
 export default function App() {
   useChatEvents();
+  // P42: Python cards this screen allowed run here (isolated, no internet), whichever screen is open meanwhile.
+  useEffect(() => startSandboxService(), []);
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const launch = useFirstLaunch();

@@ -34,7 +34,7 @@ export interface MessageListProps {
   focusId?: string | null;
   /** The person's choice on a tool card that is waiting. */
   onToolAnswer?: (callId: string, decision: ToolDecision) => void;
-  /** The chat these messages belong to, so pictures kept with it can be shown. */
+  /** The open chat: pictures kept with it are shown, and the Python card needs it for its folder choice. */
   chatId?: string;
 }
 
@@ -332,7 +332,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
               {stream.reasoning ? <Reasoning text={stream.reasoning} secs={stream.thoughtSecs} live={stream.text === "" && !stream.error} /> : null}
               {stream.text ? <Markdown text={stream.text} streaming={!stream.done} /> : null}
               {stream.tools.map((t) => (
-                <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
+                <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} callId={t.callId} chatId={chatId} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
               ))}
               {!stream.error && !stream.text && !stream.reasoning && stream.tools.length === 0 ? <span className="text-text-secondary">Getting started…</span> : null}
               {stream.error ? (

@@ -1900,6 +1900,7 @@ impl McpManager {
             .map(|text| ToolOutput {
                 text,
                 attachment: None,
+                extra: Vec::new(),
             })
     }
 

@@ -14,7 +14,14 @@ use tauri::Manager;
 /// Starts the Onyx Studio phone app.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    // P42: Python runs on the phone, in the same isolated sandbox address as on the PC.
+    let builder = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(
+            crate::sandbox_scheme::SCHEME,
+            crate::sandbox_scheme::handle,
+        )
+        .on_page_load(crate::sandbox_scheme::on_page_load)
+        .plugin(tauri_plugin_opener::init());
     // The camera scanner for the pairing QR code (only exists on phones).
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
@@ -142,6 +149,10 @@ mod tests {
             // through `remote_call`. Folder settings and the Connect-an-app screen are PC-only.
             "answer_tool_call",
             "pending_tool_calls",
+            "sandbox_result",
+            "sandbox_input_files",
+            "get_sandbox_folder",
+            "set_sandbox_folder",
             "get_tool_settings",
             "save_tool_settings",
             // P34/P36: connections and the answer format are managed on the PC; a phone reads them through

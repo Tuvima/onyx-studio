@@ -1184,6 +1184,7 @@ pub struct ChatService {
     /// Where the tool settings are read from for each call (the saved file; tests swap it).
     settings_source: Arc<dyn Fn(&Path) -> ToolSettings + Send + Sync>,
     runner: Arc<dyn ToolRunner>,
+    sandbox: Arc<crate::sandbox::SandboxHost>,
     mcp: Arc<McpManager>,
     both_fit: BothFit,
 }
@@ -1238,6 +1239,7 @@ impl ChatService {
             // A settings file that can't be read counts as "everything off": the call is refused, not run.
             settings_source: Arc::new(|app| tools::load_tool_settings(app).unwrap_or_default()),
             runner: Arc::new(BuiltinTools),
+            sandbox: Arc::new(crate::sandbox::SandboxHost::default()),
             both_fit: {
                 let app = app.to_path_buf();
                 Arc::new(move |a: &ModelRef, b: &ModelRef| {
@@ -1280,6 +1282,8 @@ impl ChatService {
     pub fn delete_chat(&self, id: &str) -> Result<()> {
         delete_chat(&self.app, id)?;
         self.approvals.forget_chat(id);
+        // The folder picked for Python in that chat is no longer readable by anything.
+        let _ = self.sandbox.set_folder(id, None);
         Ok(())
     }
 
@@ -1288,9 +1292,26 @@ impl ChatService {
         &self.mcp
     }
 
+    /// The Python sandbox's PC side (P42): asks a screen to run approved code and takes the result.
+    pub fn sandbox(&self) -> &Arc<crate::sandbox::SandboxHost> {
+        &self.sandbox
+    }
+
     /// The person's answer on a tool card (from this PC's screen or a paired phone).
     pub fn answer_tool_call(&self, chat_id: &str, call_id: &str, decision: Decision) -> Result<()> {
         self.approvals.answer(chat_id, call_id, decision)
+    }
+
+    /// The same, from a screen that can run Python itself: `runner` is the secret it made for this card. For a
+    /// Python card, "Allow once" needs it, and only that screen is then asked (and able) to run the code.
+    pub fn answer_tool_call_from(
+        &self,
+        chat_id: &str,
+        call_id: &str,
+        decision: Decision,
+        runner: Option<&str>,
+    ) -> Result<()> {
+        self.approvals.answer_from(chat_id, call_id, decision, runner)
     }
 
     /// True while any chat is streaming an answer.
@@ -2051,9 +2072,9 @@ impl ChatService {
             let mut results: Vec<Part> = Vec::new();
             let mut stopped = moved;
             for c in &calls {
-                let (status, content, attachment) = if stopped || token.is_cancelled() {
+                let (status, content, attachments) = if stopped || token.is_cancelled() {
                     stopped = true;
-                    (ToolStatus::Failed, "The reply was stopped.".to_string(), None)
+                    (ToolStatus::Failed, "The reply was stopped.".to_string(), Vec::new())
                 } else if used >= tools::MAX_TOOL_CALLS {
                     (
                         ToolStatus::Failed,
@@ -2061,7 +2082,7 @@ impl ChatService {
                             "Too many tool calls in one reply (the limit is {}).",
                             tools::MAX_TOOL_CALLS
                         ),
-                        None,
+                        Vec::new(),
                     )
                 } else {
                     used += 1;
@@ -2072,7 +2093,7 @@ impl ChatService {
                         Some(r) => r,
                         None => {
                             stopped = true;
-                            (ToolStatus::Failed, "The reply was stopped.".to_string(), None)
+                            (ToolStatus::Failed, "The reply was stopped.".to_string(), Vec::new())
                         }
                     }
                 };
@@ -2104,7 +2125,7 @@ impl ChatService {
                     status: status.word().into(),
                     content,
                 });
-                if let Some(a) = attachment {
+                for a in attachments {
                     let image = a.mime.starts_with("image/");
                     if let Ok(rel) = self.write_bytes(chat_id, results.len(), &a.name, &a.bytes) {
                         results.push(if image {
@@ -2175,7 +2196,7 @@ impl ChatService {
         emit: &ChatEmitter,
         token: &CancellationToken,
         paid_ok: bool,
-    ) -> Option<(ToolStatus, String, Option<tools::ToolAttachment>)> {
+    ) -> Option<(ToolStatus, String, Vec<tools::ToolAttachment>)> {
         // Read again for every call: removing a folder or turning a tool off applies to the rest of a running
         // reply, "Always allow" included.
         let settings = &(self.settings_source)(&self.app);
@@ -2207,7 +2228,7 @@ impl ChatService {
             // time" asks again, even if the AI was offered it as "Allow without asking".
             let current = self.mcp.offered();
             let Some(t) = current.iter().find(|t| t.exposed == call.name) else {
-                return Some((ToolStatus::Failed, "That tool was turned off.".to_string(), None));
+                return Some((ToolStatus::Failed, "That tool was turned off.".to_string(), Vec::new()));
             };
             let summary = t.summary(&call.arguments);
             if !t.allow_without_asking && !self.approvals.is_always(chat_id, &call.name) {
@@ -2222,11 +2243,11 @@ impl ChatService {
                     // Nobody answered: counts as "Don't allow".
                     _ = tokio::time::sleep(tools::APPROVAL_TIMEOUT) => {
                         self.approvals.forget(chat_id, &call.id);
-                        return Some((ToolStatus::Declined, tools::UNANSWERED.to_string(), None));
+                        return Some((ToolStatus::Declined, tools::UNANSWERED.to_string(), Vec::new()));
                     }
                 };
                 if decision == Decision::Deny {
-                    return Some((ToolStatus::Declined, tools::DECLINED.to_string(), None));
+                    return Some((ToolStatus::Declined, tools::DECLINED.to_string(), Vec::new()));
                 }
             }
             emit(event(ToolStatus::Running, &summary, None));
@@ -2235,25 +2256,26 @@ impl ChatService {
                 r = tools::run_with_timeout(crate::mcp::MCP_TIMEOUT + std::time::Duration::from_secs(45), self.mcp.call(t, &call.arguments)) => r,
             };
             return Some(match ran {
-                Ok(ToolOutput { text, attachment }) => {
-                    emit(event(ToolStatus::Done, &summary, Some(shorten(&text))));
-                    (ToolStatus::Done, text, attachment)
+                Ok(out) => {
+                    emit(event(ToolStatus::Done, &summary, Some(shorten(&out.text))));
+                    done(out)
                 }
-                Err(why) => (ToolStatus::Failed, why, None),
+                Err(why) => (ToolStatus::Failed, why, Vec::new()),
             });
         }
         // Checked first, with no disk access: a call that can never run is not worth a question.
         let prepared = match tools::prepare(call, settings) {
             Ok(p) => p,
-            Err(why) => return Some((ToolStatus::Failed, why, None)),
+            Err(why) => return Some((ToolStatus::Failed, why, Vec::new())),
         };
-        // A picture is paid: a paired device the owner didn't allow to use the cloud models gets nothing, and
-        // "Always allow" never applies to it (every picture shows its cost on a card).
+        // A picture is paid: a paired device the owner didn't allow to use the cloud models gets nothing.
+        // Code and pictures are asked about every single time: "always allow" never applies to them
+        // (`is_always` refuses them; every picture card shows its own cost).
         let is_picture = prepared.tool == tools::Tool::MakePicture;
         if is_picture && !paid_ok {
-            return Some((ToolStatus::Failed, crate::remote::DEVICES_CLOUD_REFUSED.to_string(), None));
+            return Some((ToolStatus::Failed, crate::remote::DEVICES_CLOUD_REFUSED.to_string(), Vec::new()));
         }
-        if is_picture || !self.approvals.is_always(chat_id, &call.name) {
+        if !self.approvals.is_always(chat_id, &call.name) {
             let waiting = self.approvals.ask(chat_id, &call.id, &call.name, &prepared.summary, &call.arguments, None);
             emit(event(ToolStatus::Asking, &prepared.summary, None));
             let decision = tokio::select! {
@@ -2265,11 +2287,11 @@ impl ChatService {
                 // Nobody answered (a closed phone, a PC nobody is at): counts as "Don't allow".
                 _ = tokio::time::sleep(tools::APPROVAL_TIMEOUT) => {
                     self.approvals.forget(chat_id, &call.id);
-                    return Some((ToolStatus::Declined, tools::UNANSWERED.to_string(), None));
+                    return Some((ToolStatus::Declined, tools::UNANSWERED.to_string(), Vec::new()));
                 }
             };
             if decision == Decision::Deny {
-                return Some((ToolStatus::Declined, tools::DECLINED.to_string(), None));
+                return Some((ToolStatus::Declined, tools::DECLINED.to_string(), Vec::new()));
             }
         }
         emit(event(ToolStatus::Running, &prepared.summary, None));
@@ -2278,6 +2300,24 @@ impl ChatService {
                 _ = token.cancelled() => return None,
                 r = tools::run_with_timeout(PICTURE_TIMEOUT, self.run_picture_tool(call, settings)) => r,
             }
+        } else if prepared.tool == tools::Tool::RunPython {
+            // The code runs on the screen that pressed "Allow once" (its secret came with the answer); this side
+            // only waits, with its own limit. Without that screen nothing runs.
+            let Some(runner) = self.approvals.take_runner(chat_id, &call.id) else {
+                return Some((
+                    ToolStatus::Failed,
+                    "Python runs on the screen that allows it, and none did.".to_string(),
+                    Vec::new(),
+                ));
+            };
+            let code = serde_json::from_str::<serde_json::Value>(&call.arguments)
+                .ok()
+                .and_then(|v| v.get("code").and_then(|c| c.as_str().map(String::from)))
+                .unwrap_or_default();
+            tokio::select! {
+                _ = token.cancelled() => return None,
+                r = self.sandbox.run(chat_id, &call.id, &code, &runner, crate::sandbox::REQUEST_TIMEOUT) => r,
+            }
         } else {
             tokio::select! {
                 _ = token.cancelled() => return None,
@@ -2285,11 +2325,11 @@ impl ChatService {
             }
         };
         Some(match ran {
-            Ok(ToolOutput { text, attachment }) => {
-                emit(event(ToolStatus::Done, &prepared.summary, Some(shorten(&text))));
-                (ToolStatus::Done, text, attachment)
+            Ok(out) => {
+                emit(event(ToolStatus::Done, &prepared.summary, Some(shorten(&out.text))));
+                done(out)
             }
-            Err(why) => (ToolStatus::Failed, why, None),
+            Err(why) => (ToolStatus::Failed, why, Vec::new()),
         })
     }
 
@@ -2310,6 +2350,7 @@ impl ChatService {
         Ok(ToolOutput {
             text: "The picture was made and is attached below. It was paid for with a cloud model.".into(),
             attachment: Some(tools::ToolAttachment { name, mime: img.mime, bytes: img.bytes }),
+            extra: Vec::new(),
         })
     }
 
@@ -2396,6 +2437,11 @@ fn image_ext(mime: &str) -> &'static str {
         "image/webp" => "webp",
         _ => "png",
     }
+}
+
+fn done(out: ToolOutput) -> (ToolStatus, String, Vec<tools::ToolAttachment>) {
+    let all = out.attachment.into_iter().chain(out.extra).collect();
+    (ToolStatus::Done, out.text, all)
 }
 
 /// The card's sentence for a call and the connection it comes from (if any).
@@ -3671,6 +3717,7 @@ mod tool_loop_tests {
             Ok(ToolOutput {
                 text: "ok".into(),
                 attachment: None,
+                extra: Vec::new(),
             })
         }
     }
@@ -3703,6 +3750,11 @@ mod tool_loop_tests {
     }
 
     fn rig(sleep: Option<std::time::Duration>) -> Rig {
+        rig_with(sleep, settings)
+    }
+
+    /// A rig whose saved Settings > Tools are `on` (while the tools are on).
+    fn rig_with(sleep: Option<std::time::Duration>, on: fn() -> ToolSettings) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::default());
         let providers = Arc::new(ProviderService::new(dir.path(), store.clone()));
@@ -3722,7 +3774,7 @@ mod tool_loop_tests {
             .with_tool_runner(runner.clone())
             .with_settings_source(move |_| {
                 if flag.load(Ordering::SeqCst) {
-                    settings()
+                    on()
                 } else {
                     ToolSettings::default()
                 }
@@ -3900,6 +3952,83 @@ mod tool_loop_tests {
         assert_eq!(roles, [Role::User, Role::Assistant, Role::Tool, Role::Assistant]);
         // A card can only be answered once.
         assert!(rig.svc.answer_tool_call(&rig.chat_id, &call_id, Decision::Once).is_err());
+    }
+
+    fn py(i: usize) -> ToolCall {
+        ToolCall {
+            id: format!("p{i}"),
+            name: "run_python".into(),
+            arguments: r#"{"code":"print(6*7)"}"#.into(),
+            thought_signature: None,
+        }
+    }
+
+    fn python_on() -> ToolSettings {
+        ToolSettings { run_python: true, ..Default::default() }
+    }
+
+    /// The secret a screen makes for one Python card (64 hex digits in the app).
+    fn screen_secret(call_id: &str) -> String {
+        format!("{:0>64}", call_id.bytes().map(|b| format!("{b:02x}")).collect::<String>())
+    }
+
+    /// One reply whose model asks for three `run_python` calls (one id repeated). Every card first gets "Always
+    /// allow" (refused in core) and "Allow once" without a screen to run it (refused, the card stays open), then
+    /// "Allow once" from a screen; only that screen's secret can send the result back.
+    #[tokio::test]
+    async fn python_is_asked_about_every_time_and_runs_only_on_the_screen_that_allowed_it() {
+        let rig = rig_with(None, python_on);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        {
+            let host = rig.svc.sandbox().clone();
+            let seen = asked.clone();
+            let h2 = host.clone();
+            host.set_asker(Arc::new(move |req| {
+                seen.lock().unwrap().push((req.code.clone(), req.runner.clone()));
+                // Another screen (it saw the request, not the secret) can't answer for it.
+                assert!(h2.complete(&req.chat_id, &req.call_id, &screen_secret("other"), crate::sandbox::SandboxResult::default()).is_err());
+                h2.complete(&req.chat_id, &req.call_id, &screen_secret(&req.call_id), crate::sandbox::SandboxResult { stdout: "42\n".into(), ..Default::default() }).unwrap();
+            }));
+        }
+        let refused = Arc::new(AtomicUsize::new(0));
+        let svc = rig.svc.clone();
+        let events = rig.events.clone();
+        let r2 = refused.clone();
+        let emit: ChatEmitter = Arc::new(move |e: ChatEvent| {
+            if let Some(t) = &e.tool {
+                if t.status == ToolStatus::Asking {
+                    if svc.answer_tool_call(&e.chat_id, &t.call_id, Decision::Always).is_err() {
+                        r2.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if svc.answer_tool_call(&e.chat_id, &t.call_id, Decision::Once).is_err() {
+                        r2.fetch_add(1, Ordering::SeqCst);
+                    }
+                    svc.answer_tool_call_from(&e.chat_id, &t.call_id, Decision::Once, Some(&screen_secret(&t.call_id))).unwrap();
+                }
+            }
+            events.lock().unwrap().push(e);
+        });
+        let p = once_then_text(vec![py(1), py(2), py(1)]);
+        rig.svc
+            .reply_loop(&p, "", "m", &ModelRef::local("m"), &rig.chat_id, ChatOptions { use_tools: true, ..Default::default() }, python_on(), emit, CancellationToken::new())
+            .await
+            .unwrap();
+        // Every call got its own card (a repeated id is renamed first), each asked about even after "Always".
+        let cards: Vec<String> = rig.events.lock().unwrap().iter().filter_map(|e| e.tool.as_ref().filter(|t| t.status == ToolStatus::Asking).map(|t| t.call_id.clone())).collect();
+        assert_eq!(cards.len(), 3);
+        assert_eq!(refused.load(Ordering::SeqCst), 6);
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3);
+        for ((code, runner), card) in asked.iter().zip(&cards) {
+            assert_eq!(code, "print(6*7)");
+            assert_eq!(runner, &crate::sandbox::runner_id(&screen_secret(card)), "the screen that allowed this card runs it");
+        }
+        let saved = rig.saved();
+        let statuses: Vec<_> = saved.messages.iter().flat_map(|m| m.parts.iter()).filter_map(|p| match p {
+            Part::ToolResult { status, .. } => Some(status.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(statuses, ["done", "done", "done"]);
     }
 
     #[tokio::test]
@@ -4583,16 +4712,16 @@ mod picture_tests {
         let em = emitter(&r.svc, Decision::Deny, &cards);
         let (status, _, att) = r.svc.handle_call(&r.chat_id, "m1", &call("a fox"), &[], &em, &token, true).await.unwrap();
         assert_eq!(status, ToolStatus::Declined);
-        assert!(att.is_none());
+        assert!(att.is_empty());
         assert_eq!(image_requests(&r.server).await, 0);
         let asking = cards.lock().unwrap().iter().find(|c| c.status == ToolStatus::Asking).cloned().unwrap();
         assert!(asking.summary.contains("about $0.04") && asking.summary.contains("paid"), "{}", asking.summary);
 
         // Allowed once: the picture is made and handed back as an attachment.
-        let em = emitter(&r.svc, Decision::Always, &cards);
+        let em = emitter(&r.svc, Decision::Once, &cards);
         let (status, _, att) = r.svc.handle_call(&r.chat_id, "m1", &call("a fox"), &[], &em, &token, true).await.unwrap();
         assert_eq!(status, ToolStatus::Done);
-        assert_eq!(att.unwrap().bytes, PNG);
+        assert_eq!(att[0].bytes, PNG);
         assert_eq!(image_requests(&r.server).await, 1);
 
         // "Always allow" never skips the card for a paid picture.
@@ -4615,7 +4744,7 @@ mod picture_tests {
             .unwrap();
         assert_eq!(status, ToolStatus::Failed);
         assert_eq!(text, crate::remote::DEVICES_CLOUD_REFUSED);
-        assert!(att.is_none() && cards.lock().unwrap().is_empty());
+        assert!(att.is_empty() && cards.lock().unwrap().is_empty());
         assert_eq!(image_requests(&r.server).await, 0);
     }
 }

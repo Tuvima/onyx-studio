@@ -41,6 +41,7 @@ export function ToolsTab() {
         <SwitchRow title="See what is in a folder" description="Lets the AI list the names of files in the folders below." checked={s.listFolder} onChange={(v) => change({ listFolder: v })} disabled={save.isPending} />
         <SwitchRow title="Calculator" description="Exact sums, so the AI doesn’t guess at numbers." checked={s.calculator} onChange={(v) => change({ calculator: v })} disabled={save.isPending} />
         <SwitchRow title="Date and time" description="Lets the AI know today’s date and your time zone." checked={s.currentTime} onChange={(v) => change({ currentTime: v })} disabled={save.isPending} />
+        <SwitchRow title="Run Python code" description="Lets the AI write and run small Python programs (sums, tables, charts) in a locked box inside the app. You read the code and say yes every single time. It has no internet, can’t see your files unless you pick a folder in the card, and stops after 30 seconds." checked={s.runPython} onChange={(v) => change({ runPython: v })} disabled={save.isPending} />
       </Card>
       {(pictureModels.data ?? []).length > 0 ? (
         <Card title="Pictures from a cloud model" description="Paid, and your description is sent to the company that makes the picture. Every picture asks first and shows its cost on a card.">
