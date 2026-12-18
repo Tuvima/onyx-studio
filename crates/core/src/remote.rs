@@ -1354,7 +1354,11 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_and_expired_codes_are_refused() {
-        let r = rig_with(Some(Duration::from_millis(80))).await;
+        // A code lives 2 s: long enough that the wrong-code request (checked before expiry) always arrives while
+        // it is still valid, and the wait below runs to a fixed moment after expiry instead of a guessed sleep.
+        let ttl = Duration::from_secs(2);
+        let r = rig_with(Some(ttl)).await;
+        let started = Instant::now();
         let p = r.host.start_pairing().unwrap();
         let wrong = if p.code == "000000" {
             "111111"
@@ -1367,7 +1371,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.message().contains("isn't right"), "{e}");
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(started.elapsed() < ttl, "the wrong code was tried while the code was still valid");
+        tokio::time::sleep_until(tokio::time::Instant::from_std(started + ttl + Duration::from_millis(300))).await;
         let e = r
             .client
             .pair_with_host(&r.addr, &p.code, "Phone", None)

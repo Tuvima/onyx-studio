@@ -73,11 +73,34 @@ pub struct WriteOutcome {
 /// Where Codex keeps its settings: `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml` (Codex
 /// configuration docs).
 pub fn codex_config_path() -> Option<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().join(".codex")))?;
-    Some(home.join("config.toml"))
+    codex_config_path_from(
+        std::env::var_os("CODEX_HOME"),
+        directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()),
+    )
+    .ok()
+}
+
+/// The pure part of [`codex_config_path`]. A `CODEX_HOME` that isn't a full path would point at whatever folder
+/// Onyx happens to run from, so it is refused rather than guessed at.
+pub(crate) fn codex_config_path_from(
+    codex_home: Option<std::ffi::OsString>,
+    user_home: Option<PathBuf>,
+) -> Result<PathBuf> {
+    let home = match codex_home.filter(|v| !v.is_empty()) {
+        Some(v) => {
+            let p = PathBuf::from(v);
+            if !p.is_absolute() {
+                return Err(OnyxError::Invalid(
+                    "Your CODEX_HOME setting isn't a full folder path, so Onyx didn't write anything. Fix it or copy the settings instead.".into(),
+                ));
+            }
+            p
+        }
+        None => user_home
+            .ok_or_else(|| OnyxError::Unsupported("Onyx couldn't find your home folder.".into()))?
+            .join(".codex"),
+    };
+    Ok(home.join("config.toml"))
 }
 
 fn base(port: Option<u16>) -> String {
@@ -240,7 +263,20 @@ pub fn info(port: Option<u16>, model: Option<&str>, needs_key: bool) -> ConnectI
 /// is true; then a copy is saved first (and checked), and only then is the file replaced atomically.
 pub fn write_with_backup(path: &Path, content: &str, replace: bool) -> Result<WriteOutcome> {
     let mut backup = None;
-    if path.exists() {
+    // `symlink_metadata` does not follow links, so a link (even a broken one) is seen as a link.
+    let existing = match std::fs::symlink_metadata(path) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(m) = &existing {
+        if m.file_type().is_symlink() || !m.is_file() {
+            return Err(OnyxError::Invalid(
+                "That settings location is a shortcut or isn't an ordinary file, so Onyx left it alone. Copy the settings instead.".into(),
+            ));
+        }
+    }
+    if existing.is_some() {
         if !replace {
             return Err(OnyxError::Invalid(
                 "There is already a settings file there, so Onyx left it alone.".into(),
@@ -276,7 +312,18 @@ pub fn write_with_backup(path: &Path, content: &str, replace: bool) -> Result<Wr
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
     ));
-    std::fs::write(&tmp, content)?;
+    // A leftover temporary name is cleared first (a link there is removed, never followed).
+    if std::fs::symlink_metadata(&tmp).is_ok() {
+        std::fs::remove_file(&tmp)?;
+    }
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(content.as_bytes())?;
+    }
     std::fs::rename(&tmp, path)?;
     Ok(WriteOutcome {
         path: path.display().to_string(),
@@ -297,9 +344,10 @@ pub fn write_config(
     })?;
     match app_id {
         "codex" => {
-            let path = codex_config_path().ok_or_else(|| {
-                OnyxError::Unsupported("Onyx couldn't find your home folder.".into())
-            })?;
+            let path = codex_config_path_from(
+                std::env::var_os("CODEX_HOME"),
+                directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()),
+            )?;
             write_with_backup(&path, &codex_snippet(port, model, needs_key), replace)
         }
         _ => Err(OnyxError::Unsupported(
@@ -428,6 +476,49 @@ mod tests {
         let again = write_with_backup(&p, "newer", true).unwrap();
         assert_ne!(PathBuf::from(again.backup.unwrap()), backup);
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "mine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_non_files_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.toml");
+        std::fs::write(&target, "mine").unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        for replace in [false, true] {
+            assert_eq!(write_with_backup(&link, "new", replace).unwrap_err().code(), "invalid");
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+        // A broken link too: writing would create the file it points at.
+        let broken = dir.path().join("broken.toml");
+        std::os::unix::fs::symlink(dir.path().join("nowhere.toml"), &broken).unwrap();
+        assert!(write_with_backup(&broken, "new", true).is_err());
+        assert!(!dir.path().join("nowhere.toml").exists());
+        // A folder.
+        let folder = dir.path().join("dir.toml");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(write_with_backup(&folder, "new", true).is_err());
+    }
+
+    #[test]
+    fn codex_home_must_be_a_full_path() {
+        let home = Some(PathBuf::from("/home/me"));
+        let rel = codex_config_path_from(Some("relative/dir".into()), home.clone());
+        assert_eq!(rel.unwrap_err().code(), "invalid");
+        assert_eq!(
+            codex_config_path_from(None, home.clone()).unwrap(),
+            PathBuf::from("/home/me/.codex/config.toml")
+        );
+        assert_eq!(
+            codex_config_path_from(Some("".into()), home).unwrap(),
+            PathBuf::from("/home/me/.codex/config.toml")
+        );
+        let abs = std::env::temp_dir().join("codexhome");
+        assert_eq!(
+            codex_config_path_from(Some(abs.clone().into_os_string()), None).unwrap(),
+            abs.join("config.toml")
+        );
     }
 
     #[test]

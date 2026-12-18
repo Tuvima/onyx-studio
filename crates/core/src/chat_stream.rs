@@ -69,6 +69,10 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
+    /// Gemini's `thoughtSignature` for this call, to be sent back with it on the next request (other providers
+    /// leave it empty). Missing in chats saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
 }
 
 /// Who wrote a message.
@@ -104,6 +108,38 @@ pub enum WirePart {
         name: String,
         content: String,
     },
+}
+
+/// Writes past tool calls and results as plain text. Some providers (Anthropic, Gemini) reject tool blocks in a
+/// request that offers no tools, which happens when the person turns tools off in a chat that already used them.
+pub fn tool_history_as_text(messages: &[WireMessage]) -> Vec<WireMessage> {
+    messages
+        .iter()
+        .map(|m| {
+            let parts: Vec<WirePart> = m
+                .parts
+                .iter()
+                .map(|p| match p {
+                    WirePart::ToolCall(c) => {
+                        WirePart::Text(format!("[Used tool {}: {}]", c.name, c.arguments))
+                    }
+                    WirePart::ToolResult { name, content, .. } => {
+                        WirePart::Text(format!("[Result of {name}: {content}]"))
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            WireMessage { role: m.role, parts }
+        })
+        .collect()
+}
+
+/// True when any message holds a tool call or result.
+pub fn has_tool_history(messages: &[WireMessage]) -> bool {
+    messages
+        .iter()
+        .flat_map(|m| m.parts.iter())
+        .any(|p| matches!(p, WirePart::ToolCall(_) | WirePart::ToolResult { .. }))
 }
 
 /// A message in the neutral format every provider converts from.

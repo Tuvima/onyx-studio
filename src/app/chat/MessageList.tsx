@@ -166,7 +166,7 @@ function SwitchDivider({ model }: { model: ModelRef }) {
   );
 }
 
-function AssistantMessage({ message, actions, results }: { message: Message; actions?: ReactNode; results?: Map<string, ResultPart> }) {
+function AssistantMessage({ message, actions, results, live }: { message: Message; actions?: ReactNode; results?: Map<string, ResultPart>; live?: Set<string> }) {
   const sessionSecs = useStreamStore((s) => s.thoughtSecs[message.id] ?? null);
   // The saved time wins (it survives restarts and model switches); the session value covers the moment before the chat reloads.
   const secs = thoughtSeconds(message.reasoningMs) ?? sessionSecs;
@@ -176,7 +176,7 @@ function AssistantMessage({ message, actions, results }: { message: Message; act
       {message.reasoning ? <Reasoning text={message.reasoning} secs={secs} live={false} /> : null}
       {text.trim() ? <Markdown text={text} /> : null}
       {message.parts.map((p) =>
-        p.kind === "tool-call" ? (
+        p.kind === "tool-call" && !live?.has(p.id) ? (
           <ToolCard key={p.id} summary={p.summary} name={p.name} args={p.arguments} status={savedStatus(results?.get(p.id))} result={results?.get(p.id)?.content} />
         ) : null,
       )}
@@ -190,6 +190,8 @@ function AssistantMessage({ message, actions, results }: { message: Message; act
 export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer }: MessageListProps) {
   const { before, trailing } = findSwitchPoints(messages, model);
   const results = toolResults(messages);
+  // Cards the live reply already shows (for example ones that are waiting) aren't shown a second time from the saved message.
+  const live = new Set((stream?.tools ?? []).map((t) => t.callId));
   const [editing, setEditing] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -260,6 +262,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
               <AssistantMessage
                 message={m}
                 results={results}
+                live={live}
                 actions={
                   <div className="flex items-center gap-1">
                     <BranchNav message={m} onSelect={onSelectBranch} busy={busy} />

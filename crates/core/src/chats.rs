@@ -82,6 +82,9 @@ pub enum Part {
         summary: String,
         /// The arguments as JSON text.
         arguments: String,
+        /// Gemini's thought signature for this call (sent back with it); missing in older chats.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
     },
     /// What a tool returned, or why it did not run (stored on a `tool` message).
     ToolResult {
@@ -1026,6 +1029,7 @@ pub fn build_wire_with(
                     id,
                     name,
                     arguments,
+                    thought_signature,
                     ..
                 } => {
                     pending.push((id.clone(), name.clone()));
@@ -1033,6 +1037,7 @@ pub fn build_wire_with(
                         id: id.clone(),
                         name: name.clone(),
                         arguments: arguments.clone(),
+                        thought_signature: thought_signature.clone(),
                     })
                 }
                 Part::ToolResult {
@@ -1108,6 +1113,8 @@ pub struct ChatService {
     local_base: Arc<dyn Fn() -> String + Send + Sync>,
     active: Mutex<HashMap<String, CancellationToken>>,
     approvals: Approvals,
+    /// Where the tool settings are read from for each call (the saved file; tests swap it).
+    settings_source: Arc<dyn Fn(&Path) -> ToolSettings + Send + Sync>,
     runner: Arc<dyn ToolRunner>,
 }
 
@@ -1157,6 +1164,8 @@ impl ChatService {
             local_base,
             active: Mutex::new(HashMap::new()),
             approvals: Approvals::default(),
+            // A settings file that can't be read counts as "everything off": the call is refused, not run.
+            settings_source: Arc::new(|app| tools::load_tool_settings(app).unwrap_or_default()),
             runner: Arc::new(BuiltinTools),
         }
     }
@@ -1165,6 +1174,26 @@ impl ChatService {
     pub fn with_tool_runner(mut self, runner: Arc<dyn ToolRunner>) -> Self {
         self.runner = runner;
         self
+    }
+
+    /// Replaces where each call reads the tool settings from (tests use this).
+    #[cfg(test)]
+    fn with_settings_source(mut self, f: impl Fn(&Path) -> ToolSettings + Send + Sync + 'static) -> Self {
+        self.settings_source = Arc::new(f);
+        self
+    }
+
+    /// The cards of this chat that are waiting for an answer right now. A screen that opens or reloads (this
+    /// PC's or a paired phone's) shows them so they can still be answered.
+    pub fn pending_tool_calls(&self, chat_id: &str) -> Vec<ToolEvent> {
+        self.approvals.pending_for(chat_id)
+    }
+
+    /// Deletes a chat and forgets its open cards and "Always allow" choices.
+    pub fn delete_chat(&self, id: &str) -> Result<()> {
+        delete_chat(&self.app, id)?;
+        self.approvals.forget_chat(id);
+        Ok(())
     }
 
     /// The person's answer on a tool card (from this PC's screen or a paired phone).
@@ -1628,7 +1657,10 @@ impl ChatService {
             }
 
             // ----- the AI asked to use tools -----
-            let calls = unique_ids(calls, &chat);
+            // At most MAX_TOOL_CALLS calls of one round are kept and run; a model that asks for more gets no
+            // runnable extras stored in the chat.
+            let mut calls = unique_ids(calls, &chat);
+            calls.truncate(tools::MAX_TOOL_CALLS);
             let mut parts = Vec::new();
             if !text.trim().is_empty() {
                 parts.push(Part::Text { text });
@@ -1642,6 +1674,7 @@ impl ChatService {
                     name: c.name.clone(),
                     summary,
                     arguments: c.arguments.clone(),
+                    thought_signature: c.thought_signature.clone(),
                 });
             }
             let ask_msg = Message {
@@ -1685,7 +1718,7 @@ impl ChatService {
                 } else {
                     used += 1;
                     match self
-                        .handle_call(chat_id, &message_id, c, &settings, &emit, &token)
+                        .handle_call(chat_id, &message_id, c, &emit, &token)
                         .await
                     {
                         Some(r) => r,
@@ -1787,10 +1820,12 @@ impl ChatService {
         chat_id: &str,
         message_id: &str,
         call: &ToolCall,
-        settings: &ToolSettings,
         emit: &ChatEmitter,
         token: &CancellationToken,
     ) -> Option<(ToolStatus, String, Option<tools::ToolAttachment>)> {
+        // Read again for every call: removing a folder or turning a tool off applies to the rest of a running
+        // reply, "Always allow" included.
+        let settings = &(self.settings_source)(&self.app);
         let event = |status: ToolStatus, summary: &str, result: Option<String>| ChatEvent {
             chat_id: chat_id.into(),
             message_id: message_id.into(),
@@ -1814,7 +1849,7 @@ impl ChatService {
             Err(why) => return Some((ToolStatus::Failed, why, None)),
         };
         if !self.approvals.is_always(chat_id, &call.name) {
-            let waiting = self.approvals.ask(chat_id, &call.id, &call.name);
+            let waiting = self.approvals.ask(chat_id, &call.id, &call.name, &prepared.summary, &call.arguments);
             emit(event(ToolStatus::Asking, &prepared.summary, None));
             let decision = tokio::select! {
                 _ = token.cancelled() => {
@@ -1822,6 +1857,11 @@ impl ChatService {
                     return None;
                 }
                 d = waiting => d.unwrap_or(Decision::Deny),
+                // Nobody answered (a closed phone, a PC nobody is at): counts as "Don't allow".
+                _ = tokio::time::sleep(tools::APPROVAL_TIMEOUT) => {
+                    self.approvals.forget(chat_id, &call.id);
+                    return Some((ToolStatus::Declined, tools::UNANSWERED.to_string(), None));
+                }
             };
             if decision == Decision::Deny {
                 return Some((ToolStatus::Declined, tools::DECLINED.to_string(), None));
@@ -2936,6 +2976,7 @@ mod tool_loop_tests {
             id: format!("c{i}"),
             name: "calculator".into(),
             arguments: r#"{"expression":"1+1"}"#.into(),
+            thought_signature: None,
         }
     }
 
@@ -2953,6 +2994,8 @@ mod tool_loop_tests {
         runner: Arc<Counting>,
         chat_id: String,
         events: Arc<Mutex<Vec<ChatEvent>>>,
+        /// What each call reads as "are the tools on in Settings".
+        tools_on: Arc<std::sync::atomic::AtomicBool>,
     }
 
     fn rig(sleep: Option<std::time::Duration>) -> Rig {
@@ -2963,6 +3006,8 @@ mod tool_loop_tests {
             n: AtomicUsize::new(0),
             sleep,
         });
+        let tools_on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = tools_on.clone();
         let svc = Arc::new(
             ChatService::new(
                 dir.path(),
@@ -2970,7 +3015,14 @@ mod tool_loop_tests {
                 store,
                 Arc::new(|| "http://127.0.0.1:1".to_string()),
             )
-            .with_tool_runner(runner.clone()),
+            .with_tool_runner(runner.clone())
+            .with_settings_source(move |_| {
+                if flag.load(Ordering::SeqCst) {
+                    settings()
+                } else {
+                    ToolSettings::default()
+                }
+            }),
         );
         let mut c = Chat {
             id: String::new(),
@@ -3004,6 +3056,7 @@ mod tool_loop_tests {
             runner,
             chat_id: saved.id,
             events: Arc::new(Mutex::new(Vec::new())),
+            tools_on,
         }
     }
 
@@ -3179,23 +3232,124 @@ mod tool_loop_tests {
     }
 
     #[tokio::test]
-    async fn twenty_calls_in_one_round_run_only_eight_and_the_rest_are_refused() {
+    async fn twenty_calls_in_one_round_keep_and_run_only_eight() {
         let rig = rig(None);
         let p = once_then_text((0..20).map(calc).collect());
         rig.run(&p, Some(Decision::Always), CancellationToken::new()).await.unwrap();
         assert_eq!(rig.runner.n.load(Ordering::SeqCst), 8);
         let saved = rig.saved();
+        let stored_calls = saved.messages[1]
+            .parts
+            .iter()
+            .filter(|p| matches!(p, Part::ToolCall { .. }))
+            .count();
+        assert_eq!(stored_calls, 8, "extra calls aren't stored");
         let results: Vec<_> = saved.messages[2]
             .parts
             .iter()
             .filter_map(|p| match p {
-                Part::ToolResult { status, content, .. } => Some((status.clone(), content.clone())),
+                Part::ToolResult { status, .. } => Some(status.clone()),
                 _ => None,
             })
             .collect();
-        assert_eq!(results.len(), 20, "every call gets an answer so the history stays valid");
-        assert!(results[8].1.contains("Too many tool calls"));
-        assert_eq!(results.iter().filter(|(s, _)| s == "done").count(), 8);
+        assert_eq!(results.len(), 8, "every stored call has its answer so the history stays valid");
+        assert!(results.iter().all(|s| s == "done"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_nobody_answers_expires_after_five_minutes_as_not_allowed() {
+        assert_eq!(tools::APPROVAL_TIMEOUT, std::time::Duration::from_secs(300));
+        let rig = rig(None);
+        let p = once_then_text(vec![calc(1)]);
+        rig.run(&p, None, CancellationToken::new()).await.unwrap();
+        assert_eq!(rig.runner.n.load(Ordering::SeqCst), 0, "nothing ran");
+        match &rig.saved().messages[2].parts[0] {
+            Part::ToolResult { status, content, .. } => {
+                assert_eq!(status, "declined");
+                assert_eq!(content, "The person didn't answer in time.");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(rig.svc.pending_tool_calls(&rig.chat_id).is_empty(), "the expired card is gone");
+        // An explicit No keeps its own words.
+        let rig = rig_again();
+        let p = once_then_text(vec![calc(1)]);
+        rig.run(&p, Some(Decision::Deny), CancellationToken::new()).await.unwrap();
+        match &rig.saved().messages[2].parts[0] {
+            Part::ToolResult { content, .. } => assert_eq!(content, "The person declined."),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn rig_again() -> Rig {
+        rig(None)
+    }
+
+    #[tokio::test]
+    async fn a_waiting_card_can_be_found_by_a_screen_that_loads_the_chat() {
+        let rig = rig(None);
+        let p = Arc::new(once_then_text(vec![calc(1)]));
+        let task = {
+            let (svc, id, p, emit) = (rig.svc.clone(), rig.chat_id.clone(), p.clone(), rig.emitter(None));
+            tokio::spawn(async move {
+                svc.reply_loop(p.as_ref(), "", "m", &ModelRef::local("m"), &id, ChatOptions { use_tools: true, ..Default::default() }, settings(), emit, CancellationToken::new())
+                    .await
+            })
+        };
+        let card = loop {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            if let Some(c) = rig.svc.pending_tool_calls(&rig.chat_id).into_iter().next() {
+                break c;
+            }
+        };
+        assert_eq!(card.status, ToolStatus::Asking);
+        assert_eq!(card.name, "calculator");
+        assert!(card.summary.starts_with("Work out"));
+        assert!(rig.svc.pending_tool_calls("another-chat").is_empty());
+        rig.svc.answer_tool_call(&rig.chat_id, &card.call_id, Decision::Once).unwrap();
+        task.await.unwrap().unwrap();
+        assert!(rig.svc.pending_tool_calls(&rig.chat_id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_a_tool_off_mid_reply_applies_to_the_remaining_calls_even_with_always_allow() {
+        let rig = rig(None);
+        let p = once_then_text(vec![calc(1), calc(2)]);
+        let (svc2, flag2) = (rig.svc.clone(), rig.tools_on.clone());
+        let emit: ChatEmitter = Arc::new(move |e: ChatEvent| {
+            if let Some(t) = &e.tool {
+                if t.status == ToolStatus::Asking {
+                    // "Always allow" on the first card, then the tool is turned off.
+                    svc2.answer_tool_call(&e.chat_id, &t.call_id, Decision::Always).unwrap();
+                }
+                if t.status == ToolStatus::Done {
+                    flag2.store(false, Ordering::SeqCst);
+                }
+            }
+        });
+        rig.svc
+            .reply_loop(&p, "", "m", &ModelRef::local("m"), &rig.chat_id, ChatOptions { use_tools: true, ..Default::default() }, settings(), emit, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(rig.runner.n.load(Ordering::SeqCst), 1, "the second call did not run");
+        let saved = get_chat(rig.dir.path(), &rig.chat_id).unwrap();
+        match &saved.messages[2].parts[1] {
+            Part::ToolResult { status, content, .. } => {
+                assert_eq!(status, "failed");
+                assert!(content.contains("isn't turned on"), "{content}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_chat_forgets_its_always_allow() {
+        let rig = rig(None);
+        let p = once_then_text(vec![calc(1)]);
+        rig.run(&p, Some(Decision::Always), CancellationToken::new()).await.unwrap();
+        assert!(rig.svc.approvals.is_always(&rig.chat_id, "calculator"));
+        rig.svc.delete_chat(&rig.chat_id).unwrap();
+        assert!(!rig.svc.approvals.is_always(&rig.chat_id, "calculator"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3268,7 +3422,7 @@ mod tool_loop_tests {
         c.messages.push(m(Role::User, vec![Part::Text { text: "hi".into() }]));
         c.messages.push(m(
             Role::Assistant,
-            vec![Part::ToolCall { id: "a".into(), name: "calculator".into(), summary: String::new(), arguments: "{}".into() }],
+            vec![Part::ToolCall { id: "a".into(), name: "calculator".into(), summary: String::new(), arguments: "{}".into(), thought_signature: None }],
         ));
         c.messages.push(m(Role::User, vec![Part::Text { text: "again".into() }]));
         let wire = build_wire(dir.path(), &c, None, true);

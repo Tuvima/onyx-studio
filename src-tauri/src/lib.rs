@@ -249,6 +249,7 @@ pub fn run() {
             commands::send_message,
             commands::stop_generation,
             commands::answer_tool_call,
+            commands::pending_tool_calls,
             commands::get_tool_settings,
             commands::save_tool_settings,
             commands::get_connect_info,

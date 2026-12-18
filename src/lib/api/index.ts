@@ -57,7 +57,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings } from "./types";
+import type { ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings } from "./types";
 
 export type * from "./types";
 
@@ -1273,6 +1273,19 @@ export async function saveToolSettings(settings: ToolSettings): Promise<ToolSett
 export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision): Promise<void> {
   if (!isTauri()) return;
   return invoke<void>("answer_tool_call", { chatId, callId, decision });
+}
+
+/**
+ * The tool cards of this chat that are still waiting for an answer, so a screen that opens or reloads (this PC's
+ * or a paired phone's) can show them. Maps to `pending_tool_calls`; nothing is waiting when it can't be asked.
+ */
+export async function getPendingToolCalls(chatId: string): Promise<ToolEvent[]> {
+  if (!isTauri()) return [];
+  try {
+    return await invoke<ToolEvent[]>("pending_tool_calls", { chatId });
+  } catch {
+    return [];
+  }
 }
 
 // ---- P35: connect a coding app ----

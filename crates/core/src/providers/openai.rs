@@ -210,6 +210,7 @@ pub fn join_fragments(frags: Vec<ToolFragment>) -> Vec<ToolCall> {
                 id: f.id.unwrap_or_default(),
                 name: f.name?,
                 arguments: f.arguments,
+                thought_signature: None,
             })
         })
         .collect()
@@ -662,7 +663,7 @@ mod tests {
             WireMessage::text(WireRole::User, "1+1?"),
             WireMessage {
                 role: WireRole::Assistant,
-                parts: vec![WirePart::ToolCall(ToolCall { id: "c1".into(), name: "calculator".into(), arguments: "{\"expression\":\"1+1\"}".into() })],
+                parts: vec![WirePart::ToolCall(ToolCall { id: "c1".into(), name: "calculator".into(), arguments: "{\"expression\":\"1+1\"}".into(), thought_signature: None })],
             },
             WireMessage {
                 role: WireRole::Tool,

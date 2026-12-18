@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { answerToolCall, deleteChat, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import { answerToolCall, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -42,6 +42,27 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const stream: Stream | undefined = useStreamStore((s) => (chatId ? s.streams[chatId] : undefined));
 
   const chatQuery = useQuery({ queryKey: ["chat", chatId], queryFn: () => getChat(chatId!), enabled: !!chatId });
+
+  // P33: a reloaded PC screen or a reopened phone shows the tool cards that are still waiting for an answer.
+  const adoptPending = useStreamStore((s) => s.adoptPending);
+  useEffect(() => {
+    if (!chatId) return;
+    let cancelled = false;
+    void getPendingToolCalls(chatId).then((cards) => {
+      if (!cancelled && cards.length > 0) adoptPending(chatId, cards);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, adoptPending]);
+  // When a reply this screen only picked up (it didn't start it) ends, load what was saved.
+  const wasAdopted = useRef(false);
+  const adoptedNow = !!stream?.adopted;
+  useEffect(() => {
+    if (wasAdopted.current && !stream) void chatQuery.refetch();
+    wasAdopted.current = adoptedNow;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adoptedNow, !!stream]);
   const projects = useQuery({ queryKey: ["projects"], queryFn: listProjects });
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
