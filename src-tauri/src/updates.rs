@@ -110,7 +110,10 @@ pub fn save_update_settings_to(dir: &Path, settings: UpdateSettings) -> std::io:
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(&settings).unwrap_or_default())
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&settings).unwrap_or_default(),
+    )
 }
 
 fn quiet(message: &str) -> UpdateCheck {
@@ -247,7 +250,9 @@ mod tests {
         assert!(!key_is_set(""));
         assert!(!key_is_set("   "));
         assert!(!key_is_set("REPLACE_WITH_ONYX_UPDATER_PUBKEY"));
-        assert!(key_is_set("dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6"));
+        assert!(key_is_set(
+            "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6"
+        ));
     }
 
     #[test]
