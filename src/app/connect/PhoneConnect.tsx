@@ -2,12 +2,11 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Monitor, QrCode, RefreshCw, X } from "lucide-react";
-import { cancelScan, findHosts, getPairedHost, pairWithHost, pairWithQr, scanPairingCode } from "../../lib/api";
+import { cancelQrScan, findHosts, getPairedHost, pairWithHost, pairWithQr, scanPairingCode } from "../../lib/api";
 import type { FoundHost } from "../../lib/api";
 import { Badge, Button, ErrorState, Progress, cx, toShownError } from "../../components";
 import type { ShownError } from "../../components";
-import { saveSetupState } from "../setup/setupApi";
-import { SETUP_STATE_KEY } from "../setup/useNeedsSetup";
+import { LAUNCH_KEY, markLaunchDone } from "../launch/firstLaunch";
 import { CodeInput } from "./CodeInput";
 import { getPhoneName, savePhoneName } from "./phoneName";
 
@@ -78,8 +77,8 @@ export function PhoneConnect() {
   }
 
   async function finish(to: string) {
-    await saveSetupState({ done: true, step: 2 });
-    await qc.invalidateQueries({ queryKey: SETUP_STATE_KEY });
+    await markLaunchDone();
+    qc.setQueryData(LAUNCH_KEY, null);
     navigate(to);
   }
 
@@ -91,7 +90,7 @@ export function PhoneConnect() {
         </p>
         <div aria-hidden="true" className="mx-auto size-64 rounded-2xl border-4 border-ember-500" />
         <div className="flex justify-center bg-stone-950/85 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4">
-          <Button variant="secondary" size="lg" className="min-h-12 min-w-40" leading={<X size={18} aria-hidden="true" />} onClick={() => void cancelScan()}>
+          <Button variant="secondary" size="lg" className="min-h-12 min-w-40" leading={<X size={18} aria-hidden="true" />} onClick={() => void cancelQrScan()}>
             Cancel
           </Button>
         </div>

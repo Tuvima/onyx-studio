@@ -1,41 +1,50 @@
-import { useEffect } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router";
+import { useEffect, useRef } from "react";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { isMobile } from "./lib/api";
 import { PhoneShell } from "./components/PhoneNav";
 import { Sidebar } from "./components/Sidebar";
+import { DownloadToasts } from "./components/Downloads";
 import { ChatPage } from "./app/chat";
 import { useChatEvents } from "./app/chat/useChatEvents";
 import { ProjectPage } from "./app/projects";
 import { ModelsPage } from "./app/models";
 import { DashboardPage } from "./app/dashboard";
 import { SettingsPage } from "./app/settings";
-import { SetupRoute, useNeedsSetup } from "./app/setup";
 import { ConnectRoute } from "./app/connect";
+import { EngineBanner } from "./app/launch/EngineBanner";
+import { useFirstLaunch } from "./app/launch/firstLaunch";
 import "./styles/phone.css";
 
 /**
- * App shell: the full-page setup and connect flows, or navigation beside (or above, on narrow
- * screens) the current screen. Sends a first launch to setup.
+ * App shell: navigation beside (or above, on narrow screens) the current screen, the engine-install banner,
+ * and the download toast. No setup wizard: the first launch checks this PC silently, then a host opens on
+ * Models and a client on Connect.
  * Needs a `QueryClientProvider` and a router around it (see `main.tsx`).
  */
 export default function App() {
   useChatEvents();
   const { pathname } = useLocation();
-  const { needsSetup, loading } = useNeedsSetup();
-  const fullPage = pathname.startsWith("/setup") || pathname.startsWith("/connect");
-  // A phone is always a client: it starts at Connect, never at the hardware check, and has no Dashboard.
+  const navigate = useNavigate();
+  const launch = useFirstLaunch();
+  const landed = useRef(false);
+  // A phone is always a client: its first launch is Connect (never the engine banner), and it has no Dashboard.
   const phone = isMobile();
   useEffect(() => {
     document.documentElement.classList.toggle("onyx-phone", phone);
   }, [phone]);
 
-  if (loading) return <div className="h-dvh bg-stone-950" aria-busy="true" />;
-  if (needsSetup && !fullPage) return <Navigate to={phone ? "/connect" : "/setup"} replace />;
+  useEffect(() => {
+    if (launch.data && !landed.current) {
+      landed.current = true;
+      void navigate(launch.data, { replace: true });
+    }
+  }, [launch.data, navigate]);
 
-  if (fullPage) {
+  if (launch.isLoading) return <div className="h-dvh bg-stone-950" aria-busy="true" />;
+
+  if (pathname.startsWith("/connect")) {
     return (
       <Routes>
-        <Route path="/setup" element={phone ? <Navigate to="/connect" replace /> : <SetupRoute />} />
         <Route path="/connect" element={<ConnectRoute />} />
       </Routes>
     );
@@ -53,6 +62,7 @@ export default function App() {
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Routes>
+        <DownloadToasts />
       </PhoneShell>
     );
   }
@@ -60,18 +70,22 @@ export default function App() {
   return (
     <div className="flex h-dvh flex-col md:flex-row">
       <Sidebar />
-      <main className="min-h-0 min-w-0 flex-1 overflow-auto">
-        <Routes>
-          <Route path="/" element={<Navigate to="/chat" replace />} />
-          <Route path="/chat" element={<ChatPage />} />
-          <Route path="/chat/:chatId" element={<ChatPage />} />
-          <Route path="/projects/:projectId" element={<ProjectPage />} />
-          <Route path="/models" element={<ModelsPage />} />
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to="/chat" replace />} />
-        </Routes>
-      </main>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <EngineBanner />
+        <main className="min-h-0 min-w-0 flex-1 overflow-auto">
+          <Routes>
+            <Route path="/" element={<Navigate to="/chat" replace />} />
+            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/chat/:chatId" element={<ChatPage />} />
+            <Route path="/projects/:projectId" element={<ProjectPage />} />
+            <Route path="/models" element={<ModelsPage />} />
+            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/chat" replace />} />
+          </Routes>
+        </main>
+      </div>
+      <DownloadToasts />
     </div>
   );
 }

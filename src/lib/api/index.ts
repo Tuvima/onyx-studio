@@ -31,6 +31,10 @@ import type {
   Goal,
   HardwareReport,
   InstallStatus,
+  AdoptOutcome,
+  BasaltCandidate,
+  FoundModel,
+  ScanResult,
   LinkInspection,
   LocalModel,
   Metrics,
@@ -79,6 +83,7 @@ const LOCAL_ONLY = new Set([
   "remote_call",
   "remote_events",
   "get_locations",
+  "get_install_dir",
   "set_locations",
   "get_basalt_update_state",
   "check_basalt_update",
@@ -91,6 +96,14 @@ const LOCAL_ONLY = new Set([
   "open_folder",
   "open_logs_folder",
   "cancel_move_models",
+  "scan_existing",
+  "cancel_scan",
+  "inspect_engine_folder",
+  "adopt_basalt",
+  "repair_adopted_basalt",
+  "scan_models_folder",
+  "adopt_models",
+  "check_official_model",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -325,10 +338,10 @@ let browserUpdate: UpdateState = {
   applicable: true,
   autoCheck: true,
   current: "0.8.0",
-  latest: "0.9.0",
+  latest: "0.8.1",
   status: "ready",
   notes: "Faster replies with long conversations, and fixes for image answers.",
-  notesUrl: "https://github.com/jesdga95/basalt/releases/tag/v0.9.0",
+  notesUrl: "https://github.com/jesdga95/basalt/releases/tag/v0.8.1",
   previous: null,
   lastChecked: null,
   unverified: false,
@@ -589,6 +602,8 @@ export async function startDownload(modelId: string, packFile: string): Promise<
       state: "downloading",
       speedBps: 85_000_000,
       etaSecs: 230,
+      fileIndex: 1,
+      fileCount: p.parts.length || 1,
       error: null,
       destDir: `E:\\Onyx Models\\${model.repo.split("/")[1]}`,
     };
@@ -658,7 +673,7 @@ export async function listLocalModels(): Promise<LocalModel[]> {
 }
 
 /** Deletes a downloaded model. Maps to `delete_model`. */
-export async function deleteModel(id: string): Promise<void> {
+export async function deleteModel(id: string, confirmed = false): Promise<void> {
   if (!isTauri()) {
     const i = browserLocalModels.findIndex((m) => m.id === id);
     if (i >= 0) {
@@ -666,7 +681,7 @@ export async function deleteModel(id: string): Promise<void> {
     }
     return;
   }
-  return invoke<void>("delete_model", { id });
+  return invoke<void>("delete_model", { id, confirmed });
 }
 
 /** Moves the models folder (progress arrives as job `move-models` on `onProgress`). Maps to `move_models_folder`. */
@@ -1225,6 +1240,7 @@ export async function getRole(): Promise<Role> {
 
 /** Saves the chosen role and re-reads which transport to use. Maps to `set_role`. */
 export async function setRole(role: Role): Promise<void> {
+  if (mobilePlatform()) return; // a phone is always a client; the command does not exist there
   if (!isTauri()) {
     browserRole = role;
     return;
@@ -1352,7 +1368,7 @@ export async function scanPairingCode(): Promise<string | null> {
 let scanCancelled = false;
 
 /** Stops the camera started by `scanPairingCode`. */
-export async function cancelScan(): Promise<void> {
+export async function cancelQrScan(): Promise<void> {
   scanCancelled = true;
   const scanner = await import("@tauri-apps/plugin-barcode-scanner");
   await scanner.cancel();
@@ -1439,6 +1455,12 @@ function browserSet(key: string, value: unknown): void {
 export async function getLocations(): Promise<Locations> {
   if (!isTauri()) return browserGet(BROWSER_LOCATIONS_KEY, browserLocations);
   return invoke<Locations>("get_locations");
+}
+
+/** The folder Onyx Studio was installed in, when everything defaults to living there (Windows). Maps to `get_install_dir`. */
+export async function getInstallDir(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>("get_install_dir");
 }
 
 /** Creates the Basalt and models folders and remembers them. Maps to `set_locations`. */
@@ -1543,4 +1565,54 @@ export async function saveUpdateSettings(settings: UpdateSettings): Promise<void
     return;
   }
   return invoke<void>("save_update_settings", { settings });
+}
+
+// ---- P29: use the Basalt and models already on this PC ----
+
+/** Looks (without running anything) for a Basalt and for model packs already here. Maps to `scan_existing`. */
+export async function scanExisting(extra: string[] = []): Promise<ScanResult> {
+  if (!isTauri()) return { basalt: [], modelFolders: [], incomplete: false };
+  return invoke<ScanResult>("scan_existing", { extra });
+}
+
+/** Stops a scan that is running. Maps to `cancel_scan`. */
+export async function cancelScan(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("cancel_scan");
+}
+
+/** Does this folder already hold a Basalt Onyx Studio could use? Runs nothing. Maps to `inspect_engine_folder`. */
+export async function inspectEngineFolder(folder: string): Promise<BasaltCandidate | null> {
+  if (!isTauri()) return null;
+  return invoke<BasaltCandidate | null>("inspect_engine_folder", { folder });
+}
+
+/** "Use it": checks that Basalt and uses it as it is. Maps to `adopt_basalt`. */
+export async function adoptBasalt(path: string): Promise<AdoptOutcome> {
+  if (!isTauri()) return { kind: "adopted", version: "0.8.0", path };
+  return invoke<AdoptOutcome>("adopt_basalt", { path });
+}
+
+/** "Add them": adds the missing parts into the person's Basalt folder. `consent` must be true. Maps to `repair_adopted_basalt`. */
+export async function repairAdoptedBasalt(path: string, consent: boolean): Promise<AdoptOutcome> {
+  if (!isTauri()) return { kind: "adopted", version: "0.8.0", path };
+  return invoke<AdoptOutcome>("repair_adopted_basalt", { path, consent });
+}
+
+/** Model packs in a folder the person chose. Maps to `scan_models_folder`. */
+export async function scanModelsFolder(folder: string): Promise<FoundModel[]> {
+  if (!isTauri()) return [];
+  return invoke<FoundModel[]>("scan_models_folder", { folder });
+}
+
+/** Uses the packs in a folder where they are (nothing is copied). Maps to `adopt_models`. */
+export async function adoptModels(folder: string, ids?: string[]): Promise<unknown[]> {
+  if (!isTauri()) return [];
+  return invoke<unknown[]>("adopt_models", { folder, ids });
+}
+
+/** Checks an added model against the official pack (reads the whole file; takes a while). Maps to `check_official_model`. */
+export async function checkOfficialModel(id: string): Promise<boolean | null> {
+  if (!isTauri()) return null;
+  return invoke<boolean | null>("check_official_model", { id });
 }

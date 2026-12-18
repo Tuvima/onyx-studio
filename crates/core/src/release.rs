@@ -552,6 +552,16 @@ pub struct CurrentInstall {
     pub version: String,
     pub path: PathBuf,
     pub installed_at: String,
+    /// P29: the folder at `path` is the user's own Basalt (found on this PC), not one Onyx Studio unpacked.
+    /// Onyx never updates, repairs or deletes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
+    /// P29: SHA-256 of the adopted Basalt program, recorded when it was adopted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_sha256: Option<String>,
+    /// P29: the last health check of an adopted Basalt (kept here, never inside the user's folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctor_ok: Option<bool>,
 }
 
 /// Name of the Basalt program for this OS.
@@ -595,6 +605,62 @@ pub fn format_unix_utc(secs: u64) -> String {
     )
 }
 
+/// The file that says which Basalt version is in use, in the Basalt root.
+pub const CURRENT_FILE: &str = "current.json";
+/// The temporary name `current.json` is written under before it is renamed.
+pub const CURRENT_TMP_FILE: &str = "current.json.tmp";
+/// Folders being unpacked are named `<version>` + this until they are complete.
+pub const UNPACKING_SUFFIX: &str = ".unpacking";
+/// Files inside a version folder that only Onyx Studio's install writes (Python marker, runtime and health-check notes).
+pub const VERSION_MARKERS: [&str; 3] = [".onyx-python-ok", "onyx-runtime.json", "onyx-doctor.json"];
+
+/// Whether a folder is one Onyx Studio unpacked and set up (it holds Basalt's program or Onyx's own markers).
+pub fn is_version_dir(dir: &Path) -> bool {
+    dir.join("bin").join(basalt_exe()).is_file()
+        || VERSION_MARKERS.iter().any(|m| dir.join(m).exists())
+}
+
+/// Everything Onyx Studio's install puts directly in the Basalt root: each version folder, `current.json`
+/// (and its temporary file) and unfinished `<version>.unpacking` folders. Nothing else in the root is Onyx's.
+/// uv, the Python environment, cuBLAS and FFmpeg all live inside the version folders.
+pub fn owned_entries(basalt_root: &Path) -> Vec<PathBuf> {
+    let mut protected = Vec::new();
+    if let Some(cur) = read_current(basalt_root).filter(|c| c.adopted) {
+        protected.push(cur.path);
+    }
+    owned_entries_except(basalt_root, &protected)
+}
+
+/// [`owned_entries`] without anything at or around the `protected` paths (a Basalt the user adopted).
+/// A folder is skipped when it is one of them or holds one.
+pub fn owned_entries_except(basalt_root: &Path, protected: &[PathBuf]) -> Vec<PathBuf> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let protected: Vec<PathBuf> = protected.iter().map(|p| canon(p)).collect();
+    let is_protected = |p: &Path| {
+        let c = canon(p);
+        protected.iter().any(|q| q.starts_with(&c))
+    };
+    let mut out = Vec::new();
+    for name in [CURRENT_FILE, CURRENT_TMP_FILE] {
+        let p = basalt_root.join(name);
+        if p.exists() {
+            out.push(p);
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(basalt_root) {
+        for e in rd.flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().to_string());
+            if path.is_dir()
+                && (name.ends_with(UNPACKING_SUFFIX) || is_version_dir(&path))
+                && !is_protected(&path)
+            {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
 /// Unpacks `archive` into `<basalt_root>/<version>/` (via a temporary folder) and writes `current.json`.
 pub fn install_archive(archive: &Path, basalt_root: &Path, version: &str) -> Result<PathBuf> {
     let target = unpack_version(archive, basalt_root, version)?;
@@ -611,7 +677,7 @@ pub fn unpack_version(archive: &Path, basalt_root: &Path, version: &str) -> Resu
         ));
     }
     let target = basalt_root.join(version);
-    let tmp = basalt_root.join(format!("{version}.unpacking"));
+    let tmp = basalt_root.join(format!("{version}{UNPACKING_SUFFIX}"));
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
@@ -715,25 +781,97 @@ pub fn prune_versions(basalt_root: &Path, keep: &[&str]) -> Result<Vec<String>> 
 
 /// Writes `<basalt_root>/current.json`.
 pub fn write_current(basalt_root: &Path, version: &str, path: &Path) -> Result<()> {
-    let cur = CurrentInstall {
-        version: version.into(),
-        path: path.to_path_buf(),
-        installed_at: utc_now_iso(),
-    };
-    let tmp = basalt_root.join("current.json.tmp");
+    write_current_full(
+        basalt_root,
+        CurrentInstall {
+            version: version.into(),
+            path: path.to_path_buf(),
+            installed_at: utc_now_iso(),
+            adopted: false,
+            exe_sha256: None,
+            doctor_ok: None,
+        },
+    )
+}
+
+/// Writes `<basalt_root>/current.json` pointing at a Basalt the user already had (P29).
+/// `basalt_root` is always Onyx's own engine folder, never the adopted one.
+pub fn write_current_adopted(
+    basalt_root: &Path,
+    version: &str,
+    path: &Path,
+    exe_sha256: Option<String>,
+) -> Result<()> {
+    write_current_full(
+        basalt_root,
+        CurrentInstall {
+            version: version.into(),
+            path: path.to_path_buf(),
+            installed_at: utc_now_iso(),
+            adopted: true,
+            exe_sha256,
+            doctor_ok: Some(true),
+        },
+    )
+}
+
+/// Writes a complete `current.json` (temporary file, then rename).
+pub fn write_current_full(basalt_root: &Path, cur: CurrentInstall) -> Result<()> {
+    std::fs::create_dir_all(basalt_root)?;
+    let tmp = basalt_root.join(CURRENT_TMP_FILE);
     std::fs::write(&tmp, serde_json::to_vec_pretty(&cur)?)?;
-    std::fs::rename(tmp, basalt_root.join("current.json"))?;
+    std::fs::rename(tmp, basalt_root.join(CURRENT_FILE))?;
     Ok(())
+}
+
+/// Updates the remembered health check of an adopted Basalt in `current.json` (best effort).
+pub fn set_current_doctor_ok(basalt_root: &Path, ok: bool) {
+    if let Some(mut cur) = read_current(basalt_root).filter(|c| c.adopted) {
+        cur.doctor_ok = Some(ok);
+        let _ = write_current_full(basalt_root, cur);
+    }
 }
 
 /// Reads `<basalt_root>/current.json`, if there is one.
 pub fn read_current(basalt_root: &Path) -> Option<CurrentInstall> {
-    let bytes = std::fs::read(basalt_root.join("current.json")).ok()?;
+    let bytes = std::fs::read(basalt_root.join(CURRENT_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn p27_owned_entries_lists_only_what_the_install_creates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for rel in [
+            "current.json",
+            "current.json.tmp",
+            "0.8.0/onyx-runtime.json",
+            "0.9.0.unpacking/x.bin",
+            "notes.txt",
+            "Other/tool.exe",
+        ] {
+            let p = r.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let mut names: Vec<String> = owned_entries(r)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "0.8.0",
+                "0.9.0.unpacking",
+                "current.json",
+                "current.json.tmp"
+            ]
+        );
+    }
+
     use super::*;
     use std::io::Cursor;
     use wiremock::matchers::{method, path};

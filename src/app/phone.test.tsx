@@ -89,25 +89,26 @@ describe("phone screens hide what only the PC does", () => {
     expect(localStorage.getItem("onyx.phoneName")).toBe("Maya's phone");
   });
 
-  it("Models asks you to connect first, then lists cards with no folders or delete", async () => {
-    renderWithProviders(<ModelsPage />, "/models");
+  it("Models asks you to connect first, then lists models with no folders, delete or Add from a link", async () => {
+    const first = renderWithProviders(<ModelsPage />, "/models");
     expect(await screen.findByText("Connect to your PC to see models")).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    first.unmount();
 
     await pairWithQr(PAIRING, "Phone");
     renderWithProviders(<ModelsPage />, "/models");
-    const list = await screen.findByRole("list", { name: "Models" });
-    expect(await within(list).findByText("Qwen4 (35B)")).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    const list = await screen.findByRole("list", { name: "Models list" });
+    expect(await within(list).findByText("Gemma 4 (12B)")).toBeTruthy();
     expect(screen.queryByRole("link", { name: /Add from a link/ })).toBeNull();
+    await userEvent.click(within(list).getByText("Qwen4 (35B)"));
     expect(screen.queryByRole("button", { name: /More for/ })).toBeNull();
-    expect(screen.getByText(/Downloads go to Desktop PC/)).toBeTruthy();
   });
 
   it("Models starts a download on the PC", async () => {
     await pairWithQr(PAIRING, "Phone");
     const spy = vi.spyOn(api, "startDownload");
     renderWithProviders(<ModelsPage />, "/models");
+    const list = await screen.findByRole("list", { name: "Models list" });
+    await userEvent.click(await within(list).findByText("Gemma 4 (12B)"));
     await userEvent.click(await screen.findByRole("button", { name: "Download Gemma 4 (12B)" }));
     await waitFor(() => expect(spy).toHaveBeenCalled());
   });

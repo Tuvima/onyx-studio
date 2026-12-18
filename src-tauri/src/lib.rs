@@ -43,6 +43,11 @@ use tauri::{Manager, RunEvent, WindowEvent};
 /// Starts the Onyx Studio desktop app.
 #[cfg(not(client_only))]
 pub fn run() {
+    // P27: the Windows uninstaller runs this program once to remove what the user ticked, then exits.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = onyx_core::uninstall::run_from_args(&args) {
+        std::process::exit(code);
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             power_os::show_main(app)
@@ -60,6 +65,10 @@ pub fn run() {
             let hidden = std::env::args().any(|a| a == "--hidden");
             let handle = app.handle().clone();
             let locations = default_locations()?;
+            // P27: keep the uninstaller's list of folders current (also for installs from before it existed).
+            if let Ok(chosen) = onyx_core::paths::load_locations() {
+                onyx_core::paths::sync_uninstall_ini(&chosen);
+            }
             let bus = EventBus::default();
             app.manage(bus.clone());
             let downloads = DownloadManager::new(
@@ -161,6 +170,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
             commands::get_locations,
+            commands::get_install_dir,
             commands::set_locations,
             commands::get_setup_state,
             commands::save_setup_state,
@@ -193,6 +203,14 @@ pub fn run() {
             commands::list_downloads,
             commands::list_local_models,
             commands::delete_model,
+            commands::scan_existing,
+            commands::cancel_scan,
+            commands::inspect_engine_folder,
+            commands::adopt_basalt,
+            commands::repair_adopted_basalt,
+            commands::scan_models_folder,
+            commands::adopt_models,
+            commands::check_official_model,
             commands::move_models_folder,
             commands::cancel_move_models,
             commands::run_speed_test,

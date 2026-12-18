@@ -96,6 +96,8 @@ export interface InstallStatus {
   version: string | null;
   path: string | null;
   doctorOk: boolean;
+  /** P29: this is the person's own Basalt, found on this PC. Onyx Studio never changes it. */
+  adopted?: boolean;
 }
 
 export interface DoctorGpu {
@@ -201,6 +203,10 @@ export interface DownloadItem {
   /** Moving average, bytes per second. */
   speedBps: number;
   etaSecs: number | null;
+  /** Which file of the pack is being fetched, from 1 (0 before the first starts). */
+  fileIndex: number;
+  /** How many files the pack has. */
+  fileCount: number;
   error: string | null;
   destDir: string;
 }
@@ -211,6 +217,12 @@ export interface LocalModel {
   path: string;
   size: number;
   catalogId: string | null;
+  /** P29: a model the person already had ("yours"): deleting it deletes their file. */
+  adopted?: boolean;
+  /** P29: what to call an added model that is not in the catalog. */
+  name?: string | null;
+  /** P29: true once the files matched the official pack. */
+  official?: boolean | null;
 }
 
 // ---- P7: fit and recommendations ----
@@ -532,8 +544,10 @@ export interface UpdateState {
   status: UpdateStatus;
   notes: string | null;
   notesUrl: string | null;
-  /** The older version kept for "Go back". */
+  /** The older version kept for "Go back" (or the person's own Basalt). */
   previous: string | null;
+  /** P29: the Basalt in use is the person's own; updates are installed beside it. */
+  adopted?: boolean;
   lastChecked: number | null;
   /** The new version was checked by Basalt's health check only; its first real start is watched. */
   unverified: boolean;
@@ -547,3 +561,38 @@ export interface UpdateResult {
   message: string;
   details: string[];
 }
+
+// ---- P29: use the Basalt and models already on this PC ----
+
+export interface BasaltCandidate {
+  dir: string;
+  exe: string;
+  via: "path" | "home" | "chosen";
+}
+
+export interface FoundModel {
+  id: string;
+  name: string;
+  files: string[];
+  size: number;
+  /** Set only for an exact match with the catalog. */
+  catalogId: string | null;
+}
+
+export interface ModelFolderFound {
+  folder: string;
+  models: FoundModel[];
+}
+
+export interface ScanResult {
+  basalt: BasaltCandidate[];
+  modelFolders: ModelFolderFound[];
+  incomplete: boolean;
+}
+
+export type AdoptOutcome =
+  | { kind: "adopted"; version: string; path: string }
+  | { kind: "out-of-range"; version: string; older: boolean }
+  | { kind: "needs-parts"; version: string; missing: string[]; path: string }
+  | { kind: "not-ready"; version: string; problem: string }
+  | { kind: "not-usable"; message: string };

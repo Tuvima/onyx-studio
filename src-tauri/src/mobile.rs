@@ -101,6 +101,19 @@ mod tests {
             "open_folder",
             "check_for_update",
             "set_role",
+            "get_install_dir",
+            "set_locations",
+            "get_locations",
+            "scan_existing",
+            "cancel_scan",
+            "inspect_engine_folder",
+            "adopt_basalt",
+            "repair_adopted_basalt",
+            "scan_models_folder",
+            "adopt_models",
+            "check_official_model",
+            "get_install_status",
+            "install_ffmpeg",
         ] {
             assert!(!list.contains(host_only), "{host_only} must not be on the phone");
         }

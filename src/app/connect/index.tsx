@@ -1,18 +1,17 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Monitor, RefreshCw } from "lucide-react";
 import { connectProvider, findHosts, getHardwareReport, getPairedHost, isMobile, listProviders, pairWithHost } from "../../lib/api";
 import type { FoundHost, ProviderKind } from "../../lib/api";
 import { Badge, Button, Dialog, ErrorState, Progress, cx, toShownError } from "../../components";
 import type { ShownError } from "../../components";
-import { SetupShell, Title } from "../setup/SetupShell";
-import { saveSetupState } from "../setup/setupApi";
+import { LaunchShell, Title } from "../launch/shell";
+import { LAUNCH_KEY, markLaunchDone } from "../launch/firstLaunch";
 import { CodeInput } from "./CodeInput";
 import { PhoneConnect } from "./PhoneConnect";
 
 export { CodeInput };
-import { SETUP_STATE_KEY } from "../setup/useNeedsSetup";
 
 const PROVIDERS: { kind: ProviderKind; label: string; keyHelp: string }[] = [
   { kind: "openai", label: "OpenAI", keyHelp: "platform.openai.com, under API keys" },
@@ -85,19 +84,17 @@ function ComputerConnect() {
   }
 
   async function done() {
-    await saveSetupState({ done: true, step: 2 });
-    await qc.invalidateQueries({ queryKey: SETUP_STATE_KEY });
+    await markLaunchDone();
+    qc.setQueryData(LAUNCH_KEY, null);
     navigate("/chat");
   }
 
   return (
-    <SetupShell
-      headerNote={`Setting up this ${kind}`}
+    <LaunchShell
+      headerNote={`Connecting this ${kind}`}
       footer={
         <>
-          <Link to="/setup" className="inline-flex min-h-11 items-center rounded-lg border border-stone-700 px-5 text-stone-200 no-underline hover:bg-stone-850">
-            Back to the hardware check
-          </Link>
+          <span />
           <span className="self-center text-text-secondary">You can do both, and add more later in Settings.</span>
           <Button variant="primary" size="lg" disabled={!canContinue} onClick={() => void done()}>
             Continue to chat
@@ -288,6 +285,6 @@ function ComputerConnect() {
         </label>
         {cloudError ? <ErrorState message={cloudError.message} details={cloudError.details} fixLabel="Try again" onFix={() => void addCloud()} /> : null}
       </Dialog>
-    </SetupShell>
+    </LaunchShell>
   );
 }

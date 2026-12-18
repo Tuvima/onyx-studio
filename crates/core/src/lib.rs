@@ -5,6 +5,7 @@ pub mod autoconfig;
 pub mod catalog;
 pub mod chat_stream;
 pub mod chats;
+pub mod discover;
 pub mod doctor;
 pub mod download;
 pub mod error;
@@ -24,6 +25,7 @@ pub mod secrets;
 pub mod server;
 pub mod speedtest;
 pub mod store;
+pub mod uninstall;
 pub mod update;
 
 use serde::{Deserialize, Serialize};

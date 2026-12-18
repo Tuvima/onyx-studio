@@ -9,7 +9,7 @@ use crate::error::{OnyxError, Result};
 use crate::paths::Locations;
 use crate::release::{
     self, compare_versions, list_installed_versions, prune_versions, read_current, unpack_version,
-    write_current, Asset, Release, Version,
+    Asset, Release, Version,
 };
 use crate::server::{ServerManager, ServerState};
 use crate::store;
@@ -90,8 +90,11 @@ pub struct UpdateState {
     pub notes: Option<String>,
     /// The release page, for "What's new".
     pub notes_url: Option<String>,
-    /// The older version kept for "Go back", if any.
+    /// The older version kept for "Go back", if any (P29: or the user's own Basalt).
     pub previous: Option<String>,
+    /// P29: the Basalt in use is the user's own; an update installs beside it and never changes it.
+    #[serde(default)]
+    pub adopted: bool,
     /// When the last check ran (Unix seconds).
     pub last_checked: Option<u64>,
     /// The new version passed only Basalt's own health check; its first real start is being watched.
@@ -162,6 +165,38 @@ pub fn previous_version(basalt_root: &Path, current: &str) -> Option<String> {
         })
 }
 
+/// Where "Go back" goes: the newest older version Onyx kept, else (P29) the user's own Basalt that an
+/// update was installed beside.
+pub fn rollback_target(
+    locations: &Locations,
+    cur: &release::CurrentInstall,
+) -> Option<release::CurrentInstall> {
+    let exe_ok = |d: &Path| d.join("bin").join(release::basalt_exe()).is_file();
+    if let Some(v) = previous_version(&locations.basalt, &cur.version) {
+        let dir = locations.basalt.join(&v);
+        return Some(release::CurrentInstall {
+            version: v,
+            path: dir,
+            installed_at: release::utc_now_iso(),
+            adopted: false,
+            exe_sha256: None,
+            doctor_ok: None,
+        });
+    }
+    if cur.adopted {
+        return None;
+    }
+    let theirs = crate::discover::load_record(&locations.app).basalt?;
+    (exe_ok(&theirs.path) && theirs.path != cur.path).then(|| release::CurrentInstall {
+        version: theirs.version,
+        path: theirs.path,
+        installed_at: release::utc_now_iso(),
+        adopted: true,
+        exe_sha256: theirs.exe_sha256,
+        doctor_ok: Some(true),
+    })
+}
+
 /// Reads the update picture from disk. No network.
 pub fn get_update_state(locations: &Locations) -> UpdateState {
     let stored = load_stored(&locations.app);
@@ -178,6 +213,7 @@ pub fn get_update_state(locations: &Locations) -> UpdateState {
             notes: None,
             notes_url: None,
             previous: None,
+            adopted: false,
             last_checked: stored.last_checked,
             unverified: false,
             start_failed: false,
@@ -191,7 +227,10 @@ pub fn get_update_state(locations: &Locations) -> UpdateState {
     UpdateState {
         applicable: true,
         auto_check: stored.auto_check,
-        previous: previous_version(&locations.basalt, &cur),
+        previous: read_current(&locations.basalt)
+            .and_then(|c| rollback_target(locations, &c))
+            .map(|t| t.version),
+        adopted: read_current(&locations.basalt).is_some_and(|c| c.adopted),
         current: Some(cur),
         latest: stored.latest,
         status,
@@ -427,9 +466,9 @@ pub struct UpdateResult {
     pub details: Vec<String>,
 }
 
-struct Failure {
-    error: OnyxError,
-    details: Vec<String>,
+pub(crate) struct Failure {
+    pub(crate) error: OnyxError,
+    pub(crate) details: Vec<String>,
 }
 
 impl From<OnyxError> for Failure {
@@ -478,7 +517,7 @@ async fn wait_for_idle(
 }
 
 /// Waits for replies to finish, then blocks new ones. Returns the block (held until dropped).
-async fn wait_and_block(
+pub async fn wait_and_block(
     host: &dyn UpdateHost,
     opts: &ApplyOptions,
     progress: ProgressFn<'_>,
@@ -498,17 +537,18 @@ async fn wait_and_block(
 /// goes back to `from`, the AI is restarted on it (when it was running) and the failure is returned.
 /// `remove_on_fail` deletes the `to` folder (a fresh install that never worked).
 #[allow(clippy::too_many_arguments)]
-async fn switch_and_verify(
+pub(crate) async fn switch_and_verify(
     host: &dyn UpdateHost,
     root: &Path,
-    from_version: &str,
-    from_dir: &Path,
-    to_version: &str,
-    to_dir: &Path,
+    from: &release::CurrentInstall,
+    to: &release::CurrentInstall,
     remove_on_fail: bool,
     opts: &ApplyOptions,
     progress: ProgressFn<'_>,
 ) -> std::result::Result<(), Failure> {
+    let to_dir = to.path.as_path();
+    // `remove_on_fail` deletes a version Onyx just unpacked, never the user's own Basalt.
+    let remove_on_fail = remove_on_fail && !to.adopted;
     let was_running = host.server_running();
     up(progress, "restart", 0, 1, "Restarting the AI…");
     if !was_running {
@@ -520,7 +560,7 @@ async fn switch_and_verify(
             "Checking the new Basalt (no model is downloaded yet)"
         };
         up(progress, "check", 0, 1, note);
-        write_current(root, to_version, to_dir)?;
+        release::write_current_full(root, to.clone())?;
         let verdict = match host.run_doctor(to_dir).await {
             Ok(r) if r.ok => Ok(()),
             Ok(_) => Err(OnyxError::Tool(
@@ -534,7 +574,7 @@ async fn switch_and_verify(
                 Ok(())
             }
             Err(error) => {
-                write_current(root, from_version, from_dir)?;
+                release::write_current_full(root, from.clone())?;
                 if remove_on_fail {
                     let _ = std::fs::remove_dir_all(to_dir);
                 }
@@ -546,7 +586,7 @@ async fn switch_and_verify(
         };
     }
     host.stop_server().await?;
-    write_current(root, to_version, to_dir)?;
+    release::write_current_full(root, to.clone())?;
     let attempt = async {
         host.start_server().await?;
         host.wait_ready(opts.health_timeout).await?;
@@ -568,7 +608,7 @@ async fn switch_and_verify(
             let mut details = vec![error.message()];
             details.extend(host.log_tail());
             let _ = host.stop_server().await;
-            write_current(root, from_version, from_dir)?;
+            release::write_current_full(root, from.clone())?;
             if remove_on_fail {
                 let _ = std::fs::remove_dir_all(to_dir);
             }
@@ -683,18 +723,15 @@ async fn apply_inner(
     };
     let was_running = host.server_running();
 
-    switch_and_verify(
-        host,
-        root,
-        &old.version,
-        &old.path,
-        &plan.version,
-        &new_dir,
-        true,
-        opts,
-        progress,
-    )
-    .await?;
+    let new_cur = release::CurrentInstall {
+        version: plan.version.clone(),
+        path: new_dir.clone(),
+        installed_at: release::utc_now_iso(),
+        adopted: false,
+        exe_sha256: None,
+        doctor_ok: None,
+    };
+    switch_and_verify(host, root, old, &new_cur, true, opts, progress).await?;
     drop(block);
     // Only a full start proves the new version; otherwise its first real start is watched.
     let _ = set_flags(&locations.app, !was_running, false);
@@ -720,22 +757,12 @@ pub async fn rollback_update(
         );
     };
     let outcome: std::result::Result<String, Failure> = async {
-        let prev = previous_version(root, &cur.version).ok_or_else(|| {
+        let target = rollback_target(locations, &cur).ok_or_else(|| {
             OnyxError::NotFound("There's no earlier version kept on this PC.".into())
         })?;
+        let prev = target.version.clone();
         let block = wait_and_block(host, opts, progress).await?;
-        switch_and_verify(
-            host,
-            root,
-            &cur.version,
-            &cur.path,
-            &prev,
-            &root.join(&prev),
-            false,
-            opts,
-            progress,
-        )
-        .await?;
+        switch_and_verify(host, root, &cur, &target, false, opts, progress).await?;
         drop(block);
         // The older version was proven before; nothing is left to watch.
         let _ = set_flags(&locations.app, false, false);
@@ -840,6 +867,7 @@ pub async fn one_token_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::release::write_current;
     use crate::release::{fetch_release_direct, http_client, Manifest};
     use sha2::{Digest, Sha256};
     use std::io::{Cursor, Write};
@@ -1492,5 +1520,213 @@ mod tests {
         assert!(reply_in_progress());
         drop(g);
         assert!(!reply_in_progress());
+    }
+
+    // ----- P29: an adopted (the user's own) Basalt is never changed -----
+
+    /// Every file under `dir` with its bytes, to prove nothing changed.
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        fn walk(d: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            let mut es: Vec<_> = std::fs::read_dir(d).unwrap().flatten().collect();
+            es.sort_by_key(|e| e.path());
+            for e in es {
+                if e.path().is_dir() {
+                    walk(&e.path(), out);
+                } else {
+                    out.push((e.path(), std::fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        walk(dir, &mut out);
+        out
+    }
+
+    /// The user's own Basalt `0.8.0`, outside Onyx's engine folder, adopted.
+    fn adopt_fake(loc: &Locations, base: &Path) -> PathBuf {
+        let theirs = base.join("shy-basalt");
+        std::fs::create_dir_all(theirs.join("bin")).unwrap();
+        std::fs::write(
+            theirs.join("bin").join(release::basalt_exe()),
+            b"their basalt",
+        )
+        .unwrap();
+        std::fs::write(theirs.join("my-config.json"), b"{}").unwrap();
+        release::write_current_adopted(&loc.basalt, "0.8.0", &theirs, None).unwrap();
+        crate::store::save_json(
+            &crate::discover::record_file(&loc.app),
+            &crate::discover::AdoptedRecord {
+                basalt: Some(crate::discover::AdoptedBasalt {
+                    path: theirs.clone(),
+                    version: "0.8.0".into(),
+                    exe_sha256: None,
+                    adopted_at: "now".into(),
+                }),
+                models: vec![],
+            },
+        )
+        .unwrap();
+        theirs
+    }
+
+    #[tokio::test]
+    async fn p29_update_installs_beside_an_adopted_basalt_and_leaves_it_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        let theirs = adopt_fake(&loc, dir.path());
+        let before = snapshot(&theirs);
+        let fx = serve("0.8.1", false, false).await;
+        let rel = fetch(&fx).await.unwrap();
+        let host = FakeHost::new(&loc.basalt);
+        let r = apply_update(&host, &loc, &rel, &fast_opts(), &noop).await;
+        assert!(r.ok, "{r:?}");
+        let cur = read_current(&loc.basalt).unwrap();
+        assert_eq!((cur.version.as_str(), cur.adopted), ("0.8.1", false));
+        assert_eq!(
+            cur.path,
+            loc.basalt.join("0.8.1"),
+            "installed in Onyx's own folder"
+        );
+        assert_eq!(
+            snapshot(&theirs),
+            before,
+            "their folder is byte-for-byte the same"
+        );
+        assert!(!theirs.join("current.json").exists());
+        // "Go back" returns to theirs, and that is still theirs afterwards
+        assert_eq!(get_update_state(&loc).previous.as_deref(), Some("0.8.0"));
+        let r = rollback_update(&host, &loc, &fast_opts(), &noop).await;
+        assert!(r.ok, "{r:?}");
+        let cur = read_current(&loc.basalt).unwrap();
+        assert!(cur.adopted && cur.path == theirs, "{cur:?}");
+        assert_eq!(snapshot(&theirs), before);
+        assert!(loc.basalt.join("0.8.1").exists(), "Onyx's new copy is kept");
+    }
+
+    #[tokio::test]
+    async fn p29_a_failed_update_keeps_the_adopted_basalt_as_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        let theirs = adopt_fake(&loc, dir.path());
+        let before = snapshot(&theirs);
+        let fx = serve("0.8.1", false, false).await;
+        let rel = fetch(&fx).await.unwrap();
+        let mut host = FakeHost::new(&loc.basalt);
+        host.doctor_ok = false;
+        let r = apply_update(&host, &loc, &rel, &fast_opts(), &noop).await;
+        assert!(!r.ok);
+        let cur = read_current(&loc.basalt).unwrap();
+        assert!(cur.adopted && cur.path == theirs, "still theirs: {cur:?}");
+        assert_eq!(snapshot(&theirs), before);
+        assert!(!loc.basalt.join("0.8.1").exists());
+        // a failed "Go back" never deletes it either
+        let mut host = FakeHost::new(&loc.basalt);
+        host.doctor_ok = false;
+        let _ = rollback_update(&host, &loc, &fast_opts(), &noop).await;
+        assert_eq!(snapshot(&theirs), before);
+    }
+
+    // ----- P29: adopting a Basalt while the AI is running -----
+
+    struct AdoptProbe;
+    #[async_trait::async_trait]
+    impl crate::discover::BasaltProbe for AdoptProbe {
+        async fn version(&self, _: &Path) -> Result<String> {
+            Ok("basalt 0.8.0".into())
+        }
+        async fn doctor(&self, _: &Path, _: &Path) -> Result<DoctorReport> {
+            Ok(report(true))
+        }
+    }
+
+    fn their_folder(base: &Path) -> PathBuf {
+        let theirs = base.join("shy-basalt");
+        std::fs::create_dir_all(theirs.join("bin")).unwrap();
+        std::fs::write(theirs.join("bin").join(release::basalt_exe()), b"theirs").unwrap();
+        theirs
+    }
+
+    #[tokio::test]
+    async fn p29_adopting_while_running_waits_for_replies_stops_switches_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.7.0", true);
+        let theirs = their_folder(dir.path());
+        let host = FakeHost::new(&loc.basalt);
+        host.busy_polls.store(2, AtomicOrdering::SeqCst);
+        let opts = fast_opts();
+        let sw = crate::discover::Switcher {
+            host: &host,
+            opts: &opts,
+            progress: &noop,
+        };
+        let out = crate::discover::adopt_basalt_with(&loc, &theirs, &AdoptProbe, Some(&sw))
+            .await
+            .unwrap();
+        assert!(
+            matches!(out, crate::discover::AdoptOutcome::Adopted { .. }),
+            "{out:?}"
+        );
+        assert_eq!(
+            host.events(),
+            vec!["busy", "busy", "stop", "start 0.8.0 blocked=1"]
+        );
+        let cur = read_current(&loc.basalt).unwrap();
+        assert!(cur.adopted && cur.path == theirs);
+        assert!(crate::discover::is_adopted_basalt(&loc.app, &theirs));
+        assert!(!theirs.join("current.json").exists());
+    }
+
+    #[tokio::test]
+    async fn p29_a_failed_start_on_the_adopted_engine_puts_the_old_one_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        let old = install_fake(&loc.basalt, "0.7.0", true);
+        let theirs = their_folder(dir.path());
+        let mut host = FakeHost::new(&loc.basalt);
+        host.ready_ok = false;
+        let opts = fast_opts();
+        let sw = crate::discover::Switcher {
+            host: &host,
+            opts: &opts,
+            progress: &noop,
+        };
+        let out = crate::discover::adopt_basalt_with(&loc, &theirs, &AdoptProbe, Some(&sw))
+            .await
+            .unwrap();
+        assert!(
+            matches!(out, crate::discover::AdoptOutcome::NotReady { .. }),
+            "{out:?}"
+        );
+        let cur = read_current(&loc.basalt).unwrap();
+        assert!(!cur.adopted && cur.path == old, "{cur:?}");
+        assert!(
+            !crate::discover::record_file(&loc.app).exists(),
+            "nothing recorded as adopted"
+        );
+        let ev = host.events();
+        assert_eq!(ev.last().unwrap(), "start 0.7.0 blocked=1", "{ev:?}");
+        assert!(old.exists() && theirs.join("bin").exists());
+    }
+
+    #[tokio::test]
+    async fn p29_adopting_while_stopped_does_not_start_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.7.0", true);
+        let theirs = their_folder(dir.path());
+        let mut host = FakeHost::new(&loc.basalt);
+        host.running = false;
+        let opts = fast_opts();
+        let sw = crate::discover::Switcher {
+            host: &host,
+            opts: &opts,
+            progress: &noop,
+        };
+        crate::discover::adopt_basalt_with(&loc, &theirs, &AdoptProbe, Some(&sw))
+            .await
+            .unwrap();
+        assert!(host.events().is_empty());
+        assert!(read_current(&loc.basalt).unwrap().adopted);
     }
 }

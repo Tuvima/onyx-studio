@@ -37,6 +37,7 @@ export function PhoneTab() {
             </Link>
           </>
         )}
+        <p className="m-0 text-xs leading-normal text-text-secondary">While paired, this phone uses your PC's models (and its cloud models only if you allowed that on the PC). Cloud keys saved on this phone are used only while it isn't paired.</p>
         {forget.error ? <ErrorState message={toShownError(forget.error).message} /> : null}
       </Card>
 

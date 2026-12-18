@@ -56,7 +56,7 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
 ## Data locations
 
 `paths::default_locations()`:
-- app data: `directories::ProjectDirs::from("com", "Tuvima", "Onyx Studio")` data_local_dir (Windows `%LOCALAPPDATA%\Tuvima\Onyx Studio\data`), holding `config/`, `logs/`, `chats/`.
+- app data: on a fresh Windows install where the install folder is writable, `<install folder>\data` (with `<install folder>\basalt` and `\models` as the other defaults). Otherwise, and for any install that already has `config/locations.json` there, `directories::ProjectDirs::from("com", "Tuvima", "Onyx Studio")` data_local_dir (Windows `%LOCALAPPDATA%\Tuvima\Onyx Studio\data`). Holds `config/`, `logs/`, `chats/`. `paths::layout()` decides (P27); `config/uninstall.ini` lists the three folders for the uninstaller, and `<models>/.onyx-models.txt` lists the downloaded model files.
 - basalt: `<app data>/basalt/<version>/` (one folder per version, `current.json` names the active one).
 - models: user-chosen; default the fastest, roomiest drive's `Onyx Studio Models` folder (from P1 drive info), else `<app data>/models`.
 
