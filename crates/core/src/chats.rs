@@ -1449,9 +1449,28 @@ impl ChatService {
         token: CancellationToken,
     ) -> Result<Message> {
         let mut used = 0usize;
+        // The last tool round this reply wrote (its question and its results), so the loop notices when the
+        // screen or another device moved the chat to another branch in the meantime.
+        let mut last_round: Option<(Message, String)> = None;
         loop {
             let chat = load_full(&self.app, chat_id)?;
             let leaf_id = chat.messages.last().map(|m| m.id.clone());
+            if let Some((ask, results_id)) = &last_round {
+                if leaf_id.as_ref() != Some(results_id) {
+                    // Carrying on would answer with another branch's history: end the reply here.
+                    emit(ChatEvent {
+                        chat_id: chat_id.into(),
+                        message_id: ask.id.clone(),
+                        delta: String::new(),
+                        reasoning_delta: String::new(),
+                        done: true,
+                        stats: None,
+                        error: None,
+                        tool: None,
+                    });
+                    return Ok(ask.clone());
+                }
+            }
             let project = match &chat.project_id {
                 Some(id) => list_projects(&self.app)?.into_iter().find(|p| &p.id == id),
                 None => None,
@@ -1557,7 +1576,9 @@ impl ChatService {
                     ttft_s: f.duration_since(started).as_secs_f64(),
                 }
             });
-            let tool_round = !calls.is_empty();
+            // Tool calls count only when tools were offered. A model (or server) that still reports calls after the
+            // last allowed one, or with tools off, gets no further round, so a reply can't go on forever.
+            let tool_round = !calls.is_empty() && !opts.tools.is_empty();
             let finish = |delta: Delta, done: bool| ChatEvent {
                 chat_id: chat_id.into(),
                 message_id: message_id.clone(),
@@ -1607,7 +1628,7 @@ impl ChatService {
             }
 
             // ----- the AI asked to use tools -----
-            let calls = unique_ids(calls);
+            let calls = unique_ids(calls, &chat);
             let mut parts = Vec::new();
             if !text.trim().is_empty() {
                 parts.push(Part::Text { text });
@@ -1636,11 +1657,18 @@ impl ChatService {
                 siblings: Vec::new(),
             };
             let mut chat = load_full(&self.app, chat_id)?;
-            chat.messages.push(ask_msg.clone());
+            // The screen moved to another branch while this was being written: keep the question as an
+            // alternative and run nothing (no card for a branch the person isn't looking at).
+            let moved = chat.messages.last().map(|m| m.id.clone()) != leaf_id;
+            if moved {
+                chat.other_messages.push(ask_msg.clone());
+            } else {
+                chat.messages.push(ask_msg.clone());
+            }
             save_chat_exact(&self.app, chat)?;
 
             let mut results: Vec<Part> = Vec::new();
-            let mut stopped = false;
+            let mut stopped = moved;
             for c in &calls {
                 let (status, content, attachment) = if stopped || token.is_cancelled() {
                     stopped = true;
@@ -1713,8 +1741,9 @@ impl ChatService {
                     }
                 }
             }
+            let results_id = new_id();
             let tool_msg = Message {
-                id: new_id(),
+                id: results_id.clone(),
                 role: Role::Tool,
                 parts: results,
                 model: None,
@@ -1726,9 +1755,15 @@ impl ChatService {
                 siblings: Vec::new(),
             };
             let mut chat = load_full(&self.app, chat_id)?;
-            chat.messages.push(tool_msg);
+            // Results go right after their question; if the screen moved away meanwhile they stay with it.
+            let on_branch = chat.messages.last().is_some_and(|m| m.id == ask_msg.id);
+            if on_branch {
+                chat.messages.push(tool_msg);
+            } else {
+                chat.other_messages.push(tool_msg);
+            }
             save_chat_exact(&self.app, chat)?;
-            if stopped || token.is_cancelled() {
+            if !on_branch || stopped || token.is_cancelled() {
                 emit(ChatEvent {
                     chat_id: chat_id.into(),
                     message_id: message_id.clone(),
@@ -1741,6 +1776,7 @@ impl ChatService {
                 });
                 return Ok(ask_msg);
             }
+            last_round = Some((ask_msg, results_id));
         }
     }
 
@@ -1827,9 +1863,17 @@ fn shorten(s: &str) -> String {
     format!("{cut}…")
 }
 
-/// Gives every call an id of its own (some models leave it empty or repeat one).
-fn unique_ids(calls: Vec<ToolCall>) -> Vec<ToolCall> {
-    let mut seen = std::collections::HashSet::new();
+/// Gives every call an id of its own in the whole chat. Some models leave it empty, and some (Gemini, some local
+/// servers) repeat the same id every round: a card's answer is matched by its id, so a late tap on an old card
+/// must never match a newer one.
+fn unique_ids(calls: Vec<ToolCall>, chat: &Chat) -> Vec<ToolCall> {
+    let mut seen: std::collections::HashSet<String> = arena(chat)
+        .flat_map(|m| m.parts.iter())
+        .filter_map(|p| match p {
+            Part::ToolCall { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
     calls
         .into_iter()
         .map(|mut c| {
@@ -3230,5 +3274,192 @@ mod tool_loop_tests {
         let wire = build_wire(dir.path(), &c, None, true);
         assert_eq!(wire[2].role, WireRole::Tool);
         assert_eq!(wire[3].role, WireRole::User);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_keeps_calling_tools_it_was_not_offered_cannot_loop_forever() {
+        // Some servers still report tool calls when no tools were sent (for example a model copying the
+        // tool-call style from the history). Those calls must end the reply, not start another round.
+        let always_calls = || {
+            let n = AtomicUsize::new(0);
+            Fake {
+                step: Box::new(move |_o, _m| {
+                    // Fails (instead of hanging the test run) when the reply keeps going.
+                    assert!(n.fetch_add(1, Ordering::SeqCst) < 50, "the reply kept asking the AI");
+                    ("Still working.".into(), vec![calc(0)])
+                }),
+                asked: Mutex::new(vec![]),
+            }
+        };
+        let rig = rig(None);
+        let p = always_calls();
+        let r = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            rig.run(&p, Some(Decision::Always), CancellationToken::new()),
+        )
+        .await
+        .expect("the reply must end on its own");
+        assert!(r.is_ok());
+        assert_eq!(rig.runner.n.load(Ordering::SeqCst), tools::MAX_TOOL_CALLS);
+        assert_eq!(p.asked.lock().unwrap().len(), tools::MAX_TOOL_CALLS + 1);
+
+        // Tools off for this answer: the first call already ends it, and nothing is recorded as a tool round.
+        let off = self::rig(None);
+        let p = always_calls();
+        let r = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            off.svc.reply_loop(
+                &p,
+                "",
+                "m",
+                &ModelRef::local("m"),
+                &off.chat_id,
+                ChatOptions::default(),
+                ToolSettings::default(),
+                off.emitter(None),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("the reply must end on its own");
+        assert!(r.is_ok());
+        assert_eq!(p.asked.lock().unwrap().len(), 1);
+        assert_eq!(off.runner.n.load(Ordering::SeqCst), 0);
+        assert!(off.saved().messages.iter().all(|m| m.role != Role::Tool));
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_to_an_old_card_cannot_approve_the_next_one() {
+        // Gemini (and some local servers) reuse the same call id every round. A second tap that arrives late
+        // (for example from a phone that hadn't seen the first card close) must not approve the next card.
+        let rig = rig(None);
+        let queue = Mutex::new(VecDeque::from([vec![calc(1)], vec![calc(1)]]));
+        let p = Fake {
+            step: Box::new(move |_o, _m| match queue.lock().unwrap().pop_front() {
+                Some(c) => (String::new(), c),
+                None => ("Done.".into(), vec![]),
+            }),
+            asked: Mutex::new(vec![]),
+        };
+        let svc = rig.svc.clone();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
+        let stale_ok: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let (seen2, stale2) = (seen.clone(), stale_ok.clone());
+        let emit: ChatEmitter = Arc::new(move |e: ChatEvent| {
+            let Some(t) = e.tool.as_ref().filter(|t| t.status == ToolStatus::Asking) else {
+                return;
+            };
+            let mut seen = seen2.lock().unwrap();
+            seen.push(t.call_id.clone());
+            if seen.len() == 1 {
+                svc.answer_tool_call(&e.chat_id, &t.call_id, Decision::Once).unwrap();
+            } else {
+                // The late second tap on the first card.
+                let late = svc.answer_tool_call(&e.chat_id, &seen[0], Decision::Once);
+                *stale2.lock().unwrap() = Some(late.is_ok());
+                if late.is_err() {
+                    svc.answer_tool_call(&e.chat_id, &t.call_id, Decision::Deny).unwrap();
+                }
+            }
+        });
+        rig.svc
+            .reply_loop(
+                &p,
+                "",
+                "m",
+                &ModelRef::local("m"),
+                &rig.chat_id,
+                ChatOptions { use_tools: true, ..Default::default() },
+                settings(),
+                emit,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert_ne!(seen[0], seen[1], "every card has an id of its own");
+        assert_eq!(*stale_ok.lock().unwrap(), Some(false), "the late tap was refused");
+        assert_eq!(rig.runner.n.load(Ordering::SeqCst), 1, "only the approved call ran");
+    }
+
+    /// A chat showing `U1 → A1 → U2`, with another answer `A1b` to U1 on a second branch.
+    fn two_branches(rig: &Rig) -> (String, String) {
+        let mut c = get_chat(rig.dir.path(), &rig.chat_id).unwrap();
+        let u1 = c.messages[0].id.clone();
+        let msg = |role, text: &str, parent: &str| Message {
+            id: new_id(),
+            role,
+            parts: vec![Part::Text { text: text.into() }],
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id: Some(parent.into()),
+            siblings: Vec::new(),
+        };
+        let a1 = msg(Role::Assistant, "first answer", &u1);
+        let a1b = msg(Role::Assistant, "other answer", &u1);
+        let u2 = msg(Role::User, "and now?", &a1.id);
+        let a1b_id = a1b.id.clone();
+        c.messages.push(a1);
+        c.messages.push(u2);
+        c.other_messages.push(a1b);
+        save_chat(rig.dir.path(), c).unwrap();
+        (u1, a1b_id)
+    }
+
+    #[tokio::test]
+    async fn moving_to_another_branch_while_a_card_is_open_keeps_the_tool_round_on_its_own_branch() {
+        let rig = rig(None);
+        let (u1, a1b) = two_branches(&rig);
+        let p = once_then_text(vec![calc(1)]);
+        let (svc, dir, chat) = (rig.svc.clone(), rig.dir.path().to_path_buf(), rig.chat_id.clone());
+        let b = a1b.clone();
+        let emit: ChatEmitter = Arc::new(move |e: ChatEvent| {
+            if let Some(t) = e.tool.as_ref().filter(|t| t.status == ToolStatus::Asking) {
+                // Another device (or a search hit) shows the other branch, then the person answers.
+                select_branch(&dir, &chat, &b).unwrap();
+                svc.answer_tool_call(&e.chat_id, &t.call_id, Decision::Once).unwrap();
+            }
+        });
+        rig.svc
+            .reply_loop(&p, "", "m", &ModelRef::local("m"), &rig.chat_id, ChatOptions { use_tools: true, ..Default::default() }, settings(), emit, CancellationToken::new())
+            .await
+            .unwrap();
+        let shown: Vec<_> = rig.saved().messages.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(shown, [u1, a1b], "the branch the person moved to is left as it was");
+        assert_eq!(p.asked.lock().unwrap().len(), 1, "the AI isn't asked again with another branch's history");
+        // The tool round is kept, linked to its own question.
+        let full = load_full(rig.dir.path(), &rig.chat_id).unwrap();
+        let tool = arena(&full).find(|m| m.role == Role::Tool).expect("tool results kept");
+        let ask = find_message(&full, tool.parent_id.as_deref().unwrap()).unwrap();
+        assert!(ask.parts.iter().any(|p| matches!(p, Part::ToolCall { .. })));
+        assert_eq!(find_message(&full, ask.parent_id.as_deref().unwrap()).unwrap().role, Role::User);
+    }
+
+    #[tokio::test]
+    async fn moving_to_another_branch_while_the_ai_writes_asks_nothing() {
+        let rig = rig(None);
+        let (u1, a1b) = two_branches(&rig);
+        let (dir, chat, b) = (rig.dir.path().to_path_buf(), rig.chat_id.clone(), a1b.clone());
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let p = Fake {
+            step: Box::new(move |_o, _m| {
+                if first.swap(false, Ordering::SeqCst) {
+                    select_branch(&dir, &chat, &b).unwrap();
+                    (String::new(), vec![calc(1)])
+                } else {
+                    ("Done.".into(), vec![])
+                }
+            }),
+            asked: Mutex::new(vec![]),
+        };
+        rig.run(&p, Some(Decision::Once), CancellationToken::new()).await.unwrap();
+        assert_eq!(rig.runner.n.load(Ordering::SeqCst), 0, "no card for a branch that isn't shown");
+        assert!(!rig.events.lock().unwrap().iter().any(|e| e.tool.as_ref().is_some_and(|t| t.status == ToolStatus::Asking)));
+        let shown: Vec<_> = rig.saved().messages.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(shown, [u1, a1b]);
     }
 }
