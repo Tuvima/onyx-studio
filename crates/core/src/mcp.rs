@@ -916,7 +916,7 @@ impl Client {
         cmd.process_group(0);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // no console window
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = crate::proc::spawn(&mut cmd).map_err(|e| {
             format!("Couldn't start \"{command}\" ({}). Check the program is installed and the name is right.", e.kind())
         })?;
         let tree = ProcessTree::new(&child).map(Arc::new);

@@ -360,7 +360,7 @@ impl ServerManager {
         #[cfg(unix)]
         cmd.process_group(0);
         no_window(&mut cmd);
-        let mut child = match cmd.spawn() {
+        let mut child = match crate::proc::spawn(&mut cmd) {
             Ok(c) => c,
             Err(e) => {
                 // Basalt never read the key, so don't leave it lying around.
@@ -631,7 +631,7 @@ async fn terminate_gracefully(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     no_window(&mut c);
-    let _ = c.status().await;
+    let _ = crate::proc::status(&mut c).await;
 }
 
 #[cfg(windows)]
@@ -641,7 +641,7 @@ async fn kill_hard(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     no_window(&mut c);
-    let _ = c.status().await;
+    let _ = crate::proc::status(&mut c).await;
 }
 
 // ---------- choosing a port ----------

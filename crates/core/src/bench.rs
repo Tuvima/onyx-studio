@@ -471,8 +471,7 @@ pub async fn run_bench(
     // Taken just before the run: any result file older than this is left over from an earlier run.
     // (A little slack covers file systems that store coarse modification times.)
     let started = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
-    let mut child = cmd
-        .spawn()
+    let mut child = crate::proc::spawn(&mut cmd)
         .map_err(|e| OnyxError::Tool(format!("Basalt's speed test could not start ({e})")))?;
     // `next_line` is cancel safe: if the other branch of the select wins, no half-read line is lost.
     let mut out = child.stdout.take().map(|s| BufReader::new(s).lines());
@@ -622,8 +621,7 @@ pub async fn run_tune_bench(
         cmd.env(k, v);
     }
     no_window(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    let mut child = crate::proc::spawn(&mut cmd)
         .map_err(|e| OnyxError::Tool(format!("Basalt's speed test could not start ({e})")))?;
     let mut out = child.stdout.take().map(|s| BufReader::new(s).lines());
     let mut err = child.stderr.take().map(|s| BufReader::new(s).lines());

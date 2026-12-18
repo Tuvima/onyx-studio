@@ -431,7 +431,7 @@ pub async fn run_plan_with(
         cmd.env(k, v);
     }
     no_window(&mut cmd);
-    let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
+    let out = tokio::time::timeout(Duration::from_secs(90), crate::proc::output(&mut cmd))
         .await
         .map_err(|_| OnyxError::Tool("Basalt took too long to check this model.".into()))?
         .map_err(|e| OnyxError::Tool(format!("Basalt could not start ({e})")))?;
