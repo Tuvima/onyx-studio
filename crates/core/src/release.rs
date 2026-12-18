@@ -592,6 +592,43 @@ pub fn format_unix_utc(secs: u64) -> String {
     )
 }
 
+/// The file that says which Basalt version is in use, in the Basalt root.
+pub const CURRENT_FILE: &str = "current.json";
+/// The temporary name `current.json` is written under before it is renamed.
+pub const CURRENT_TMP_FILE: &str = "current.json.tmp";
+/// Folders being unpacked are named `<version>` + this until they are complete.
+pub const UNPACKING_SUFFIX: &str = ".unpacking";
+/// Files inside a version folder that only Onyx Studio's install writes (Python marker, runtime and health-check notes).
+pub const VERSION_MARKERS: [&str; 3] = [".onyx-python-ok", "onyx-runtime.json", "onyx-doctor.json"];
+
+/// Whether a folder is one Onyx Studio unpacked and set up (it holds Basalt's program or Onyx's own markers).
+pub fn is_version_dir(dir: &Path) -> bool {
+    dir.join("bin").join(basalt_exe()).is_file()
+        || VERSION_MARKERS.iter().any(|m| dir.join(m).exists())
+}
+
+/// Everything Onyx Studio's install puts directly in the Basalt root: each version folder, `current.json`
+/// (and its temporary file) and unfinished `<version>.unpacking` folders. Nothing else in the root is Onyx's.
+/// uv, the Python environment, cuBLAS and FFmpeg all live inside the version folders.
+pub fn owned_entries(basalt_root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for name in [CURRENT_FILE, CURRENT_TMP_FILE] {
+        let p = basalt_root.join(name);
+        if p.exists() {
+            out.push(p);
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(basalt_root) {
+        for e in rd.flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().to_string());
+            if path.is_dir() && (name.ends_with(UNPACKING_SUFFIX) || is_version_dir(&path)) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
 /// Unpacks `archive` into `<basalt_root>/<version>/` (via a temporary folder) and writes `current.json`.
 pub fn install_archive(archive: &Path, basalt_root: &Path, version: &str) -> Result<PathBuf> {
     if version.is_empty() || version.contains(['/', '\\']) || version.contains("..") {
@@ -600,7 +637,7 @@ pub fn install_archive(archive: &Path, basalt_root: &Path, version: &str) -> Res
         ));
     }
     let target = basalt_root.join(version);
-    let tmp = basalt_root.join(format!("{version}.unpacking"));
+    let tmp = basalt_root.join(format!("{version}{UNPACKING_SUFFIX}"));
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
@@ -620,20 +657,52 @@ pub fn write_current(basalt_root: &Path, version: &str, path: &Path) -> Result<(
         path: path.to_path_buf(),
         installed_at: utc_now_iso(),
     };
-    let tmp = basalt_root.join("current.json.tmp");
+    let tmp = basalt_root.join(CURRENT_TMP_FILE);
     std::fs::write(&tmp, serde_json::to_vec_pretty(&cur)?)?;
-    std::fs::rename(tmp, basalt_root.join("current.json"))?;
+    std::fs::rename(tmp, basalt_root.join(CURRENT_FILE))?;
     Ok(())
 }
 
 /// Reads `<basalt_root>/current.json`, if there is one.
 pub fn read_current(basalt_root: &Path) -> Option<CurrentInstall> {
-    let bytes = std::fs::read(basalt_root.join("current.json")).ok()?;
+    let bytes = std::fs::read(basalt_root.join(CURRENT_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn p27_owned_entries_lists_only_what_the_install_creates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for rel in [
+            "current.json",
+            "current.json.tmp",
+            "0.8.0/onyx-runtime.json",
+            "0.9.0.unpacking/x.bin",
+            "notes.txt",
+            "Other/tool.exe",
+        ] {
+            let p = r.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let mut names: Vec<String> = owned_entries(r)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "0.8.0",
+                "0.9.0.unpacking",
+                "current.json",
+                "current.json.tmp"
+            ]
+        );
+    }
+
     use super::*;
     use std::io::Cursor;
     use wiremock::matchers::{method, path};

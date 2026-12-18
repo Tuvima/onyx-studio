@@ -127,6 +127,17 @@ pub fn default_data_dir() -> Result<PathBuf> {
     Ok(layout()?.app)
 }
 
+/// What Onyx Studio keeps directly inside its data folder (settings, chats, their files, logs, downloaded
+/// installers, tools). The uninstaller removes only these when the data folder is one the user picked.
+pub const DATA_ENTRIES: [&str; 6] = [
+    "config",
+    "chats",
+    "attachments",
+    "logs",
+    "downloads",
+    "tools",
+];
+
 /// Where the chosen locations are remembered: `<app data>/config/locations.json`.
 pub fn locations_file(app: &Path) -> PathBuf {
     app.join("config").join("locations.json")

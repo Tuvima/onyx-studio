@@ -186,8 +186,20 @@ fn stop_processes_under(dir: &Path) {
     }
 }
 
+/// Removes one thing Onyx Studio created (a link is removed itself, never followed).
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    if is_link(path) || path.is_file() {
+        std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+    } else {
+        std::fs::remove_dir_all(path)
+    }
+}
+
+/// The Basalt folder may be any folder the user picked (it can hold their own things), so only what Onyx's
+/// install created there goes: each version folder, `current.json`, unfinished unpacking folders. The folder
+/// itself goes only if that leaves it empty.
 fn remove_basalt(root: &Path, report: &mut Report) {
-    if !usable_root(root) || !root.join("current.json").is_file() {
+    if !usable_root(root) || !root.join(crate::release::CURRENT_FILE).is_file() {
         report.skipped.push(format!(
             "Basalt folder {} (not Onyx Studio's)",
             root.display()
@@ -195,9 +207,18 @@ fn remove_basalt(root: &Path, report: &mut Report) {
         return;
     }
     stop_processes_under(root);
-    match std::fs::remove_dir_all(root) {
-        Ok(()) => report.removed.push(root.display().to_string()),
-        Err(e) => report.skipped.push(format!("Basalt folder ({e})")),
+    let mut failed = false;
+    for entry in crate::release::owned_entries(root) {
+        match remove_entry(&entry) {
+            Ok(()) => report.removed.push(entry.display().to_string()),
+            Err(e) => {
+                failed = true;
+                report.skipped.push(format!("{} ({e})", entry.display()));
+            }
+        }
+    }
+    if !failed && std::fs::remove_dir(root).is_ok() {
+        report.removed.push(root.display().to_string());
     }
 }
 
@@ -219,7 +240,10 @@ fn remove_all_except(dir: &Path, keep: &[PathBuf]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn remove_data(root: &Path, keep: &[PathBuf], report: &mut Report) {
+/// `whole` is true when the data folder is one Onyx Studio chose itself (`<install folder>\data` or the standard
+/// per-user folder): then all of it goes, except kept folders inside it. A folder the user picked may hold their
+/// own things, so there only Onyx's known entries go, and the folder itself only if that leaves it empty.
+fn remove_data(root: &Path, keep: &[PathBuf], whole: bool, report: &mut Report) {
     if !usable_root(root) || !root.join("config").is_dir() {
         report.skipped.push(format!(
             "data folder {} (not Onyx Studio's)",
@@ -227,9 +251,18 @@ fn remove_data(root: &Path, keep: &[PathBuf], report: &mut Report) {
         ));
         return;
     }
-    match remove_all_except(root, keep) {
+    let result = if whole {
+        remove_all_except(root, keep)
+    } else {
+        crate::paths::DATA_ENTRIES
+            .iter()
+            .map(|n| root.join(n))
+            .filter(|p| p.exists() && !keep.contains(p) && !keep.iter().any(|k| k.starts_with(p)))
+            .try_for_each(|p| remove_entry(&p))
+    };
+    match result {
         Ok(()) => {
-            // Removes the folder itself when nothing was kept inside it.
+            // Removes the folder itself when nothing was kept (or is somebody else's) inside it.
             let _ = std::fs::remove_dir(root);
             report.removed.push(root.display().to_string());
         }
@@ -237,8 +270,29 @@ fn remove_data(root: &Path, keep: &[PathBuf], report: &mut Report) {
     }
 }
 
+/// Whether this is a data folder Onyx Studio chose by default: `<install folder>\data` (the folder the running
+/// program is in) or the standard per-user folder.
+fn is_default_data_dir(dir: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = canon(dir);
+    let standard = crate::paths::legacy_data_dir().ok().map(|p| canon(&p));
+    let beside_exe = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| canon(&p.join("data"))));
+    standard.as_deref() == Some(dir.as_path()) || beside_exe.as_deref() == Some(dir.as_path())
+}
+
 /// Removes what was ticked. Order: models, Basalt, then chats and settings (so a kept folder inside the data folder survives).
 pub fn cleanup(folders: &Folders, choices: Choices) -> Report {
+    cleanup_with(folders, choices, &is_default_data_dir)
+}
+
+/// [`cleanup`] with the "is this Onyx Studio's own data folder" check replaceable (tests).
+pub fn cleanup_with(
+    folders: &Folders,
+    choices: Choices,
+    default_data: &dyn Fn(&Path) -> bool,
+) -> Report {
     let mut report = Report::default();
     if choices.models {
         remove_models(&folders.models, &mut report);
@@ -258,7 +312,7 @@ pub fn cleanup(folders: &Folders, choices: Choices) -> Report {
         .map(|(_, p)| canon(p))
         .filter(|p| p.starts_with(&root) && *p != root)
         .collect();
-        remove_data(&root, &keep, &mut report);
+        remove_data(&root, &keep, default_data(&folders.data), &mut report);
     }
     report
 }
@@ -311,6 +365,7 @@ mod tests {
         };
         put(&f.basalt, "current.json");
         put(&f.basalt, "0.8.0/bin/basalt.exe");
+        put(&f.basalt, "0.8.0/onyx-runtime.json");
         put(&f.models, "Qwen-Basalt/Qwen-01.basalt");
         put(&f.models, "Qwen-Basalt/Qwen-02.basalt");
         put(&f.models, "Qwen-Basalt/Qwen-03.basalt.part");
