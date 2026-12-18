@@ -94,12 +94,18 @@ jobs:
             echo "Removing leftover draft $old for v$VERSION"
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$old"
           done
-          prerelease=""
-          case "$VERSION" in 0.*) prerelease="--prerelease" ;; esac
-          url=$(gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --draft $prerelease --title "Onyx Studio v$VERSION" --notes-file notes.md --generate-notes)
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"v$VERSION\") | .id" | head -1)
-          echo "Draft: $url (id $id)"
+          prerelease=false
+          case "$VERSION" in 0.*) prerelease=true ;; esac
+          # Create the draft through the API so its id comes straight back (a lookup by tag can miss
+          # a brand-new draft). The notes file goes first, then GitHub's list of merged pull requests.
+          id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="v$VERSION" -f target_commitish="$GITHUB_SHA" -f name="Onyx Studio v$VERSION" \
+            -F body=@notes.md -F draft=true -F prerelease=$prerelease -F generate_release_notes=true --jq .id)
+          if [ -z "$id" ]; then
+            echo "::error::GitHub didn't return the new release's id."
+            exit 1
+          fi
+          echo "Draft release $id created for v$VERSION"
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   build:
@@ -119,6 +125,8 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
     steps:
+      - name: Make sure there is a release to attach to
+        run: test -n "${{ needs.create.outputs.id }}" || { echo "::error::No release id from the create step."; exit 1; }
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -156,4 +164,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/${{ needs.create.outputs.id }}" -F draft=false --jq .html_url
+          id="${{ needs.create.outputs.id }}"
+          # Every installer must be attached: .msi and .exe (Windows), .AppImage and .deb (Linux), two .dmg (Mac).
+          names=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[].name')
+          echo "$names"
+          for want in '\.msi$' '-setup\.exe$' '\.AppImage$' '\.deb$' 'aarch64\.dmg$' 'x64\.dmg$'; do
+            echo "$names" | grep -qE -- "$want" || { echo "::error::Missing an installer matching $want; the release stays a hidden draft."; exit 1; }
+          done
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url
