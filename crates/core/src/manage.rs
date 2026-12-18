@@ -1,9 +1,12 @@
 //! Who may do what from another device ("Manage this PC").
 //!
-//! A paired device can chat, read status and ask for things that are safe to ask for (`DEVICE_COMMANDS`).
-//! Changing the PC itself (`ADMIN_COMMANDS`) is refused unless the owner ticked "Can manage this PC" for that
-//! device, on the PC. Some things never leave the PC at all (`HOST_ONLY_COMMANDS`), whoever asks. The host
-//! checks this before a command reaches the app (see `remote.rs`), so a screen or a new command cannot skip it.
+//! A paired device can chat, read status and do what phones could already do before 0.6: start and stop the AI
+//! and start, pause or cancel model downloads (`DEVICE_COMMANDS`; an accepted decision, not reopened here).
+//! What is new in 0.6 or clearly the owner's business (`ADMIN_COMMANDS`: settings, deleting models, updating or
+//! rolling back Basalt, the device list, speed measurements) is refused unless the owner ticked "Can manage this
+//! PC" for that device, on the PC. Some things never leave the PC at all (`HOST_ONLY_COMMANDS`), whoever asks,
+//! including the "Can manage this PC" mark itself. The host checks this before a command reaches the app (see
+//! `remote.rs`), so a screen or a new command cannot skip it.
 
 use crate::error::ApiError;
 
@@ -11,14 +14,9 @@ use crate::error::ApiError;
 pub const ADMIN_COMMANDS: &[&str] = &[
     // settings
     "save_settings",
-    // models: download, delete, use
-    "start_download",
-    "pause_download",
-    "cancel_download",
+    // models: delete
     "delete_model",
-    // the AI engine: start, stop, update
-    "start_server",
-    "stop_server",
+    // the AI engine: update, roll back
     "check_basalt_update",
     "update_basalt",
     "rollback_basalt",
@@ -48,7 +46,8 @@ pub const HOST_ONLY_COMMANDS: &[&str] = &[
     "set_onyx_command",
 ];
 
-/// Everything an ordinary paired device may ask for (chat, reading status, choosing from what is on offer).
+/// Everything an ordinary paired device may ask for (chat, reading status, choosing from what is on offer, and
+/// what phones could already do before 0.6: starting/stopping the AI and starting/pausing/cancelling downloads).
 pub const DEVICE_COMMANDS: &[&str] = &[
     "list_projects",
     "save_project",
@@ -81,6 +80,8 @@ pub const DEVICE_COMMANDS: &[&str] = &[
     "list_cloud_models",
     "get_server_status",
     "get_server_log",
+    "start_server",
+    "stop_server",
     "get_metrics",
     "list_local_models",
     "get_catalog",
@@ -88,6 +89,9 @@ pub const DEVICE_COMMANDS: &[&str] = &[
     "get_settings",
     "get_power_settings",
     "get_hardware_report",
+    "start_download",
+    "pause_download",
+    "cancel_download",
     "list_downloads",
     "get_fit",
     "get_pack_fits",
@@ -166,16 +170,40 @@ mod tests {
     fn the_brief_s_admin_actions_are_all_covered() {
         for c in [
             "save_settings",
-            "start_download",
             "delete_model",
-            "start_server",
-            "stop_server",
+            "check_basalt_update",
             "update_basalt",
+            "rollback_basalt",
             "list_devices",
             "remove_device",
             "start_bench",
+            "cancel_bench",
         ] {
             assert_eq!(need_for(c), Need::Manager, "{c}");
+        }
+        assert_eq!(need_for("set_device_manage"), Need::HostOnly);
+    }
+
+    /// Every command a paired device could send in 0.5 (the `dispatch` arms of that release). An accepted decision:
+    /// phones keep all of it in 0.6, without "Can manage this PC".
+    const BEFORE_0_6: &[&str] = &[
+        "list_projects", "save_project", "delete_project", "add_project_file", "remove_project_file",
+        "list_chats", "get_chat", "save_chat", "delete_chat", "send_message", "stop_generation",
+        "edit_message", "regenerate_message", "select_branch", "search_chats", "export_chat",
+        "list_instructions", "save_instruction", "delete_instruction", "duplicate_instruction",
+        "export_instruction", "import_instructions", "answer_tool_call", "get_tool_settings",
+        "get_mcp_summary", "get_answer_format", "compare_message", "list_providers", "list_cloud_models",
+        "get_server_status", "get_server_log", "start_server", "stop_server", "get_metrics",
+        "list_local_models", "get_catalog", "get_router", "get_settings", "get_power_settings",
+        "get_hardware_report", "start_download", "pause_download", "cancel_download", "list_downloads",
+        "get_fit", "get_pack_fits", "get_hf_details", "recommend",
+    ];
+
+    #[test]
+    fn phones_keep_what_they_could_do_before_0_6() {
+        for c in BEFORE_0_6 {
+            assert_eq!(need_for(c), Need::Anyone, "{c} needed no mark before 0.6");
+            assert!(DEVICE_COMMANDS.contains(c), "{c}");
         }
     }
 }

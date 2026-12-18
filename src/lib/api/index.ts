@@ -92,6 +92,7 @@ const LOCAL_ONLY = new Set([
   "list_devices",
   "remove_device",
   "set_device_manage",
+  "get_host_elsewhere",
   "get_server_autostart",
   "set_server_autostart",
   "get_onyx_command",
@@ -1954,6 +1955,12 @@ export async function setDeviceManage(id: string, canManage: boolean): Promise<v
     return;
   }
   return invoke<void>("set_device_manage", { id, canManage });
+}
+
+/** Whether server mode (`onyx-studio --server`), not this window, is the host for this PC. Maps to `get_host_elsewhere`. */
+export async function getHostElsewhere(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("get_host_elsewhere");
 }
 
 let browserServerAutostart: OsSwitch = { supported: true, enabled: false, note: null };

@@ -31,6 +31,31 @@ impl ServerArgs {
     }
 }
 
+/// What `--server` says on Linux when there is no screen to start the window toolkit on (accepted for 0.6:
+/// server mode still needs a desktop session or a virtual display).
+pub const NO_DISPLAY: &str = "Server mode on Linux still needs a desktop session or a virtual display, and this computer has neither right now (DISPLAY and WAYLAND_DISPLAY are empty). Sign in to the desktop first, or start it inside a virtual display, for example: xvfb-run onyx-studio --server";
+
+/// Linux: `Some(NO_DISPLAY)` when there is no display to start on. `var` reads an environment variable and
+/// `exists` checks a path (passed in so this can be tested).
+pub fn display_problem(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<&'static str> {
+    let set = |k: &str| var(k).is_some_and(|v| !v.is_empty());
+    if set("DISPLAY") || set("WAYLAND_DISPLAY") {
+        return None;
+    }
+    // Wayland's default socket also counts when WAYLAND_DISPLAY isn't set.
+    let default_wayland = var("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .is_some_and(|d| exists(&Path::new(&d).join("wayland-0")));
+    if default_wayland {
+        None
+    } else {
+        Some(NO_DISPLAY)
+    }
+}
+
 /// Where the lock file is: one host per data folder.
 pub fn lock_path(app: &Path) -> PathBuf {
     app.join("config").join("host.lock")
@@ -364,6 +389,28 @@ mod tests {
         .unwrap();
         assert_eq!(*printed.lock().unwrap(), 0);
         host.stop();
+    }
+
+    #[test]
+    fn without_a_display_linux_server_mode_says_so_plainly() {
+        use std::collections::HashMap;
+        use std::ffi::OsString;
+        let check = |vars: &[(&str, &str)], socket: bool| {
+            let vars: HashMap<String, OsString> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), OsString::from(v)))
+                .collect();
+            display_problem(&|k| vars.get(k).cloned(), &|p| {
+                socket && p.ends_with("wayland-0")
+            })
+        };
+        assert_eq!(check(&[], false), Some(NO_DISPLAY));
+        assert_eq!(check(&[("DISPLAY", "")], false), Some(NO_DISPLAY));
+        assert_eq!(check(&[("XDG_RUNTIME_DIR", "/run/user/1000")], false), Some(NO_DISPLAY));
+        assert_eq!(check(&[("DISPLAY", ":0")], false), None);
+        assert_eq!(check(&[("WAYLAND_DISPLAY", "wayland-1")], false), None);
+        assert_eq!(check(&[("XDG_RUNTIME_DIR", "/run/user/1000")], true), None);
+        assert!(NO_DISPLAY.contains("xvfb-run onyx-studio --server"));
     }
 
     #[test]

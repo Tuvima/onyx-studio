@@ -184,6 +184,7 @@ mod tests {
             "set_onyx_command",
             "list_devices",
             "remove_device",
+            "get_host_elsewhere",
         ] {
             assert!(
                 !list.contains(host_only),

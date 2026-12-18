@@ -41,29 +41,56 @@ pub struct ControlInfo {
     pub pid: u32,
 }
 
-/// Writes a file only its owner can read (0600 on Unix).
+/// Makes the control folder, readable only by its owner (0700 on Unix; on Windows it inherits the data folder's
+/// permissions).
+fn make_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Writes a file only its owner can read (0600 on Unix), all at once: the contents go to a new private file that
+/// then replaces the old one, so there is never a moment when the new secret sits in a file somebody else could
+/// read, and a program still holding the old file open never sees the new contents.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     use std::io::Write;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| OnyxError::Invalid("That file has no folder.".into()))?;
+    make_private_dir(parent)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut salt = [0u8; 8];
+    {
+        use rand::Rng;
+        rand::rng().fill_bytes(&mut salt);
     }
+    let tmp = parent.join(format!(".{name}.{}.tmp", hex::encode(salt)));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // An older file may have been made with wider permissions.
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let written = (|| -> Result<()> {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    f.write_all(contents)?;
-    f.sync_all()?;
-    Ok(())
+    written
 }
 
 /// Makes a new secret token and saves it (owner-only). Called each time the app starts.
@@ -131,7 +158,42 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
+/// Whether a `Host` header names this computer's own loopback address (`127.0.0.1`, `localhost` or `[::1]`,
+/// with or without a port). A web page that tricks the browser into reaching 127.0.0.1 under its own name
+/// ("DNS rebinding") sends its own name here.
+pub fn host_is_loopback(host: &str) -> bool {
+    let host = host.trim();
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((inner, port)) if port.is_empty() || port.starts_with(':') => inner,
+            _ => return false,
+        }
+    } else {
+        match host.rsplit_once(':') {
+            Some((name, _port)) => name,
+            None => host,
+        }
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Only the `onyx` command may use the channel: the request must carry the token, name a loopback address as its
+/// `Host` and come without an `Origin` (a browser adds one to every request a web page makes; the `onyx` command
+/// never does).
 fn check(inner: &Inner, headers: &HeaderMap) -> bool {
+    if headers.contains_key("origin") {
+        return false;
+    }
+    let host_ok = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(host_is_loopback);
+    if !host_ok {
+        return false;
+    }
     let given = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -329,6 +391,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_web_page_cannot_use_the_channel_even_with_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = start(dir.path()).await;
+        let token = read_token(dir.path()).unwrap();
+        let http = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{}/api/status", s.addr().port());
+        // a browser adds Origin to a page's requests
+        let with_origin = http
+            .post(&url)
+            .bearer_auth(&token)
+            .header("origin", "http://127.0.0.1:1234")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_origin.status(), 401);
+        // DNS rebinding: the page's own name arrives as Host
+        let rebound = http
+            .post(&url)
+            .bearer_auth(&token)
+            .header("host", format!("evil.example:{}", s.addr().port()))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rebound.status(), 401);
+        let events = http
+            .get(format!("http://127.0.0.1:{}/api/events", s.addr().port()))
+            .bearer_auth(&token)
+            .header("origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(events.status(), 401);
+        // the onyx command's own requests still work
+        let ok = http
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+    }
+
+    #[test]
+    fn loopback_host_names() {
+        for ok in ["127.0.0.1:5000", "127.0.0.1", "localhost:5000", "LOCALHOST", "[::1]:5000", "[::1]", "127.1.2.3:9"] {
+            assert!(host_is_loopback(ok), "{ok}");
+        }
+        for bad in ["evil.example:5000", "192.168.1.2:5000", "", "[::1]x", "localhost.evil.example", "127.0.0.1.evil.example:80", "[fe80::1]:80"] {
+            assert!(!host_is_loopback(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
     async fn refuses_to_listen_anywhere_but_loopback() {
         let dir = tempfile::tempdir().unwrap();
         for bad in ["0.0.0.0:0", "192.168.1.20:0", "[::]:0"] {
@@ -358,6 +476,8 @@ mod tests {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, "old").unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // somebody who opened the old file before it was tightened ...
+        let mut held = std::fs::File::open(&f).unwrap();
         let _s = start(dir.path()).await;
         for name in [TOKEN_FILE, INFO_FILE] {
             let mode = std::fs::metadata(control_dir(dir.path()).join(name))
@@ -366,7 +486,24 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600, "{name}");
         }
-        assert_ne!(read_token(dir.path()).unwrap(), "old");
+        let dir_mode = std::fs::metadata(control_dir(dir.path()))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+        let token = read_token(dir.path()).unwrap();
+        assert_ne!(token, "old");
+        // ... still sees only the old file: the new token went into a new file
+        use std::io::Read;
+        let mut seen = String::new();
+        held.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "old");
+        // and no temporary file is left behind
+        let names: Vec<_> = std::fs::read_dir(control_dir(dir.path()))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
     }
 
     #[tokio::test]

@@ -66,6 +66,19 @@ pub fn run() {
     } else {
         None
     };
+    // Linux: the window toolkit still starts in server mode (accepted for 0.6), so without a display say so
+    // plainly instead of crashing inside it.
+    #[cfg(target_os = "linux")]
+    if server_args.server {
+        if let Some(msg) =
+            onyx_core::servermode::display_problem(&|k| std::env::var_os(k), &|p| p.exists())
+        {
+            let dir = default_locations().map(|l| l.app).unwrap_or_default();
+            server_mode::print_out(msg);
+            onyx_core::servermode::log_line(&dir, &format!("Server mode didn't start: {msg}"));
+            std::process::exit(1);
+        }
+    }
     let server_lock = Mutex::new(server_lock);
     let mut builder = tauri::Builder::default();
     if !server_args.server {
@@ -104,6 +117,14 @@ pub fn run() {
                 None => onyx_core::servermode::InstanceLock::acquire(&locations.app).ok(),
             };
             let is_host = host_lock.is_some();
+            if !is_host {
+                // Server mode already hosts this data folder: this window says so on the Devices page
+                // (`get_host_elsewhere`) and refuses sharing and device changes there.
+                onyx_core::servermode::log_line(
+                    &locations.app,
+                    "The app opened while server mode hosts this PC; sharing stays with server mode",
+                );
+            }
             app.manage(state::HostLock(host_lock));
             app.manage(state::ControlHandle(Mutex::new(None)));
             let control_bus = bus.clone();
@@ -381,6 +402,7 @@ pub fn run() {
             commands::list_devices,
             commands::remove_device,
             commands::set_device_manage,
+            commands::get_host_elsewhere,
             commands::get_server_autostart,
             commands::set_server_autostart,
             commands::get_onyx_command,

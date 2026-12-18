@@ -119,20 +119,42 @@ pub fn save_devices_cloud(app: &Path, allowed: bool) -> Result<()> {
 pub const DEVICES_CLOUD_REFUSED: &str =
     "This PC's owner hasn't allowed other devices to use its cloud models.";
 
-/// For a command from a paired device: refuses to send in a chat that uses a cloud model (paid, with the
-/// owner's keys) unless the owner allowed it. Chats on this PC's own AI (`local`) always pass.
-pub fn check_device_send(app: &Path, chat_id: &str) -> Result<()> {
+/// Who sent a command that reaches the app's `dispatch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// A paired device, over the network (`RemoteHost`).
+    Device,
+    /// The owner on this PC: their own `onyx` command, through the local control channel (`control.rs`). The
+    /// cloud models are the owner's own, so "Let paired devices use my cloud models" doesn't apply to them.
+    Owner,
+}
+
+/// Whether `caller` may use this PC's cloud models (paid, with the owner's keys): always for the owner, and for
+/// a paired device only if the owner allowed it.
+pub fn cloud_allowed_for(app: &Path, caller: Caller) -> Result<bool> {
+    match caller {
+        Caller::Owner => Ok(true),
+        Caller::Device => get_devices_cloud(app),
+    }
+}
+
+/// Refuses to send in a chat that uses a cloud model (paid, with the owner's keys) when `caller` is a paired
+/// device and the owner hasn't allowed it. Chats on this PC's own AI (`local`) always pass, and so does the owner.
+pub fn check_send(app: &Path, chat_id: &str, caller: Caller) -> Result<()> {
+    if caller == Caller::Owner {
+        return Ok(());
+    }
     let chat = crate::chats::get_chat(app, chat_id)?;
-    if chat.model.provider != "local" && !get_devices_cloud(app)? {
+    if chat.model.provider != "local" && !cloud_allowed_for(app, caller)? {
         return Err(OnyxError::Invalid(DEVICES_CLOUD_REFUSED.into()));
     }
     Ok(())
 }
 
-/// For a command from a paired device: cloud providers and cloud model lists are empty unless the owner allowed
-/// them.
-pub fn devices_list_or_empty<T>(app: &Path, list: Vec<T>) -> Result<Vec<T>> {
-    Ok(if get_devices_cloud(app)? {
+/// Cloud providers and cloud model lists: empty for a paired device unless the owner allowed them; the owner
+/// always gets the whole list.
+pub fn cloud_list_for<T>(app: &Path, caller: Caller, list: Vec<T>) -> Result<Vec<T>> {
+    Ok(if cloud_allowed_for(app, caller)? {
         list
     } else {
         Vec::new()
@@ -1262,7 +1284,8 @@ mod tests {
             match command {
                 "echo" => Ok(json!({"command": command, "args": args})),
                 // admin and host-only names the app answers when the host lets them through
-                "delete_model" | "start_server" | "set_device_manage" | "start_pairing" => {
+                "delete_model" | "start_server" | "stop_server" | "start_download" | "pause_download"
+                | "cancel_download" | "set_device_manage" | "start_pairing" => {
                     Ok(json!({"ran": command}))
                 }
                 _ => Err(ApiError {
@@ -1431,6 +1454,22 @@ mod tests {
         r.host.set_device_manage(&id, false).unwrap();
         let e = r.client.call("delete_model", json!({})).await.unwrap_err();
         assert_eq!(e.code, "manage-refused");
+    }
+
+    #[tokio::test]
+    async fn an_unmarked_device_keeps_what_phones_could_do_before_0_6() {
+        let (r, _id) = paired_rig().await;
+        assert!(!r.host.list_devices()[0].can_manage);
+        for c in [
+            "start_server",
+            "stop_server",
+            "start_download",
+            "pause_download",
+            "cancel_download",
+        ] {
+            let ok = r.client.call(c, json!({})).await.unwrap();
+            assert_eq!(ok["ran"], c, "{c}");
+        }
     }
 
     #[tokio::test]
@@ -1820,17 +1859,23 @@ mod tests {
             .id
         };
         let (local, cloud) = (mk("local"), mk("openai"));
-        assert!(check_device_send(dir.path(), &local).is_ok());
-        let e = check_device_send(dir.path(), &cloud).unwrap_err();
+        let device = Caller::Device;
+        assert!(check_send(dir.path(), &local, device).is_ok());
+        let e = check_send(dir.path(), &cloud, device).unwrap_err();
         assert_eq!(e.to_string(), DEVICES_CLOUD_REFUSED);
-        assert!(devices_list_or_empty(dir.path(), vec![1, 2])
+        assert!(cloud_list_for(dir.path(), device, vec![1, 2])
             .unwrap()
             .is_empty());
+        assert!(!cloud_allowed_for(dir.path(), device).unwrap());
+        // the owner's own onyx command is the owner, not a device: the switch doesn't apply to it
+        assert!(check_send(dir.path(), &cloud, Caller::Owner).is_ok());
+        assert_eq!(cloud_list_for(dir.path(), Caller::Owner, vec![1, 2]).unwrap().len(), 2);
+        assert!(cloud_allowed_for(dir.path(), Caller::Owner).unwrap());
         save_devices_cloud(dir.path(), true).unwrap();
-        assert!(check_device_send(dir.path(), &cloud).is_ok());
-        assert_eq!(
-            devices_list_or_empty(dir.path(), vec![1, 2]).unwrap().len(),
-            2
-        );
+        assert!(check_send(dir.path(), &cloud, device).is_ok());
+        assert_eq!(cloud_list_for(dir.path(), device, vec![1, 2]).unwrap().len(), 2);
+        // and turning it off again applies to devices at once
+        save_devices_cloud(dir.path(), false).unwrap();
+        assert!(check_send(dir.path(), &cloud, device).is_err());
     }
 }

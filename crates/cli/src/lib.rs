@@ -182,6 +182,19 @@ impl InProcess {
         InProcess { app }
     }
 
+    /// Changing the device list on disk is only safe when no Onyx Studio is running: a running host keeps the list
+    /// in memory and would go on letting a removed device in (and write it back). Holds the one-host lock while
+    /// the change is made, so an app can't start halfway through.
+    fn no_host_running(&self) -> ApiResult<onyx_core::servermode::InstanceLock> {
+        onyx_core::servermode::InstanceLock::acquire(&self.app).map_err(|_| {
+            err(
+                "running-unreachable",
+                "Onyx Studio is running on this PC, but the onyx command couldn't reach it, so nothing was changed.",
+                Some("Run the command as the person who started Onyx Studio, or make the change in Onyx Studio's Settings > Devices."),
+            )
+        })
+    }
+
     fn host(&self) -> ApiResult<onyx_core::remote::RemoteHost> {
         struct Nothing;
         #[async_trait]
@@ -218,11 +231,13 @@ impl Backend for InProcess {
             }
             "list_devices" => to_val(&self.host()?.list_devices()),
             "remove_device" => {
+                let _lock = self.no_host_running()?;
                 let id = args["id"].as_str().unwrap_or_default();
                 self.host()?.remove_device(id)?;
                 Ok(Value::Null)
             }
             "set_device_manage" => {
+                let _lock = self.no_host_running()?;
                 let id = args["id"].as_str().unwrap_or_default();
                 self.host()?
                     .set_device_manage(id, args["canManage"].as_bool().unwrap_or(false))?;
@@ -740,6 +755,43 @@ mod tests {
             assert_eq!(e.code, "not-running");
             assert!(e.fix.unwrap().contains("onyx-studio --server"));
         }
+    }
+
+    #[tokio::test]
+    async fn without_reaching_the_app_the_device_list_is_not_changed_behind_its_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config").join("remote").join("devices.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"devices":[{"id":"a","name":"Old phone","keyHash":"x","createdAt":1,"lastSeen":1}]}"#,
+        )
+        .unwrap();
+        let b = InProcess::new(dir.path().to_path_buf());
+        // a running host (here: its lock) keeps the list in memory: a removal on disk would not stop the device
+        let running = onyx_core::servermode::InstanceLock::acquire(dir.path()).unwrap();
+        for c in [
+            Command::DevicesRemove { id: "a".into() },
+            Command::DevicesManage {
+                id: "a".into(),
+                on: true,
+            },
+        ] {
+            let e = execute(&b, &c, false).await.err().unwrap();
+            assert_eq!(e.code, "running-unreachable");
+        }
+        let d = execute(&b, &Command::DevicesList, true).await.unwrap();
+        assert_eq!(d.data[0]["id"], "a");
+        assert_eq!(d.data[0]["canManage"], false);
+        // with nothing running, the change is made on disk
+        drop(running);
+        execute(&b, &Command::DevicesRemove { id: "a".into() }, false)
+            .await
+            .unwrap();
+        let d = execute(&b, &Command::DevicesList, true).await.unwrap();
+        assert_eq!(d.data, json!([]));
+        // and the lock was let go again
+        assert!(onyx_core::servermode::InstanceLock::acquire(dir.path()).is_ok());
     }
 
     #[tokio::test]
