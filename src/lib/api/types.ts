@@ -96,6 +96,8 @@ export interface InstallStatus {
   version: string | null;
   path: string | null;
   doctorOk: boolean;
+  /** P29: this is the person's own Basalt, found on this PC. Onyx Studio never changes it. */
+  adopted?: boolean;
 }
 
 export interface DoctorGpu {
@@ -201,6 +203,10 @@ export interface DownloadItem {
   /** Moving average, bytes per second. */
   speedBps: number;
   etaSecs: number | null;
+  /** Which file of the pack is being fetched, from 1 (0 before the first starts). */
+  fileIndex: number;
+  /** How many files the pack has. */
+  fileCount: number;
   error: string | null;
   destDir: string;
 }
@@ -211,6 +217,12 @@ export interface LocalModel {
   path: string;
   size: number;
   catalogId: string | null;
+  /** P29: a model the person already had ("yours"): deleting it deletes their file. */
+  adopted?: boolean;
+  /** P29: what to call an added model that is not in the catalog. */
+  name?: string | null;
+  /** P29: true once the files matched the official pack. */
+  official?: boolean | null;
 }
 
 // ---- P7: fit and recommendations ----
@@ -222,12 +234,23 @@ export interface ContextLimit {
   fits: number;
 }
 
+/** How the chosen settings share graphics memory and RAM (bytes), plus a plain-words sentence. */
+export interface MemorySplit {
+  gpuModel: number;
+  ramModel: number;
+  conversation: number;
+  free: number;
+  sentence: string;
+}
+
 export interface Fit {
   badge: FitBadge;
   /** True when guessed from the file size (the model isn't downloaded yet). */
   estimate: boolean;
   why: string;
   largestContext: Record<string, ContextLimit>;
+  /** Memory split for the chosen settings; missing for estimates. */
+  split?: MemorySplit | null;
 }
 
 export type Goal = "chat" | "code" | "pictures" | "video" | "long-documents";
@@ -313,6 +336,19 @@ export interface Metrics {
   state: string;
 }
 
+/** One "Test my speed" result. */
+export interface SpeedResult {
+  /** RFC 3339 date. */
+  date: string;
+  model: string;
+  /** The settings preset in use ("Custom" when none matches). */
+  preset: string;
+  tokens: number;
+  seconds: number;
+  tokensPerSecond: number;
+  wordsPerSecond: number;
+}
+
 // ---- P10: chats and projects ----
 
 /** Where a model runs: `local`, `openai`, `anthropic`, `gemini`, `openrouter` or `compat:<id>`. */
@@ -347,6 +383,8 @@ export interface Message {
   model: ModelRef | null;
   stats: MessageStats | null;
   reasoning: string | null;
+  /** How long the model thought, in milliseconds. Missing on chats saved before it was recorded. */
+  reasoningMs?: number | null;
   createdAt: string;
 }
 
@@ -468,3 +506,89 @@ export interface FoundHost {
 }
 
 export type TransportMode = "local" | "remote";
+
+// ---- P18: app updates ----
+
+export type AppUpdateStatus = "upToDate" | "available" | "notSetUp" | "error";
+
+/** What a check for a newer Onyx Studio found. */
+export interface UpdateCheck {
+  status: AppUpdateStatus;
+  version: string | null;
+  /** Release notes ("What's new"). */
+  notes: string | null;
+  /** False on the .deb install, which cannot update itself: link to the release page instead. */
+  canInstall: boolean;
+  message: string | null;
+}
+
+export interface UpdateSettings {
+  /** Check for app updates automatically (on start and daily). */
+  autoCheck: boolean;
+}
+
+// ---- P17: Basalt updates ----
+
+export type UpdateStatus = "up-to-date" | "ready" | "not-tested";
+
+export interface UpdateState {
+  /** This PC runs Basalt itself (false on a client). */
+  applicable: boolean;
+  autoCheck: boolean;
+  current: string | null;
+  latest: string | null;
+  status: UpdateStatus;
+  notes: string | null;
+  notesUrl: string | null;
+  /** The older version kept for "Go back" (or the person's own Basalt). */
+  previous: string | null;
+  /** P29: the Basalt in use is the person's own; updates are installed beside it. */
+  adopted?: boolean;
+  lastChecked: number | null;
+  /** The new version was checked by Basalt's health check only; its first real start is watched. */
+  unverified: boolean;
+  /** That first start failed: offer to go back. */
+  startFailed: boolean;
+}
+
+export interface UpdateResult {
+  ok: boolean;
+  version: string;
+  message: string;
+  details: string[];
+}
+
+// ---- P29: use the Basalt and models already on this PC ----
+
+export interface BasaltCandidate {
+  dir: string;
+  exe: string;
+  via: "path" | "home" | "chosen";
+}
+
+export interface FoundModel {
+  id: string;
+  name: string;
+  files: string[];
+  size: number;
+  /** Set only for an exact match with the catalog. */
+  catalogId: string | null;
+}
+
+export interface ModelFolderFound {
+  folder: string;
+  models: FoundModel[];
+}
+
+export interface ScanResult {
+  basalt: BasaltCandidate[];
+  modelFolders: ModelFolderFound[];
+  incomplete: boolean;
+}
+
+export type AdoptOutcome =
+  | { kind: "adopted"; version: string; path: string }
+  | { kind: "out-of-range"; version: string; older: boolean }
+  | { kind: "needs-parts"; version: string; missing: string[]; path: string }
+  | { kind: "not-ready"; version: string; problem: string }
+  | { kind: "not-usable"; message: string };

@@ -4,6 +4,7 @@ mod commands;
 mod events;
 mod power_os;
 mod state;
+mod updates;
 
 use onyx_core::chats::ChatService;
 use onyx_core::download::DownloadManager;
@@ -19,12 +20,20 @@ use tauri::{Manager, RunEvent, WindowEvent};
 
 /// Starts the Onyx Studio desktop app.
 pub fn run() {
+    // P27: the Windows uninstaller runs this program once to remove what the user ticked, then exits.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = onyx_core::uninstall::run_from_args(&args) {
+        std::process::exit(code);
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             power_os::show_main(app)
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // P18: app updates from GitHub releases (see updates.rs).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::UpdateState::default())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -33,6 +42,10 @@ pub fn run() {
             let hidden = std::env::args().any(|a| a == "--hidden");
             let handle = app.handle().clone();
             let locations = default_locations()?;
+            // P27: keep the uninstaller's list of folders current (also for installs from before it existed).
+            if let Ok(chosen) = onyx_core::paths::load_locations() {
+                onyx_core::paths::sync_uninstall_ini(&chosen);
+            }
             let bus = EventBus::default();
             app.manage(bus.clone());
             let downloads = DownloadManager::new(
@@ -103,6 +116,15 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let _ = downloads.resume_pending();
             });
+            // Look for a newer Basalt once a day (GitHub only; the setting can turn it off).
+            let update_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                loop {
+                    commands::daily_update_check(&update_handle).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
+                }
+            });
             power_os::setup(app, hidden)?;
             if hidden {
                 // Started by the computer: get the AI ready, loading the model only when it is first used.
@@ -125,6 +147,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
             commands::get_locations,
+            commands::get_install_dir,
             commands::set_locations,
             commands::get_setup_state,
             commands::save_setup_state,
@@ -136,6 +159,11 @@ pub fn run() {
             commands::list_drives,
             commands::install_basalt,
             commands::get_install_status,
+            commands::get_basalt_update_state,
+            commands::check_basalt_update,
+            commands::set_basalt_auto_check,
+            commands::update_basalt,
+            commands::rollback_basalt,
             commands::run_doctor,
             commands::install_ffmpeg,
             commands::get_ffmpeg_status,
@@ -152,7 +180,18 @@ pub fn run() {
             commands::list_downloads,
             commands::list_local_models,
             commands::delete_model,
+            commands::scan_existing,
+            commands::cancel_scan,
+            commands::inspect_engine_folder,
+            commands::adopt_basalt,
+            commands::repair_adopted_basalt,
+            commands::scan_models_folder,
+            commands::adopt_models,
+            commands::check_official_model,
             commands::move_models_folder,
+            commands::cancel_move_models,
+            commands::run_speed_test,
+            commands::get_speed_history,
             commands::get_fit,
             commands::recommend,
             commands::start_server,
@@ -195,6 +234,13 @@ pub fn run() {
             commands::find_hosts,
             commands::remote_call,
             commands::remote_events,
+            // P18: app updates
+            updates::check_for_update,
+            updates::download_update,
+            updates::restart_to_update,
+            updates::open_release_page,
+            updates::get_update_settings,
+            updates::save_update_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Onyx Studio");

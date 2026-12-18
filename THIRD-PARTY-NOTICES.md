@@ -33,6 +33,8 @@ The main ones, added with the scaffold:
 | --- | --- | --- | --- |
 | Rust crates and npm packages (MIT/Apache-2.0): Tauri 2 and its plugins, React 19, React Router 7, Vite, Tailwind CSS 4, Vitest, Testing Library, TypeScript, ESLint, typescript-eslint, serde, thiserror, directories, tempfile | Their respective authors (listed in each package) | MIT or Apache-2.0 | Built into the app or used only while building it |
 
+Added with app updates: `tauri-plugin-updater` (Tauri's updater, MIT or Apache-2.0; checks GitHub releases for new versions, verifies each update's signature before installing). The SignPath submit action runs only in release builds and is not part of the app.
+
 Added with the install engine (hardware check, Basalt download, Python and FFmpeg setup):
 
 | Component | Publisher | Licence | How Onyx Studio gets it |

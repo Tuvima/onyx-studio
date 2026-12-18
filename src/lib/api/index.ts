@@ -31,6 +31,10 @@ import type {
   Goal,
   HardwareReport,
   InstallStatus,
+  AdoptOutcome,
+  BasaltCandidate,
+  FoundModel,
+  ScanResult,
   LinkInspection,
   LocalModel,
   Metrics,
@@ -41,6 +45,11 @@ import type {
   ServerStatus,
   Settings,
   Sources,
+  UpdateCheck,
+  UpdateSettings,
+  UpdateResult,
+  UpdateState,
+  SpeedResult,
 } from "./types";
 
 export type * from "./types";
@@ -50,6 +59,12 @@ export type * from "./types";
 /** Commands that always run on this device, even when it uses another PC. */
 const LOCAL_ONLY = new Set([
   "get_app_info",
+  "check_for_update",
+  "download_update",
+  "restart_to_update",
+  "open_release_page",
+  "get_update_settings",
+  "save_update_settings",
   "get_hardware_report",
   "list_drives",
   "get_role",
@@ -67,12 +82,27 @@ const LOCAL_ONLY = new Set([
   "remote_call",
   "remote_events",
   "get_locations",
+  "get_install_dir",
   "set_locations",
+  "get_basalt_update_state",
+  "check_basalt_update",
+  "set_basalt_auto_check",
+  "update_basalt",
+  "rollback_basalt",
   "get_setup_state",
   "save_setup_state",
   "pick_folder",
   "open_folder",
   "open_logs_folder",
+  "cancel_move_models",
+  "scan_existing",
+  "cancel_scan",
+  "inspect_engine_folder",
+  "adopt_basalt",
+  "repair_adopted_basalt",
+  "scan_models_folder",
+  "adopt_models",
+  "check_official_model",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -257,6 +287,81 @@ export async function runDoctor(): Promise<DoctorReport> {
     return referenceDoctorReport;
   }
   return invoke<DoctorReport>("run_doctor");
+}
+
+// ---- P17: Basalt updates ----
+
+let browserUpdate: UpdateState = {
+  applicable: true,
+  autoCheck: true,
+  current: "0.8.0",
+  latest: "0.8.1",
+  status: "ready",
+  notes: "Faster replies with long conversations, and fixes for image answers.",
+  notesUrl: "https://github.com/jesdga95/basalt/releases/tag/v0.8.1",
+  previous: null,
+  lastChecked: null,
+  unverified: false,
+  startFailed: false,
+};
+
+/** What is known about Basalt updates, without going online. Maps to `get_basalt_update_state`. */
+export async function getBasaltUpdateState(): Promise<UpdateState> {
+  if (!isTauri()) {
+    return browserUpdate;
+  }
+  return invoke<UpdateState>("get_basalt_update_state");
+}
+
+/** Looks on GitHub for a newer signed Basalt release. Maps to `check_basalt_update`. */
+export async function checkBasaltUpdate(): Promise<UpdateState> {
+  if (!isTauri()) {
+    return browserUpdate;
+  }
+  return invoke<UpdateState>("check_basalt_update");
+}
+
+/** Turns the daily automatic check on or off. Maps to `set_basalt_auto_check`. */
+export async function setBasaltAutoCheck(enabled: boolean): Promise<UpdateState> {
+  if (!isTauri()) {
+    browserUpdate = { ...browserUpdate, autoCheck: enabled };
+    return browserUpdate;
+  }
+  return invoke<UpdateState>("set_basalt_auto_check", { enabled });
+}
+
+/**
+ * Installs the latest Basalt beside the current one and switches when it works (progress arrives
+ * through `onProgress` with job `update`). A failure is a result with `ok: false`, not an exception.
+ * Maps to `update_basalt`.
+ */
+export async function updateBasalt(allowUntested = false): Promise<UpdateResult> {
+  if (!isTauri()) {
+    const from = browserUpdate.current ?? "0.8.0";
+    const to = browserUpdate.latest ?? from;
+    browserUpdate = { ...browserUpdate, current: to, previous: from, status: "up-to-date" };
+    return { ok: true, version: to, message: `Updated to v${to}.`, details: [] };
+  }
+  return invoke<UpdateResult>("update_basalt", { allowUntested });
+}
+
+/** Goes back to the previous Basalt version that was kept. Maps to `rollback_basalt`. */
+export async function rollbackBasalt(): Promise<UpdateResult> {
+  if (!isTauri()) {
+    const back = browserUpdate.previous ?? "0.8.0";
+    const was = browserUpdate.current ?? back;
+    browserUpdate = { ...browserUpdate, current: back, previous: null, latest: was, status: "ready" };
+    return { ok: true, version: back, message: `Went back to v${back}.`, details: [] };
+  }
+  return invoke<UpdateResult>("rollback_basalt");
+}
+
+/** Subscribes to update state changes (`onyx://update`). Returns an unsubscribe function. */
+export async function onUpdateState(handler: (s: UpdateState) => void): Promise<() => void> {
+  if (!isTauri()) {
+    return () => {};
+  }
+  return listen<UpdateState>("onyx://update", (event) => handler(event.payload));
 }
 
 // ---- P13: FFmpeg ----
@@ -454,6 +559,8 @@ export async function startDownload(modelId: string, packFile: string): Promise<
       state: "downloading",
       speedBps: 85_000_000,
       etaSecs: 230,
+      fileIndex: 1,
+      fileCount: p.parts.length || 1,
       error: null,
       destDir: `E:\\Onyx Models\\${model.repo.split("/")[1]}`,
     };
@@ -523,7 +630,7 @@ export async function listLocalModels(): Promise<LocalModel[]> {
 }
 
 /** Deletes a downloaded model. Maps to `delete_model`. */
-export async function deleteModel(id: string): Promise<void> {
+export async function deleteModel(id: string, confirmed = false): Promise<void> {
   if (!isTauri()) {
     const i = browserLocalModels.findIndex((m) => m.id === id);
     if (i >= 0) {
@@ -531,7 +638,7 @@ export async function deleteModel(id: string): Promise<void> {
     }
     return;
   }
-  return invoke<void>("delete_model", { id });
+  return invoke<void>("delete_model", { id, confirmed });
 }
 
 /** Moves the models folder (progress arrives as job `move-models` on `onProgress`). Maps to `move_models_folder`. */
@@ -540,6 +647,14 @@ export async function moveModelsFolder(newFolder: string): Promise<void> {
     return;
   }
   return invoke<void>("move_models_folder", { newFolder });
+}
+
+/** Stops a running models-folder move; copies made so far are removed. Maps to `cancel_move_models`. */
+export async function cancelMoveModels(): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  return invoke<void>("cancel_move_models");
 }
 
 // ---- P7: fit and recommendations ----
@@ -702,6 +817,14 @@ export async function previewSettings(settings: Settings, modelId?: string): Pro
   if (!isTauri()) {
     const tight = settings.simple.conversationLength === "longest" && !settings.simple.saveMemory;
     return {
+      split: {
+        gpuModel: 12_966_319_260,
+        ramModel: 8_566_565_376,
+        conversation: 123_153_408,
+        free: 3_976_888_164,
+        sentence:
+          "On your 17.1 GB graphics card the model uses 13.0 GB and the conversation memory 0.1 GB, leaving 4.0 GB free. Another 8.6 GB of the model sits in RAM.",
+      },
       badge: tight ? "wont-run" : "ram-help",
       estimate: false,
       why: tight
@@ -794,6 +917,37 @@ export async function getMetrics(): Promise<Metrics> {
     return referenceMetrics;
   }
   return invoke<Metrics>("get_metrics");
+}
+
+// ---- P20: Test my speed (local model only) ----
+
+const browserSpeedHistory: SpeedResult[] = [];
+
+/** Runs the fixed speed test on the local model and keeps the result. Maps to `run_speed_test`. */
+export async function runSpeedTest(): Promise<SpeedResult> {
+  if (!isTauri()) {
+    const result: SpeedResult = {
+      date: new Date().toISOString(),
+      model: "Qwen4-35B-A3B",
+      preset: "Recommended",
+      tokens: 300,
+      seconds: 1.48,
+      tokensPerSecond: 202.7,
+      wordsPerSecond: 152,
+    };
+    browserSpeedHistory.unshift(result);
+    browserSpeedHistory.length = Math.min(browserSpeedHistory.length, 5);
+    return result;
+  }
+  return invoke<SpeedResult>("run_speed_test");
+}
+
+/** The last five speed tests, newest first. Maps to `get_speed_history`. */
+export async function getSpeedHistory(): Promise<SpeedResult[]> {
+  if (!isTauri()) {
+    return [...browserSpeedHistory];
+  }
+  return invoke<SpeedResult[]>("get_speed_history");
 }
 
 // ---- P10: chats and projects (the browser preview keeps them in memory) ----
@@ -1198,6 +1352,12 @@ export async function getLocations(): Promise<Locations> {
   return invoke<Locations>("get_locations");
 }
 
+/** The folder Onyx Studio was installed in, when everything defaults to living there (Windows). Maps to `get_install_dir`. */
+export async function getInstallDir(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>("get_install_dir");
+}
+
 /** Creates the Basalt and models folders and remembers them. Maps to `set_locations`. */
 export async function setLocations(basalt: string, models: string): Promise<Locations> {
   if (!isTauri()) {
@@ -1245,4 +1405,109 @@ export async function openFolder(path: string): Promise<void> {
 export async function openLogsFolder(): Promise<void> {
   if (!isTauri()) throw { code: "preview", message: "In the app this opens the logs folder.", fix: null };
   await invoke<void>("open_logs_folder");
+}
+
+// ---- P18: app updates (always about this device's own app, never the host's) ----
+
+/** Where people download a new version by hand. */
+export const RELEASES_PAGE = "https://github.com/Tuvima/onyx-studio/releases/latest";
+
+/** Looks for a newer Onyx Studio. Maps to `check_for_update`. Never throws: a failed check is a quiet `error` result. */
+export async function checkForUpdate(): Promise<UpdateCheck> {
+  if (!isTauri()) {
+    return { status: "upToDate", version: null, notes: null, canInstall: false, message: null };
+  }
+  try {
+    return await invoke<UpdateCheck>("check_for_update");
+  } catch {
+    return { status: "error", version: null, notes: null, canInstall: false, message: "Couldn't check for updates. Try again later." };
+  }
+}
+
+/** Downloads the update found by the last check, in the background. Maps to `download_update`. */
+export async function downloadUpdate(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("download_update");
+}
+
+/** Installs the downloaded update and restarts the app. Maps to `restart_to_update`. */
+export async function restartToUpdate(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("restart_to_update");
+}
+
+/** Opens the releases page in the browser. Maps to `open_release_page`. */
+export async function openReleasePage(): Promise<void> {
+  if (!isTauri()) {
+    window.open(RELEASES_PAGE, "_blank", "noopener");
+    return;
+  }
+  return invoke<void>("open_release_page");
+}
+
+let browserUpdateSettings: UpdateSettings = { autoCheck: true };
+
+/** Whether to check for app updates automatically. Maps to `get_update_settings`. */
+export async function getUpdateSettings(): Promise<UpdateSettings> {
+  if (!isTauri()) return browserUpdateSettings;
+  return invoke<UpdateSettings>("get_update_settings");
+}
+
+/** Saves the automatic-update-check choice. Maps to `save_update_settings`. */
+export async function saveUpdateSettings(settings: UpdateSettings): Promise<void> {
+  if (!isTauri()) {
+    browserUpdateSettings = settings;
+    return;
+  }
+  return invoke<void>("save_update_settings", { settings });
+}
+
+// ---- P29: use the Basalt and models already on this PC ----
+
+/** Looks (without running anything) for a Basalt and for model packs already here. Maps to `scan_existing`. */
+export async function scanExisting(extra: string[] = []): Promise<ScanResult> {
+  if (!isTauri()) return { basalt: [], modelFolders: [], incomplete: false };
+  return invoke<ScanResult>("scan_existing", { extra });
+}
+
+/** Stops a scan that is running. Maps to `cancel_scan`. */
+export async function cancelScan(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("cancel_scan");
+}
+
+/** Does this folder already hold a Basalt Onyx Studio could use? Runs nothing. Maps to `inspect_engine_folder`. */
+export async function inspectEngineFolder(folder: string): Promise<BasaltCandidate | null> {
+  if (!isTauri()) return null;
+  return invoke<BasaltCandidate | null>("inspect_engine_folder", { folder });
+}
+
+/** "Use it": checks that Basalt and uses it as it is. Maps to `adopt_basalt`. */
+export async function adoptBasalt(path: string): Promise<AdoptOutcome> {
+  if (!isTauri()) return { kind: "adopted", version: "0.8.0", path };
+  return invoke<AdoptOutcome>("adopt_basalt", { path });
+}
+
+/** "Add them": adds the missing parts into the person's Basalt folder. `consent` must be true. Maps to `repair_adopted_basalt`. */
+export async function repairAdoptedBasalt(path: string, consent: boolean): Promise<AdoptOutcome> {
+  if (!isTauri()) return { kind: "adopted", version: "0.8.0", path };
+  return invoke<AdoptOutcome>("repair_adopted_basalt", { path, consent });
+}
+
+/** Model packs in a folder the person chose. Maps to `scan_models_folder`. */
+export async function scanModelsFolder(folder: string): Promise<FoundModel[]> {
+  if (!isTauri()) return [];
+  return invoke<FoundModel[]>("scan_models_folder", { folder });
+}
+
+/** Uses the packs in a folder where they are (nothing is copied). Maps to `adopt_models`. */
+export async function adoptModels(folder: string, ids?: string[]): Promise<unknown[]> {
+  if (!isTauri()) return [];
+  return invoke<unknown[]>("adopt_models", { folder, ids });
+}
+
+/** Checks an added model against the official pack (reads the whole file; takes a while). Maps to `check_official_model`. */
+export async function checkOfficialModel(id: string): Promise<boolean | null> {
+  if (!isTauri()) return null;
+  return invoke<boolean | null>("check_official_model", { id });
 }

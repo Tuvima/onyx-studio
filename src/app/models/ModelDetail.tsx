@@ -1,0 +1,234 @@
+import { useState } from "react";
+import { ArrowLeft, Check, ChevronDown, Cpu, HardDrive, MemoryStick, MoreHorizontal, Pause } from "lucide-react";
+import type { DriveInfo, HardwareReport } from "../../lib/api";
+import { Badge, Button, Menu, Progress, Select, cx, downloadDetails, formatBytes } from "../../components";
+import { ABILITY_LABELS, FIT_LABELS, SOURCE_LABELS } from "./modelRows";
+import type { ModelRow } from "./modelRows";
+
+const FIT_TONE = { "fits-gpu": "ok", "ram-help": "warn", "wont-run": "error" } as const;
+
+/** A letter tile from the maker's initial (no logos). */
+export function Monogram({ name, big, best }: { name: string; big?: boolean; best?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cx(
+        "flex shrink-0 items-center justify-center rounded-xl bg-stone-800 font-semibold text-stone-50",
+        big ? "size-14 text-2xl" : "size-10 text-base",
+        best && "ring-1 ring-ember-500",
+      )}
+    >
+      {(name.trim()[0] ?? "?").toUpperCase()}
+    </span>
+  );
+}
+
+/** "35B" from a name such as "Qwen4 (35B)" or an id such as "Qwen4-35B-A3B". */
+export function parametersOf(row: ModelRow): string | null {
+  const m = /(\d+(?:\.\d+)?)\s*B\b/i.exec(`${row.name} ${row.id}`);
+  return m ? `${m[1]}B parameters` : null;
+}
+
+function PcChips({ report, drive }: { report: HardwareReport | undefined; drive: DriveInfo | undefined }) {
+  const gpu = report?.gpus[0];
+  const gb = (b: number) => `${Math.round(b / 1024 ** 3)} GB`;
+  const chips = [
+    gpu ? { Icon: Cpu, text: `${gpu.name.replace(/^NVIDIA (GeForce )?/, "")} · ${Math.round(gpu.vramMib / 1024)} GB` } : null,
+    report ? { Icon: MemoryStick, text: `RAM ${gb(report.ram.totalBytes)} · ${gb(report.ram.availableBytes)} free` } : null,
+    drive ? { Icon: HardDrive, text: `Models drive · ${formatBytes(drive.freeBytes)} free` } : null,
+  ].filter((c): c is NonNullable<typeof c> => c !== null);
+  if (chips.length === 0) return null;
+  return (
+    <ul aria-label="This PC" className="m-0 flex list-none flex-wrap gap-2 p-0">
+      {chips.map(({ Icon, text }) => (
+        <li key={text} className="inline-flex items-center gap-1.5 rounded-full border border-stone-800 px-3 py-1 text-xs text-text-secondary">
+          <Icon size={13} aria-hidden="true" />
+          {text}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export interface DetailProps {
+  row: ModelRow;
+  report: HardwareReport | undefined;
+  drive: DriveInfo | undefined;
+  /** The pack (file name) chosen in the version select. */
+  packFile: string | null;
+  onPack: (file: string) => void;
+  busy: boolean;
+  onDownload: () => void;
+  onPause: () => void;
+  onCancel: () => void;
+  onStartChat: () => void;
+  onDelete: () => void;
+  onOpenFolder: () => void;
+  /** Present below 900 px, where the detail is its own view. */
+  onBack?: () => void;
+}
+
+/** The right-hand pane: this PC, the model, the download card, what it can do, technical details. */
+export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack }: DetailProps) {
+  const [tech, setTech] = useState(false);
+  const packs = r.catalog?.packs ?? [];
+  const pack = packs.find((p) => p.file === packFile) ?? packs[0];
+  const params = parametersOf(r);
+  const downloading = r.state === "downloading" || r.state === "paused";
+  const dl = r.download;
+
+  return (
+    <article aria-label={r.name} className="flex min-w-0 flex-col gap-5 p-5 md:p-7">
+      {onBack ? (
+        <div className="min-[900px]:hidden">
+          <Button variant="ghost" size="sm" onClick={onBack} leading={<ArrowLeft size={14} aria-hidden="true" />}>
+            Back
+          </Button>
+        </div>
+      ) : null}
+      <PcChips report={report} drive={drive} />
+
+      <header className="flex items-center gap-4">
+        <Monogram name={r.maker || r.name} big best={r.best} />
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="flex flex-wrap items-center gap-2">
+            <h2 className="m-0 text-2xl font-semibold text-stone-50">{r.name}</h2>
+            {r.best ? <Badge tone="ember">Best fit for this PC</Badge> : null}
+          </span>
+          <span className="text-[13px] text-text-secondary">{[r.maker, params].filter(Boolean).join(" · ")}</span>
+        </div>
+      </header>
+
+      <section aria-label="Download" className="flex flex-col gap-3.5 rounded-xl border border-stone-850 bg-stone-900 p-4">
+        {r.catalog && packs.length > 0 && !r.local && !downloading ? (
+          <Select
+            label="Version"
+            value={pack?.file ?? ""}
+            onChange={onPack}
+            options={packs.map((p) => ({ value: p.file, label: `${p.quant} · ${formatBytes(p.totalSize)}` }))}
+          />
+        ) : null}
+
+        {r.fit ? (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Badge tone={FIT_TONE[r.fit]} icon={r.fit === "wont-run" ? <span aria-hidden="true">✕</span> : <Check size={12} aria-hidden="true" />}>
+              {FIT_LABELS[r.fit]}
+            </Badge>
+            {r.fitWhy ? <span className="min-w-0 flex-1 text-[13px] text-text-secondary">{r.fitWhy}</span> : null}
+          </div>
+        ) : (
+          <span className="text-[13px] text-text-secondary">Checking how it runs on this PC…</span>
+        )}
+
+        {downloading && dl ? (
+          <div className="flex flex-col gap-2">
+            <Progress value={r.percent} label={`Downloading ${r.name}`} />
+            <span className="text-[13px] text-stone-200">{downloadDetails(dl)}</span>
+            <span className="text-xs text-text-secondary">Keeps going in the background, even if you close this window.</span>
+            <div className="flex flex-wrap gap-2.5">
+              {r.state === "downloading" ? (
+                <Button variant="ghost" aria-label={`Pause downloading ${r.name}`} onClick={onPause} leading={<Pause size={14} aria-hidden="true" />}>
+                  Pause
+                </Button>
+              ) : (
+                <Button variant="primary" disabled={busy} aria-label={`Resume downloading ${r.name}`} onClick={onDownload}>
+                  Resume
+                </Button>
+              )}
+              <Button variant="ghost" aria-label={`Cancel downloading ${r.name}`} onClick={onCancel}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : r.state === "failed" ? (
+          <div className="flex flex-col gap-2">
+            <span className="text-[13px] text-error">{r.error ?? "The download stopped."}</span>
+            <div>
+              <Button variant="primary" disabled={busy} aria-label={`Try downloading ${r.name} again`} onClick={onDownload}>
+                Try again
+              </Button>
+            </div>
+          </div>
+        ) : r.local ? (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button variant="primary" size="lg" disabled={busy} aria-label={`Start chat with ${r.name}`} onClick={onStartChat}>
+              {r.state === "loaded" ? "Open chat" : "Start chat"}
+            </Button>
+            <span className="text-[13px] text-text-secondary">{formatBytes(r.local.size)} on this PC</span>
+            <Menu
+              label={<MoreHorizontal size={18} aria-hidden="true" />}
+              ariaLabel={`More for ${r.name}`}
+              align="right"
+              triggerClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-stone-700 bg-transparent text-stone-200 hover:bg-stone-850"
+              items={[
+                { id: "folder", label: "Open folder", onSelect: onOpenFolder },
+                { id: "delete", label: "Delete", danger: true, onSelect: onDelete },
+              ]}
+              className="ml-auto"
+            />
+          </div>
+        ) : (
+          <div>
+            <Button variant="primary" size="lg" disabled={busy || !pack} aria-label={`Download ${r.name}`} onClick={onDownload}>
+              {pack ? `Download ${formatBytes(pack.totalSize)}` : "Download"}
+            </Button>
+          </div>
+        )}
+      </section>
+
+      <section aria-label="What it can do" className="flex flex-col gap-2.5">
+        <h3 className="m-0 text-base font-semibold text-stone-50">What it can do</h3>
+        {r.catalog?.description ? <p className="m-0 leading-relaxed text-stone-200">{r.catalog.description}</p> : null}
+        <ul aria-label="Abilities" className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+          {r.abilities.map((a) => (
+            <li key={a} className="rounded-full bg-stone-850 px-2.5 py-0.5 text-xs text-stone-200">
+              {ABILITY_LABELS[a]}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section aria-label="Technical details" className="flex flex-col gap-2">
+        <button
+          type="button"
+          aria-expanded={tech}
+          onClick={() => setTech(!tech)}
+          className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 self-start border-0 bg-transparent p-0 text-text-secondary hover:text-stone-50"
+        >
+          <ChevronDown size={14} aria-hidden="true" className={cx("transition-transform", !tech && "-rotate-90")} />
+          Technical details
+        </button>
+        {tech ? (
+          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+            <dt className="text-text-secondary">Source</dt>
+            <dd className="m-0 text-stone-50">{SOURCE_LABELS[r.source]}</dd>
+            {r.catalog ? (
+              <>
+                <dt className="text-text-secondary">Repository</dt>
+                <dd className="m-0 break-all text-stone-50">{r.catalog.repo}</dd>
+                <dt className="text-text-secondary">Kind</dt>
+                <dd className="m-0 text-stone-50">{r.catalog.kind === "moe" ? "Mixture of experts" : "Dense"}</dd>
+                <dt className="text-text-secondary">Longest conversation</dt>
+                <dd className="m-0 text-stone-50">{r.catalog.maxContext.toLocaleString("en-US")} tokens</dd>
+              </>
+            ) : null}
+            {pack ? (
+              <>
+                <dt className="text-text-secondary">Version</dt>
+                <dd className="m-0 text-stone-50">
+                  {pack.quant} · {pack.parts.length} {pack.parts.length === 1 ? "file" : "files"}
+                </dd>
+              </>
+            ) : null}
+            {r.local ? (
+              <>
+                <dt className="text-text-secondary">On this PC</dt>
+                <dd className="m-0 break-all text-stone-50">{r.local.path}</dd>
+              </>
+            ) : null}
+          </dl>
+        ) : null}
+      </section>
+    </article>
+  );
+}

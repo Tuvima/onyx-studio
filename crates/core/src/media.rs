@@ -2,21 +2,51 @@
 
 use crate::error::{OnyxError, Result};
 use crate::release::{download_with, http_client};
-use crate::runtime::parse_sha256_file;
 use crate::ProgressFn;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// The public FFmpeg build releases Onyx Studio reads (BtbN's LGPL shared builds).
-///
-/// TODO(security review M6): this still follows the moving `latest` tag and trusts the `checksums.sha256` that
-/// sits next to the zip, so the check only catches damage, not a swapped release. Pin one dated
-/// `autobuild-YYYY-MM-DD-HH-MM` tag with its exact `win64-lgpl-shared-8.x` and `winarm64` asset names and
-/// SHA-256 values, as `UV_SHA256` does for uv. It could not be done from the review machine: the release list
-/// (API and web) was blocked there, so no dated tag name could be found. The project now lives at
-/// github.com/FFmpeg-Builds/FFmpeg-Builds (the BtbN address redirects).
-pub const FFMPEG_RELEASE_API: &str =
-    "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest";
+/// The one FFmpeg release Onyx Studio downloads: BtbN's dated `autobuild` tag, LGPL shared build (FFmpeg 8.1,
+/// avformat 62). Downloaded by direct address and checked against the SHA-256 and size pinned below, so a
+/// swapped or moving release is refused (security review M6). To update, change the tag, names, sizes and hashes together.
+pub const FFMPEG_TAG: &str = "autobuild-2026-11-30-12-45";
+
+/// A pinned FFmpeg download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinnedFfmpeg {
+    pub name: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+pub const FFMPEG_WIN64: PinnedFfmpeg = PinnedFfmpeg {
+    name: "ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip",
+    size: 81_589_449,
+    sha256: "ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e",
+};
+
+pub const FFMPEG_WINARM64: PinnedFfmpeg = PinnedFfmpeg {
+    name: "ffmpeg-n8.1.3-1018-g945159fc5b-winarm64-lgpl-shared-8.1.zip",
+    size: 56_967_528,
+    sha256: "dde12c5d3b03a9c1d6aa1084fd792f3071da7009b4b518e51c34e5cddaaee503",
+};
+
+/// Where the pinned builds are downloaded from.
+pub const FFMPEG_DOWNLOAD_BASE: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/download";
+
+/// The pinned download for a Windows architecture name (`win64` or `winarm64`).
+pub fn pinned_ffmpeg(arch: &str) -> Option<PinnedFfmpeg> {
+    match arch {
+        "win64" => Some(FFMPEG_WIN64),
+        "winarm64" => Some(FFMPEG_WINARM64),
+        _ => None,
+    }
+}
+
+/// Direct download address of a pinned build under `base`.
+pub fn ffmpeg_url(base: &str, pin: &PinnedFfmpeg) -> String {
+    format!("{base}/{FFMPEG_TAG}/{}", pin.name)
+}
 
 /// Where the libraries were found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,7 +207,8 @@ pub fn get_ffmpeg_status(basalt_dir: &Path) -> FfmpegStatus {
         decide_status(
             onyx,
             system,
-            "Turn on video in setup and Onyx Studio will download FFmpeg for you.".into(),
+            "Attach a video in a chat and Onyx Studio will offer to download FFmpeg for you."
+                .into(),
         )
     } else if cfg!(target_os = "linux") {
         let ld = std::process::Command::new("ldconfig")
@@ -199,67 +230,6 @@ pub fn get_ffmpeg_status(basalt_dir: &Path) -> FfmpegStatus {
 }
 
 // ---------- Windows download ----------
-
-/// True when `name` matches a pattern with `*` wildcards.
-pub fn glob_match(pattern: &str, name: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == name;
-    }
-    let mut rest = name;
-    for (i, part) in parts.iter().enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        if i == 0 {
-            match rest.strip_prefix(part) {
-                Some(r) => rest = r,
-                None => return false,
-            }
-        } else if i == parts.len() - 1 {
-            return rest.ends_with(part);
-        } else {
-            match rest.find(part) {
-                Some(pos) => rest = &rest[pos + part.len()..],
-                None => return false,
-            }
-        }
-    }
-    true
-}
-
-#[derive(Deserialize)]
-struct GhAsset {
-    name: String,
-    browser_download_url: String,
-    size: u64,
-}
-
-#[derive(Deserialize)]
-struct GhRelease {
-    assets: Vec<GhAsset>,
-}
-
-/// The FFmpeg build chosen from a release's asset list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FfmpegAsset {
-    pub name: String,
-    pub url: String,
-    pub size: u64,
-}
-
-fn pick_ffmpeg_asset(assets: &[(String, String, u64)], arch: &str) -> Option<FfmpegAsset> {
-    let pattern = format!("ffmpeg-n8*-latest-{arch}-lgpl-shared-8*.zip");
-    assets
-        .iter()
-        .filter(|(n, _, _)| glob_match(&pattern, n))
-        .max_by(|a, b| a.0.cmp(&b.0))
-        .map(|(name, url, size)| FfmpegAsset {
-            name: name.clone(),
-            url: url.clone(),
-            size: *size,
-        })
-}
 
 /// FFmpeg's own library names: `^(av|sw|postproc)[A-Za-z0-9_.-]*\.dll$`, no path characters.
 fn is_ffmpeg_dll_name(file: &str) -> bool {
@@ -304,8 +274,8 @@ pub fn extract_dlls(zip_path: &Path, dest_bin: &Path) -> Result<Vec<String>> {
     Ok(written)
 }
 
-/// Windows: downloads FFmpeg's LGPL shared build, checks it against the release's `checksums.sha256`,
-/// and puts only the DLLs next to `basalt.exe`. Only call this when the user turns on video.
+/// Windows: downloads the pinned FFmpeg LGPL shared build, checks its size and SHA-256, and puts only
+/// the DLLs next to `basalt.exe`. Only call this when the user turns on video.
 pub async fn install_ffmpeg(basalt_dir: &Path, progress: ProgressFn<'_>) -> Result<FfmpegStatus> {
     if !cfg!(windows) {
         let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -321,7 +291,7 @@ pub async fn install_ffmpeg(basalt_dir: &Path, progress: ProgressFn<'_>) -> Resu
     };
     install_ffmpeg_from(
         &http_client()?,
-        FFMPEG_RELEASE_API,
+        FFMPEG_DOWNLOAD_BASE,
         arch,
         basalt_dir,
         progress,
@@ -329,55 +299,46 @@ pub async fn install_ffmpeg(basalt_dir: &Path, progress: ProgressFn<'_>) -> Resu
     .await
 }
 
-/// [`install_ffmpeg`] against a chosen release address (tests use a local server).
+/// [`install_ffmpeg`] against a chosen download base (tests use a local server and their own pin).
 pub async fn install_ffmpeg_from(
     client: &reqwest::Client,
-    api_url: &str,
+    base: &str,
     arch: &str,
     basalt_dir: &Path,
     progress: ProgressFn<'_>,
 ) -> Result<FfmpegStatus> {
-    let gh: GhRelease = client
-        .get(api_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let list: Vec<(String, String, u64)> = gh
-        .assets
-        .iter()
-        .map(|a| (a.name.clone(), a.browser_download_url.clone(), a.size))
-        .collect();
-    let asset = pick_ffmpeg_asset(&list, arch)
-        .ok_or_else(|| OnyxError::Network("no FFmpeg 8 build was found to download".into()))?;
-    let sums_url = list
-        .iter()
-        .find(|(n, _, _)| n == "checksums.sha256")
-        .map(|(_, u, _)| u.clone())
-        .ok_or(OnyxError::Damaged)?;
-    let sums = client
-        .get(sums_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let hash = parse_sha256_file(&sums, Some(&asset.name)).ok_or(OnyxError::Damaged)?;
+    let pin = pinned_ffmpeg(arch).ok_or_else(|| {
+        OnyxError::Unsupported("There is no FFmpeg build for this computer.".into())
+    })?;
+    install_pinned(client, &ffmpeg_url(base, &pin), &pin, basalt_dir, progress).await
+}
+
+/// Downloads `url`, checks it against `pin`, and unpacks the DLLs.
+pub async fn install_pinned(
+    client: &reqwest::Client,
+    url: &str,
+    pin: &PinnedFfmpeg,
+    basalt_dir: &Path,
+    progress: ProgressFn<'_>,
+) -> Result<FfmpegStatus> {
     let tmp = basalt_dir.join(".ffmpeg-download");
     std::fs::create_dir_all(&tmp)?;
-    let zip_path = tmp.join(&asset.name);
-    download_with(
+    let zip_path = tmp.join(pin.name);
+    let result = download_with(
         client,
-        &asset.url,
+        url,
         &zip_path,
-        Some(asset.size),
-        &hash,
+        Some(pin.size),
+        pin.sha256,
         progress,
         "ffmpeg",
         "Downloading FFmpeg for video",
     )
-    .await?;
+    .await;
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
     extract_dlls(&zip_path, &basalt_dir.join("bin"))?;
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(get_ffmpeg_status(basalt_dir))
@@ -467,38 +428,22 @@ mod tests {
     }
 
     #[test]
-    fn glob_and_asset_choice() {
-        assert!(glob_match(
-            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
-            "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip"
-        ));
-        assert!(!glob_match(
-            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
-            "ffmpeg-n8.0-latest-win64-gpl-shared-8.0.zip"
-        ));
-        assert!(!glob_match(
-            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
-            "ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip"
-        ));
-        assert!(!glob_match(
-            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
-            "ffmpeg-n8.0-latest-winarm64-lgpl-shared-8.0.zip"
-        ));
-        let assets: Vec<(String, String, u64)> = [
-            "ffmpeg-master-latest-win64-lgpl-shared.zip",
-            "ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip",
-            "ffmpeg-n8.0-latest-win64-gpl-shared-8.0.zip",
-            "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip",
-            "checksums.sha256",
-        ]
-        .iter()
-        .map(|n| (n.to_string(), format!("https://x/{n}"), 5))
-        .collect();
+    fn pinned_builds_are_dated_and_complete() {
+        assert!(FFMPEG_TAG.starts_with("autobuild-"));
+        for pin in [FFMPEG_WIN64, FFMPEG_WINARM64] {
+            assert_eq!(pin.sha256.len(), 64);
+            assert!(pin.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+            assert!(pin.name.contains("lgpl-shared-8") && pin.name.ends_with(".zip"));
+            assert!(!pin.name.contains("latest"));
+            assert!(pin.size > 1_000_000);
+        }
+        assert_eq!(pinned_ffmpeg("win64"), Some(FFMPEG_WIN64));
+        assert_eq!(pinned_ffmpeg("winarm64"), Some(FFMPEG_WINARM64));
+        assert_eq!(pinned_ffmpeg("linux"), None);
         assert_eq!(
-            pick_ffmpeg_asset(&assets, "win64").unwrap().name,
-            "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip"
+            ffmpeg_url(FFMPEG_DOWNLOAD_BASE, &FFMPEG_WIN64),
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip"
         );
-        assert!(pick_ffmpeg_asset(&assets, "winarm64").is_none());
     }
 
     fn build_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -569,83 +514,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn installs_from_a_local_release_listing_and_checks_the_checksum() {
+    async fn installs_a_pinned_zip_and_refuses_a_different_one() {
         use sha2::{Digest, Sha256};
-        let zip_bytes = build_zip(&[(
-            "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0/bin/avformat-62.dll",
-            b"DLL",
-        )]);
-        let name = "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip";
-        let hash = hex::encode(Sha256::digest(&zip_bytes));
+        let zip_bytes = build_zip(&[("ffmpeg-n8.1/bin/avformat-62.dll", b"DLL")]);
+        let hash: &'static str =
+            Box::leak(hex::encode(Sha256::digest(&zip_bytes)).into_boxed_str());
+        let pin = PinnedFfmpeg {
+            name: "test.zip",
+            size: zip_bytes.len() as u64,
+            sha256: hash,
+        };
         let server = MockServer::start().await;
         let base = server.uri();
-        let listing = |size: u64| {
-            serde_json::json!({"assets": [
-                {"name": name, "browser_download_url": format!("{base}/{name}"), "size": size},
-                {"name": "checksums.sha256", "browser_download_url": format!("{base}/checksums.sha256"), "size": 10}
-            ]})
-        };
         Mock::given(method("GET"))
-            .and(path("/rel"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(listing(zip_bytes.len() as u64)))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!("/{name}")))
+            .and(path("/test.zip"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes.clone()))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/checksums.sha256"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(format!("{hash} *{name}\n")))
-            .mount(&server)
-            .await;
+        let url = format!("{base}/test.zip");
         let dir = tempfile::tempdir().unwrap();
-        install_ffmpeg_from(
-            &http_client().unwrap(),
-            &format!("{base}/rel"),
-            "win64",
-            dir.path(),
-            &|_| {},
-        )
-        .await
-        .unwrap();
+        let status = install_pinned(&http_client().unwrap(), &url, &pin, dir.path(), &|_| {})
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read(dir.path().join("bin/avformat-62.dll")).unwrap(),
             b"DLL"
         );
         assert!(!dir.path().join(".ffmpeg-download").exists());
+        // Only Windows reads the downloaded libraries; Linux reports what the system has installed.
+        if cfg!(windows) {
+            assert!(status.available);
+        } else {
+            assert_eq!(status, get_ffmpeg_status(dir.path()));
+        }
 
-        // wrong checksum is refused
-        let dir2 = tempfile::tempdir().unwrap();
+        // A swapped file (different bytes, same address) is refused and leaves nothing behind.
+        let other = build_zip(&[("ffmpeg-n8.1/bin/avformat-62.dll", b"EVIL")]);
+        let pin2 = PinnedFfmpeg {
+            size: other.len() as u64,
+            ..pin
+        };
         server.reset().await;
         Mock::given(method("GET"))
-            .and(path("/rel"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(listing(zip_bytes.len() as u64)))
+            .and(path("/test.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(other))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path(format!("/{name}")))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/checksums.sha256"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(format!("{} *{name}\n", "0".repeat(64))),
-            )
-            .mount(&server)
-            .await;
-        let err = install_ffmpeg_from(
-            &http_client().unwrap(),
-            &format!("{base}/rel"),
-            "win64",
-            dir2.path(),
-            &|_| {},
-        )
-        .await
-        .unwrap_err();
+        let dir2 = tempfile::tempdir().unwrap();
+        let err = install_pinned(&http_client().unwrap(), &url, &pin2, dir2.path(), &|_| {})
+            .await
+            .unwrap_err();
         assert!(matches!(err, OnyxError::Damaged));
         assert!(!dir2.path().join("bin/avformat-62.dll").exists());
+        assert!(!dir2.path().join(".ffmpeg-download").exists());
     }
 }

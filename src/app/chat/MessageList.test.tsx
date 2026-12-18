@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { Message, ModelRef } from "../../lib/api";
 import { connectProvider } from "../../lib/api";
 import { renderWithProviders } from "../../test-utils";
-import { MessageList } from "./MessageList";
+import { MessageList, thoughtSeconds } from "./MessageList";
 import { findSwitchPoints } from "./switches";
 
 const local: ModelRef = { provider: "local", model: "" };
@@ -67,6 +67,25 @@ describe("messages", () => {
     expect(screen.queryByText("Let me think about gears.")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /Thought/ }));
     expect(screen.getByText("Let me think about gears.")).toBeTruthy();
+  });
+
+  it("says how long the model thought, from the saved time", () => {
+    const m = [msg("1", "assistant", "Done.", local, { reasoning: "Let me think.", reasoningMs: 4200 })];
+    renderWithProviders(<MessageList messages={m} model={local} />);
+    expect(screen.getByRole("button", { name: "Thought for 4 seconds" })).toBeTruthy();
+    const one = [msg("2", "assistant", "Done.", local, { reasoning: "Quick.", reasoningMs: 300 })];
+    renderWithProviders(<MessageList messages={one} model={local} />);
+    expect(screen.getByRole("button", { name: "Thought for 1 second" })).toBeTruthy();
+  });
+
+  it("still shows old chats that have no saved thinking time", () => {
+    const m = [msg("1", "assistant", "Done.", local, { reasoning: "Old thoughts." })];
+    renderWithProviders(<MessageList messages={m} model={local} />);
+    expect(screen.getByRole("button", { name: "Thought process" })).toBeTruthy();
+    expect(thoughtSeconds(undefined)).toBeNull();
+    expect(thoughtSeconds(null)).toBeNull();
+    expect(thoughtSeconds(0)).toBe(1);
+    expect(thoughtSeconds(15_400)).toBe(15);
   });
 
   it("renders markdown and code", () => {

@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getBasaltConfig, getServerStatus, getSettings, localModel, previewSettings, saveSettings, startServer, stopServer } from "../../lib/api";
 import type { ConversationLength, Settings, Thinking } from "../../lib/api";
-import { Button, Card, ErrorState, Select, cx, toShownError, useModelDirectory } from "../../components";
+import { Button, Card, Dialog, ErrorState, Select, cx, toShownError, useModelDirectory } from "../../components";
 import type { ShownError } from "../../components";
 import {
   ADVANCED_ROWS,
@@ -10,13 +10,20 @@ import {
   GUARD_BORDER,
   GUARD_RAILS,
   GUARD_TEXT,
+  addUserPreset,
   applyPreset,
   contextLines,
   isDirty,
+  presetNameError,
+  removeUserPreset,
+  restoreUserPreset,
   showRow,
   withOverride,
 } from "./advanced";
-import { Choice, SwitchRow } from "./ui";
+import { BasaltUpdateAdvanced } from "./BasaltUpdateAdvanced";
+import { MemorySplitBar } from "./MemorySplitBar";
+import { Choice, SwitchRow, inputClass } from "./ui";
+import { UpdatesCard } from "./UpdatesCard";
 
 const LENGTHS: { value: ConversationLength; label: string }[] = [
   { value: "standard", label: "Standard" },
@@ -42,6 +49,10 @@ export function GeneralTab() {
   const [showDetails, setShowDetails] = useState(false);
   const [error, setError] = useState<ShownError | null>(null);
   const [justSaved, setJustSaved] = useState(false);
+  const [naming, setNaming] = useState(false);
+  const [presetName, setPresetName] = useState("");
+  const [undo, setUndo] = useState<{ preset: Settings["presets"][number]; index: number } | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Start editing from what was saved; keep the draft if the person has already changed something.
   useEffect(() => {
@@ -86,8 +97,53 @@ export function GeneralTab() {
     setJustSaved(false);
   };
 
+  // Presets are saved on their own, at once (no restart): only the preset list changes, never the unsaved edits.
+  const savePresets = useMutation({
+    mutationFn: async (next: Settings["presets"]) => {
+      const base = (await qc.fetchQuery({ queryKey: ["settings"], queryFn: getSettings, staleTime: 0 })) as Settings;
+      await saveSettings({ ...base, presets: next });
+      return next;
+    },
+    onSuccess: async (next) => {
+      setDraft((d) => (d ? { ...d, presets: next } : d));
+      await qc.invalidateQueries({ queryKey: ["settings"] });
+    },
+    onError: (e) => setError(toShownError(e)),
+  });
+
+  useEffect(() => () => {
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+  }, []);
+
+  const nameProblem = current ? presetNameError(presetName, current.presets) : null;
+
+  function createPreset() {
+    if (!current || nameProblem) return;
+    const next = addUserPreset(current, presetName);
+    setNaming(false);
+    setPresetName("");
+    savePresets.mutate(next.presets);
+  }
+
+  function deletePreset(name: string) {
+    if (!current) return;
+    const index = current.presets.findIndex((p) => p.name === name);
+    if (index < 0) return;
+    setUndo({ preset: current.presets[index], index });
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    undoTimer.current = setTimeout(() => setUndo(null), 5000);
+    savePresets.mutate(removeUserPreset(current, name).presets);
+  }
+
+  function undoDelete() {
+    if (!current || !undo) return;
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    savePresets.mutate(restoreUserPreset(current, undo.preset, undo.index).presets);
+    setUndo(null);
+  }
+
   const modelName = directory.describe(localModel(status.data?.model ?? "")).name;
-  const presets = useMemo(() => [...BUILT_IN_PRESETS, ...(current?.presets ?? []).map((p) => ({ name: p.name, simple: p.simple, advanced: p.advanced }))], [current?.presets]);
+  const userPresets = useMemo(() => current?.presets ?? [], [current?.presets]);
 
   if (saved.error) {
     return <ErrorState message={toShownError(saved.error).message} details={toShownError(saved.error).details} fixLabel="Try again" onFix={() => void saved.refetch()} />;
@@ -163,6 +219,7 @@ export function GeneralTab() {
                   </div>
                 );
               })}
+              <BasaltUpdateAdvanced />
               <div className="flex flex-wrap items-center gap-4 border-b border-stone-850 px-5 py-3.5">
                 <div className="flex min-w-[220px] flex-[1_1_260px] flex-col gap-0.5">
                   <span className="font-semibold text-stone-50">Sharing on your network</span>
@@ -177,11 +234,24 @@ export function GeneralTab() {
                 </button>
                 <span className="flex flex-wrap items-center gap-2 text-text-secondary">
                   Presets:
-                  {presets.map((p) => (
+                  {BUILT_IN_PRESETS.map((p) => (
                     <button key={p.name} type="button" onClick={() => update(applyPreset(current, p))} className="min-h-8 cursor-pointer rounded-md border border-stone-700 bg-transparent px-2.5 text-[13px] text-stone-200 hover:bg-stone-850">
                       {p.name}
                     </button>
                   ))}
+                  {userPresets.map((p) => (
+                    <span key={p.name} className="inline-flex items-center rounded-md border border-stone-700">
+                      <button type="button" onClick={() => update(applyPreset(current, { name: p.name, simple: p.simple, advanced: p.advanced }))} className="min-h-8 cursor-pointer rounded-l-md border-0 bg-transparent px-2.5 text-[13px] text-stone-200 hover:bg-stone-850">
+                        {p.name}
+                      </button>
+                      <button type="button" aria-label={`Delete preset ${p.name}`} onClick={() => deletePreset(p.name)} className="min-h-8 min-w-8 cursor-pointer rounded-r-md border-0 border-l border-stone-700 bg-transparent text-[13px] text-text-secondary hover:bg-stone-850">
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  <button type="button" onClick={() => setNaming(true)} className="min-h-8 cursor-pointer rounded-md border border-dashed border-stone-700 bg-transparent px-2.5 text-[13px] text-ember-400 hover:bg-stone-850">
+                    Save as preset…
+                  </button>
                 </span>
               </div>
               {showConfig ? (
@@ -201,6 +271,7 @@ export function GeneralTab() {
               <span className={cx("text-[13px] font-semibold", GUARD_TEXT[rail.tone])}>Checked against this PC</span>
               <h2 className="m-0 text-xl font-semibold text-stone-50">{rail.title}</h2>
               <p className="m-0 leading-relaxed">{preview.data.why}</p>
+              {view === "advanced" && preview.data.split ? <MemorySplitBar split={preview.data.split} /> : null}
               {Object.keys(preview.data.largestContext).length > 0 ? (
                 <>
                   <button type="button" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)} className="cursor-pointer self-start border-0 bg-transparent p-0 text-[13px] text-text-secondary underline">
@@ -232,6 +303,45 @@ export function GeneralTab() {
           </Button>
         </aside>
       </div>
+      <UpdatesCard />
+      <Dialog
+        open={naming}
+        onClose={() => setNaming(false)}
+        title="Save as preset"
+        description="Stores the settings you have now under a name, so you can come back to them later."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNaming(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={createPreset} disabled={nameProblem !== null}>
+              Save preset
+            </Button>
+          </>
+        }
+      >
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            createPreset();
+          }}
+        >
+          <label htmlFor="preset-name" className="text-[13px] text-text-secondary">
+            Preset name
+          </label>
+          <input id="preset-name" value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="For example: Night mode" className={inputClass} />
+          {presetName.trim() !== "" && nameProblem ? <p className="m-0 text-[13px] text-ember-300">{nameProblem}</p> : null}
+        </form>
+      </Dialog>
+      {undo ? (
+        <div role="status" className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-lg border border-stone-700 bg-stone-900 px-4 py-3 text-stone-50 shadow-lg">
+          <span>Deleted preset “{undo.preset.name}”.</span>
+          <button type="button" onClick={undoDelete} className="min-h-8 cursor-pointer border-0 bg-transparent p-0 font-semibold text-ember-400">
+            Undo
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

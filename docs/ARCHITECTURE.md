@@ -43,7 +43,7 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
   - *Pairing:* the 6-digit code is never sent. The new device sends `hex(HMAC-SHA256(code, fingerprint it saw))` (`remote::pairing_proof`); the host checks it against its own fingerprint in constant time, so a machine relaying in the middle can't pair. Three wrong proofs cancel the pending code. If the host announced a fingerprint on the network (mDNS `fp`), the client refuses on mismatch.
   - *Open event streams* re-check every 5 s (and before each event) that the device is still paired and inside its hours; a removed device loses its stream.
   - *Cloud models:* paired devices can't use this PC's cloud models (paid, owner's keys) unless the host setting `allow_devices_cloud` (Settings > Devices, off by default) is on. `remote::check_device_send` and `devices_list_or_empty` are the gate used by `dispatch`.
-  - *Pinned downloads:* uv is checked against SHA-256 values pinned in `runtime::UV_SHA256` and `scripts/fetch-uv.mjs` (a test keeps them equal); uv is found only in the bundled sidecar or `<app data>/tools/`, never on PATH. FFmpeg is still checked against the release's own `checksums.sha256` (see the TODO in `media.rs`). Only FFmpeg library names (`av*`, `sw*`, `postproc*`, `.dll`) are unpacked.
+  - *Pinned downloads:* uv is checked against SHA-256 values pinned in `runtime::UV_SHA256` and `scripts/fetch-uv.mjs` (a test keeps them equal); uv is found only in the bundled sidecar or `<app data>/tools/`, never on PATH. FFmpeg is one dated BtbN `autobuild` tag downloaded by direct address and checked against the size and SHA-256 pinned in `media.rs`. Only FFmpeg library names (`av*`, `sw*`, `postproc*`, `.dll`) are unpacked.
   - *Moving models:* the new folder is created first, both paths are canonicalized, and the move is refused if they are the same or nested; sources are deleted only after every copy matches its recorded size. The Basalt folder choice is kept (`paths::set_models_location`).
   - *Downloads:* a finished file of the right size is hashed once and recorded in `downloads.json` (`verified`); a file that fails is replaced.
   - *Basalt API key file:* removed on Basalt's first health answer (any state) and if starting fails; an old file is deleted before the new one is written with mode 0600.
@@ -56,7 +56,7 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
 ## Data locations
 
 `paths::default_locations()`:
-- app data: `directories::ProjectDirs::from("com", "Tuvima", "Onyx Studio")` data_local_dir (Windows `%LOCALAPPDATA%\Tuvima\Onyx Studio\data`), holding `config/`, `logs/`, `chats/`.
+- app data: on a fresh Windows install where the install folder is writable, `<install folder>\data` (with `<install folder>\basalt` and `\models` as the other defaults). Otherwise, and for any install that already has `config/locations.json` there, `directories::ProjectDirs::from("com", "Tuvima", "Onyx Studio")` data_local_dir (Windows `%LOCALAPPDATA%\Tuvima\Onyx Studio\data`). Holds `config/`, `logs/`, `chats/`. `paths::layout()` decides (P27); `config/uninstall.ini` lists the three folders for the uninstaller, and `<models>/.onyx-models.txt` lists the downloaded model files.
 - basalt: `<app data>/basalt/<version>/` (one folder per version, `current.json` names the active one).
 - models: user-chosen; default the fastest, roomiest drive's `Onyx Studio Models` folder (from P1 drive info), else `<app data>/models`.
 

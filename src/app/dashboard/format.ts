@@ -88,3 +88,16 @@ export function aliasFrom(config: Record<string, unknown> | undefined, fallback:
   }
   return fallback;
 }
+
+/** "About 150 words a second" from a measured words-per-second figure (nearest 10, never below 10). */
+export function wordsNote(wordsPerSecond: number): string {
+  return `About ${Math.max(10, Math.round(wordsPerSecond / 10) * 10)} words a second`;
+}
+
+/** Why "Test my speed" can't run right now (plain words), or null when it can. */
+export function speedTestBlocker(state: string | undefined, replyStreaming: boolean): string | null {
+  if (state === "asleep") return "Your AI is asleep. Send a chat message to wake it, then test.";
+  if (state !== "running") return "Start your AI first, then test its speed.";
+  if (replyStreaming) return "Wait for the reply that is being written to finish.";
+  return null;
+}

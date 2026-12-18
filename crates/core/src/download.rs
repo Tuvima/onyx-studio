@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -51,6 +51,12 @@ pub struct DownloadItem {
     /// Moving average, bytes per second.
     pub speed_bps: u64,
     pub eta_secs: Option<u64>,
+    /// Which file of the pack is being fetched, counting from 1 (0 before the first starts).
+    #[serde(default)]
+    pub file_index: u32,
+    /// How many files the pack has.
+    #[serde(default)]
+    pub file_count: u32,
     pub error: Option<String>,
     /// Folder the files go to: `<models>/<repo-name>`.
     pub dest_dir: PathBuf,
@@ -255,6 +261,10 @@ impl DownloadManager {
                 })
                 .collect();
         }
+        // Downloads from before the uninstall list existed are added to it too.
+        for item in self.list_downloads() {
+            manifest_add_item(&item);
+        }
         self.inner.persist();
         Inner::pump(&self.inner);
         Ok(())
@@ -292,6 +302,7 @@ impl DownloadManager {
             }
         }
         let id = format!("{}/{}", req.repo, req.parts[0].name);
+        let file_count = req.parts.len() as u32;
         let item = {
             let mut st = self.inner.state.lock().unwrap();
             if let Some(existing) = st.items.iter_mut().find(|i| i.id == id) {
@@ -319,6 +330,8 @@ impl DownloadManager {
                     state: DownloadState::Queued,
                     speed_bps: 0,
                     eta_secs: None,
+                    file_index: 0,
+                    file_count,
                     error: None,
                     dest_dir,
                     verified: Vec::new(),
@@ -327,6 +340,8 @@ impl DownloadManager {
                 item
             }
         };
+        // Onyx Studio owns these files from now on (the uninstaller may remove them).
+        manifest_add_item(&item);
         self.inner.persist();
         (self.inner.on_update)(&item);
         Inner::pump(&self.inner);
@@ -380,6 +395,7 @@ impl DownloadManager {
         };
         if let Some(mut item) = removed {
             delete_partials(&item);
+            manifest_forget_missing(&item);
             item.state = DownloadState::Cancelled;
             self.inner.persist();
             (self.inner.on_update)(&item);
@@ -518,6 +534,7 @@ impl Inner {
             match result {
                 Ok(Outcome::Done) => inner.update(&id, |i| {
                     i.state = DownloadState::Done;
+                    i.file_index = i.file_count;
                     i.done_bytes = i.total_size;
                     i.speed_bps = 0;
                     i.eta_secs = Some(0);
@@ -530,6 +547,7 @@ impl Inner {
                 Ok(Outcome::Cancelled) => {
                     if let Some(mut item) = removed {
                         delete_partials(&item);
+                        manifest_forget_missing(&item);
                         item.state = DownloadState::Cancelled;
                         (inner.on_update)(&item);
                     }
@@ -559,7 +577,11 @@ impl Inner {
             .ok_or(OnyxError::Cancelled)?;
         let mut base = 0u64;
         let mut meter = SpeedMeter::default();
-        for part in &item.parts {
+        for (n, part) in item.parts.iter().enumerate() {
+            self.update(id, |i| {
+                i.file_index = n as u32 + 1;
+                i.file_count = item.parts.len() as u32;
+            });
             let dest = item.dest_dir.join(safe_relative(&part.name)?);
             if let Some(parent) = dest.parent() {
                 tokio::fs::create_dir_all(parent).await?;
@@ -791,7 +813,10 @@ struct SpeedMeter {
 
 impl SpeedMeter {
     fn sample(&mut self, bytes: u64) -> u64 {
-        let now = Instant::now();
+        self.sample_at(Instant::now(), bytes)
+    }
+
+    fn sample_at(&mut self, now: Instant, bytes: u64) -> u64 {
         self.samples.push_back((now, bytes));
         while self.samples.len() > 2
             && now.duration_since(self.samples[0].0) > Duration::from_secs(5)
@@ -805,6 +830,98 @@ impl SpeedMeter {
         } else {
             (bytes.saturating_sub(b0) as f64 / secs) as u64
         }
+    }
+}
+
+// ---------- the list of files Onyx Studio downloaded ----------
+
+/// Name of the list kept in the models folder: one path per line, relative to that folder, with `/`.
+/// The uninstaller deletes only files named here, so it never touches a model you put there yourself.
+pub const MANIFEST_NAME: &str = ".onyx-models.txt";
+
+static MANIFEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// The list of downloaded files for this models folder (empty when there is none).
+pub fn manifest_read(models_dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(models_dir.join(MANIFEST_NAME))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn manifest_write(models_dir: &Path, lines: &[String]) -> Result<()> {
+    std::fs::create_dir_all(models_dir)?;
+    let mut text = lines.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    let tmp = models_dir.join(format!("{MANIFEST_NAME}.tmp"));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, models_dir.join(MANIFEST_NAME))?;
+    Ok(())
+}
+
+/// Adds files (paths relative to the models folder) to the list; ones already there are kept once.
+pub fn manifest_add(models_dir: &Path, rels: &[String]) -> Result<()> {
+    let _g = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut lines = manifest_read(models_dir);
+    let before = lines.len();
+    for r in rels {
+        if safe_relative(r).is_ok() && !lines.contains(r) {
+            lines.push(r.clone());
+        }
+    }
+    if lines.len() != before || !models_dir.join(MANIFEST_NAME).exists() {
+        manifest_write(models_dir, &lines)?;
+    }
+    Ok(())
+}
+
+/// Takes files off the list (after they were deleted).
+pub fn manifest_remove(models_dir: &Path, rels: &[String]) -> Result<()> {
+    let _g = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let lines = manifest_read(models_dir);
+    let kept: Vec<String> = lines
+        .iter()
+        .filter(|l| !rels.contains(l))
+        .cloned()
+        .collect();
+    if kept.len() != lines.len() {
+        manifest_write(models_dir, &kept)?;
+    }
+    Ok(())
+}
+
+/// The models folder and the list entries (`<repo folder>/<file>`) of a download.
+fn item_manifest_entries(item: &DownloadItem) -> Option<(PathBuf, Vec<String>)> {
+    let models_dir = item.dest_dir.parent()?.to_path_buf();
+    let repo_dir = item.dest_dir.file_name()?.to_string_lossy().to_string();
+    Some((
+        models_dir,
+        item.parts
+            .iter()
+            .map(|p| format!("{repo_dir}/{}", p.name))
+            .collect(),
+    ))
+}
+
+fn manifest_add_item(item: &DownloadItem) {
+    if let Some((dir, rels)) = item_manifest_entries(item) {
+        let _ = manifest_add(&dir, &rels);
+    }
+}
+
+/// After a cancel: drop the entries of files that are not on disk (finished files stay listed).
+fn manifest_forget_missing(item: &DownloadItem) {
+    if let Some((dir, rels)) = item_manifest_entries(item) {
+        let gone: Vec<String> = rels
+            .into_iter()
+            .filter(|r| !dir.join(r).exists() && !part_path(&dir.join(r)).exists())
+            .collect();
+        let _ = manifest_remove(&dir, &gone);
     }
 }
 
@@ -824,6 +941,15 @@ pub struct LocalModel {
     pub size: u64,
     /// The catalog model it matches, if any.
     pub catalog_id: Option<String>,
+    /// P29: a model the user already had and Onyx Studio only uses ("yours"): deleting it needs a clear confirm.
+    #[serde(default)]
+    pub adopted: bool,
+    /// P29: what to call an adopted model that is not in the catalog ("Added by me").
+    #[serde(default)]
+    pub name: Option<String>,
+    /// P29: `Some(true)` once the files were checked against the official pack.
+    #[serde(default)]
+    pub official: Option<bool>,
 }
 
 fn walk_basalt(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -875,6 +1001,9 @@ pub fn list_local_models(models_dir: &Path, catalog: &[CatalogModel]) -> Vec<Loc
                 path: f,
                 size,
                 catalog_id,
+                adopted: false,
+                name: None,
+                official: None,
             },
         ));
     }
@@ -905,6 +1034,97 @@ fn match_catalog(file_name: &str, catalog: &[CatalogModel]) -> Option<String> {
         .map(|m| m.id.clone())
 }
 
+/// The models in Onyx's models folder plus the ones the user adopted from other folders (P29).
+/// A model in the models folder that was adopted is marked `adopted` too.
+pub fn list_local_models_adopted(
+    app: &Path,
+    models_dir: &Path,
+    catalog: &[CatalogModel],
+) -> Vec<LocalModel> {
+    let mut out = list_local_models(models_dir, catalog);
+    let rec = crate::discover::load_record(app);
+    for a in &rec.models {
+        let first = PathBuf::from(&a.id);
+        if !first.is_file() {
+            continue;
+        }
+        if let Some(m) = out.iter_mut().find(|m| m.path == first) {
+            m.adopted = true;
+            m.name = a.name.clone();
+            m.official = a.official;
+            continue;
+        }
+        out.push(LocalModel {
+            id: a.id.clone(),
+            file: first
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            path: first,
+            size: a
+                .files
+                .iter()
+                .map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
+                .sum(),
+            catalog_id: a.catalog_id.clone(),
+            adopted: true,
+            name: a.name.clone(),
+            official: a.official,
+        });
+    }
+    out
+}
+
+/// Deletes a model. An adopted ("yours") model is deleted only when `confirmed` says the person
+/// accepted "This deletes the file from your disk"; only the files Onyx recorded are removed and
+/// the folders around them are left alone.
+pub fn delete_model_checked(
+    app: &Path,
+    models_dir: &Path,
+    id: &str,
+    confirmed: bool,
+) -> Result<()> {
+    let rec = crate::discover::load_record(app);
+    let as_path = {
+        let p = Path::new(id);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            models_dir.join(id)
+        }
+    };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let wanted = canon(&as_path);
+    let Some(a) = rec
+        .models
+        .iter()
+        .find(|m| m.files.iter().any(|f| canon(f) == wanted))
+    else {
+        return delete_model(models_dir, id);
+    };
+    if !confirmed {
+        return Err(OnyxError::Invalid(
+            "This deletes the file from your disk. Confirm to delete it.".into(),
+        ));
+    }
+    let rels: Vec<String> = a
+        .files
+        .iter()
+        .filter_map(|f| f.strip_prefix(models_dir).ok())
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .collect();
+    for f in &a.files {
+        match std::fs::remove_file(f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let _ = manifest_remove(models_dir, &rels);
+    crate::discover::forget_model(app, &a.id.clone())
+}
+
 /// Deletes a model's files (all parts) and its folder if that is left empty.
 pub fn delete_model(models_dir: &Path, id: &str) -> Result<()> {
     let rel = safe_relative(id)
@@ -928,9 +1148,15 @@ pub fn delete_model(models_dir: &Path, id: &str) -> Result<()> {
             }
         }
     }
+    let rels: Vec<String> = doomed
+        .iter()
+        .filter_map(|f| f.strip_prefix(models_dir).ok())
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .collect();
     for f in doomed {
         std::fs::remove_file(f)?;
     }
+    let _ = manifest_remove(models_dir, &rels);
     if dir != models_dir
         && std::fs::read_dir(&dir)
             .map(|mut r| r.next().is_none())
@@ -957,6 +1183,18 @@ fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Moves the models folder: copies file by file with progress, checks sizes, then deletes the old copies.
 pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -> Result<()> {
+    move_models_folder_cancellable(old, new, progress, &AtomicBool::new(false))
+}
+
+/// [`move_models_folder`] that stops when `cancel` is set. Cancelling removes only what was copied into the
+/// new folder (and the folders made for it), never touches the old folder, and returns `Cancelled`.
+/// Once every copy has been checked and the old files are being deleted, it is too late to cancel.
+pub fn move_models_folder_cancellable(
+    old: &Path,
+    new: &Path,
+    progress: &dyn Fn(Progress),
+    cancel: &AtomicBool,
+) -> Result<()> {
     let same_place = || {
         OnyxError::Invalid("Choose a different folder, outside the current models folder.".into())
     };
@@ -983,23 +1221,82 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
         .map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
         .collect();
     let total: u64 = sizes.iter().sum();
+    // Never overwrite: if the new folder already holds a file at any path this move would write, refuse now,
+    // before anything is copied, so a cancel or failure can only ever remove files this move made.
+    if files.iter().any(|f| {
+        new.join(f.strip_prefix(old).unwrap_or(f))
+            .symlink_metadata()
+            .is_ok()
+    }) {
+        if !existed {
+            let _ = std::fs::remove_dir(new);
+        }
+        return Err(OnyxError::Invalid(
+            "The new folder already has files with the same names as your models. Choose an empty folder.".into(),
+        ));
+    }
     if let Some(free) = free_space_for(new) {
         check_space(total + GIB, free)?;
     }
     let mut done = 0u64;
     let mut copied: Vec<PathBuf> = Vec::new();
+    // Folders this move made inside the new folder (the new folder itself too when it did not exist),
+    // so a cancel can leave the destination as it was.
+    let mut made_dirs: Vec<PathBuf> = Vec::new();
     let mut last = Instant::now() - Duration::from_secs(1);
+    let undo = |copied: &[PathBuf], made_dirs: &[PathBuf]| {
+        for c in copied {
+            let _ = std::fs::remove_file(c);
+        }
+        for d in made_dirs.iter().rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+        if !existed {
+            let _ = std::fs::remove_dir(new);
+        }
+    };
     for f in &files {
+        if cancel.load(Ordering::SeqCst) {
+            undo(&copied, &made_dirs);
+            return Err(OnyxError::Cancelled);
+        }
         let rel = f.strip_prefix(old).unwrap_or(f);
         let target = new.join(rel);
         if let Some(parent) = target.parent() {
+            let mut missing = Vec::new();
+            let mut cur = Some(parent);
+            while let Some(d) = cur {
+                if d == new || d.exists() {
+                    break;
+                }
+                missing.push(d.to_path_buf());
+                cur = d.parent();
+            }
             std::fs::create_dir_all(parent)?;
+            missing.reverse();
+            made_dirs.extend(missing);
         }
+        // `create_new` refuses to touch a file that appeared since the check; the target joins `copied` only
+        // once this move has made it, and before its first byte is written, so every undo removes it.
+        let mut dst = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(e) => {
+                undo(&copied, &made_dirs);
+                return Err(e.into());
+            }
+        };
+        copied.push(target.clone());
         let result = (|| -> Result<()> {
             let mut src = std::fs::File::open(f)?;
-            let mut dst = std::fs::File::create(&target)?;
             let mut buf = vec![0u8; 4 << 20];
             loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(OnyxError::Cancelled);
+                }
                 let n = src.read(&mut buf)?;
                 if n == 0 {
                     break;
@@ -1024,23 +1321,22 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
             Ok(())
         })();
         if let Err(e) = result {
-            // Leave the old folder untouched; remove what was copied.
-            let _ = std::fs::remove_file(&target);
-            for c in copied {
-                let _ = std::fs::remove_file(c);
-            }
+            // Leave the old folder untouched; remove what this move copied (including this partial file).
+            drop(dst);
+            undo(&copied, &made_dirs);
             return Err(e);
         }
-        copied.push(target);
     }
     for (target, size) in copied.iter().zip(&sizes) {
         let got = std::fs::metadata(target).map(|m| m.len()).unwrap_or(0);
         if got != *size || (*size > 0 && got == 0) {
-            for c in &copied {
-                let _ = std::fs::remove_file(c);
-            }
+            undo(&copied, &made_dirs);
             return Err(OnyxError::Damaged);
         }
+    }
+    if cancel.load(Ordering::SeqCst) {
+        undo(&copied, &made_dirs);
+        return Err(OnyxError::Cancelled);
     }
     for f in &files {
         std::fs::remove_file(f)?;
@@ -1222,6 +1518,8 @@ mod tests {
             state: DownloadState::Downloading,
             speed_bps: 5,
             eta_secs: Some(3),
+            file_index: 0,
+            file_count: 1,
             error: None,
             dest_dir: dest.parent().unwrap().to_path_buf(),
             verified: Vec::new(),
@@ -1386,6 +1684,132 @@ mod tests {
     }
 
     #[test]
+    fn cancel_set_before_the_first_file_leaves_everything_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        put(&old, "R-Basalt/a.basalt", 5000);
+        let err = move_models_folder_cancellable(&old, &new, &|_| {}, &AtomicBool::new(true))
+            .unwrap_err();
+        assert!(matches!(err, OnyxError::Cancelled));
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/a.basalt"))
+                .unwrap()
+                .len(),
+            5000
+        );
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn cancel_mid_move_removes_copies_and_leaves_the_old_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::create_dir_all(&new).unwrap(); // existed before: must stay
+        put(&old, "R-Basalt/a.basalt", 5000);
+        put(&old, "R-Basalt/b.basalt", 3000);
+        put(&old, "S-Basalt/c.basalt", 4000);
+        let cancel = AtomicBool::new(false);
+        // The progress callback fires after the first copy (interval 0 on the first chunk): cancel there.
+        let progress = |p: Progress| {
+            if p.stage == "copy" {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        };
+        let err = move_models_folder_cancellable(&old, &new, &progress, &cancel).unwrap_err();
+        assert!(matches!(err, OnyxError::Cancelled));
+        for (f, n) in [
+            ("R-Basalt/a.basalt", 5000),
+            ("R-Basalt/b.basalt", 3000),
+            ("S-Basalt/c.basalt", 4000),
+        ] {
+            assert_eq!(
+                std::fs::metadata(old.join(f)).unwrap().len(),
+                n,
+                "{f} still in the old folder"
+            );
+        }
+        assert!(new.exists(), "a folder that was already there stays");
+        let mut left = Vec::new();
+        all_files(&new, &mut left);
+        assert!(left.is_empty(), "nothing copied is left: {left:?}");
+        assert!(
+            std::fs::read_dir(&new).unwrap().next().is_none(),
+            "no empty folders left behind"
+        );
+    }
+
+    #[test]
+    fn a_same_named_file_in_the_new_folder_is_refused_before_anything_is_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        put(&old, "R-Basalt/a.basalt", 5000);
+        put(&old, "S-Basalt/b.basalt", 3000);
+        put(&new, "S-Basalt/b.basalt", 77); // already there
+        put(&new, "keep.txt", 5);
+        let err = move_models_folder_cancellable(&old, &new, &|_| {}, &AtomicBool::new(false))
+            .unwrap_err();
+        assert!(err.message().contains("Choose an empty folder"));
+        assert_eq!(
+            std::fs::metadata(new.join("S-Basalt/b.basalt"))
+                .unwrap()
+                .len(),
+            77,
+            "left untouched"
+        );
+        assert!(!new.join("R-Basalt").exists(), "nothing was copied first");
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/a.basalt"))
+                .unwrap()
+                .len(),
+            5000
+        );
+        assert_eq!(
+            std::fs::metadata(old.join("S-Basalt/b.basalt"))
+                .unwrap()
+                .len(),
+            3000
+        );
+        // Same through the plain function, and a cancel can't remove the file that was already there.
+        assert!(move_models_folder(&old, &new, &|_| {}).is_err());
+        assert_eq!(std::fs::metadata(new.join("keep.txt")).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn cancel_in_the_middle_of_a_big_file_removes_the_partial_copy_and_keeps_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::create_dir_all(&new).unwrap();
+        put(&new, "unrelated.txt", 9); // not part of the move: must survive
+        put(&old, "R-Basalt/big.basalt", 10 << 20); // several 4 MiB chunks
+        let cancel = AtomicBool::new(false);
+        let progress = |p: Progress| {
+            if p.stage == "copy" {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        };
+        let err = move_models_folder_cancellable(&old, &new, &progress, &cancel).unwrap_err();
+        assert!(matches!(err, OnyxError::Cancelled));
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/big.basalt"))
+                .unwrap()
+                .len(),
+            10 << 20
+        );
+        assert!(
+            !new.join("R-Basalt").exists(),
+            "partial file and its folder are gone"
+        );
+        assert_eq!(
+            std::fs::metadata(new.join("unrelated.txt")).unwrap().len(),
+            9
+        );
+    }
+
+    #[test]
     fn moves_the_models_folder_and_cleans_up() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("old");
@@ -1478,5 +1902,197 @@ mod tests {
         m2.wait_idle().await;
         assert_eq!(m2.list_downloads()[0].state, DownloadState::Done);
         assert_eq!(f.hits.load(Ordering::SeqCst), hits);
+    }
+
+    // ---- P27: progress details and the uninstall list ----
+
+    #[test]
+    fn p27_speed_is_smoothed_over_about_five_seconds() {
+        let t0 = Instant::now();
+        let mut m = SpeedMeter::default();
+        assert_eq!(m.sample_at(t0, 0), 0);
+        // 10 MB/s for the first four seconds...
+        assert_eq!(
+            m.sample_at(t0 + Duration::from_secs(4), 40_000_000),
+            10_000_000
+        );
+        // ...then it stalls: the old fast samples age out of the window instead of hiding the stall.
+        let slow = m.sample_at(t0 + Duration::from_secs(12), 40_000_000);
+        assert!(slow < 1_000_000, "{slow}");
+        // Steady samples every 0.4 s settle on the real rate.
+        let mut m = SpeedMeter::default();
+        let mut rate = 0;
+        for k in 0..40u64 {
+            rate = m.sample_at(t0 + Duration::from_millis(400 * k), 400_000 * k);
+        }
+        assert_eq!(rate, 1_000_000);
+    }
+
+    #[test]
+    fn p27_old_saved_downloads_without_file_counts_still_load() {
+        let json = r#"[{"id":"a/b","modelId":"M","repo":"a","file":"x.basalt","parts":[],"totalSize":1,"doneBytes":0,"state":"paused","speedBps":0,"etaSecs":null,"error":null,"destDir":"/m/a"}]"#;
+        let items: Vec<DownloadItem> = serde_json::from_str(json).unwrap();
+        assert_eq!((items[0].file_index, items[0].file_count), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn p27_a_two_file_download_reports_which_file_it_is_on() {
+        let server = MockServer::start().await;
+        let (a, b): (Vec<u8>, Vec<u8>) = (vec![1u8; 20_000], vec![2u8; 30_000]);
+        for (name, data) in [("M-01.basalt", &a), ("M-02.basalt", &b)] {
+            Mock::given(method("GET"))
+                .and(path(format!("/me/Multi-Basalt/resolve/main/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(data.clone()))
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<(u32, u32)>::new()));
+        let s2 = seen.clone();
+        let m = DownloadManager::with_base(
+            dir.path().join("app"),
+            server.uri(),
+            Arc::new(MemoryStore::default()),
+            move |i| s2.lock().unwrap().push((i.file_index, i.file_count)),
+        )
+        .unwrap()
+        .with_free_space(|_| Some(100 * GIB));
+        let item = m
+            .start_download(DownloadRequest {
+                model_id: "Multi".into(),
+                repo: "me/Multi-Basalt".into(),
+                parts: vec![
+                    PackFile {
+                        name: "M-01.basalt".into(),
+                        size: a.len() as u64,
+                        sha256: sha(&a),
+                    },
+                    PackFile {
+                        name: "M-02.basalt".into(),
+                        size: b.len() as u64,
+                        sha256: sha(&b),
+                    },
+                ],
+                models_dir: dir.path().join("models"),
+            })
+            .await
+            .unwrap();
+        assert_eq!((item.file_index, item.file_count), (0, 2));
+        m.wait_idle().await;
+        let seen = seen.lock().unwrap();
+        assert!(seen.contains(&(1, 2)) && seen.contains(&(2, 2)), "{seen:?}");
+        assert_eq!(*seen.last().unwrap(), (2, 2));
+        // both files are on the uninstall list
+        assert_eq!(
+            manifest_read(&dir.path().join("models")),
+            ["Multi-Basalt/M-01.basalt", "Multi-Basalt/M-02.basalt"]
+        );
+    }
+
+    #[tokio::test]
+    async fn p27_downloads_are_listed_for_the_uninstaller_and_cancel_unlists_them() {
+        let f = fixture(300).await;
+        let (m, _) = manager(&f);
+        let models = f.dir.path().join("models");
+        let item = m.start_download(request(&f, sha(&f.data))).await.unwrap();
+        // listed as soon as it is queued, so a half-finished download is cleaned up too
+        assert_eq!(manifest_read(&models), ["Tiny-Basalt/Tiny-NVFP4.basalt"]);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        m.cancel_download(&item.id).unwrap();
+        m.wait_idle().await;
+        assert!(manifest_read(&models).is_empty());
+        // a finished download stays listed
+        let (m2, _) = manager(&f);
+        m2.start_download(request(&f, sha(&f.data))).await.unwrap();
+        m2.wait_idle().await;
+        assert_eq!(manifest_read(&models), ["Tiny-Basalt/Tiny-NVFP4.basalt"]);
+    }
+
+    #[tokio::test]
+    async fn p27_downloads_from_before_the_list_existed_are_added_on_start() {
+        let f = fixture(0).await;
+        let (m, _) = manager(&f);
+        m.start_download(request(&f, sha(&f.data))).await.unwrap();
+        m.wait_idle().await;
+        let models = f.dir.path().join("models");
+        std::fs::remove_file(models.join(MANIFEST_NAME)).unwrap();
+        let (m2, _) = manager(&f);
+        m2.resume_pending().unwrap();
+        assert_eq!(manifest_read(&models), ["Tiny-Basalt/Tiny-NVFP4.basalt"]);
+    }
+
+    #[test]
+    fn p27_deleting_a_model_takes_it_off_the_list_and_files_you_added_yourself_are_never_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "Big-Basalt/Big-01.basalt", 10);
+        put(dir.path(), "Big-Basalt/Big-02.basalt", 20);
+        put(dir.path(), "Mine/hand-made.basalt", 5);
+        manifest_add(
+            dir.path(),
+            &[
+                "Big-Basalt/Big-01.basalt".into(),
+                "Big-Basalt/Big-02.basalt".into(),
+                "../escape.basalt".into(),
+                "/abs".into(),
+            ],
+        )
+        .unwrap();
+        // unsafe entries are refused, adding twice does not duplicate
+        manifest_add(dir.path(), &["Big-Basalt/Big-01.basalt".into()]).unwrap();
+        assert_eq!(
+            manifest_read(dir.path()),
+            ["Big-Basalt/Big-01.basalt", "Big-Basalt/Big-02.basalt"]
+        );
+        delete_model(dir.path(), "Big-Basalt/Big-01.basalt").unwrap();
+        assert!(manifest_read(dir.path()).is_empty());
+        // deleting a model that was not downloaded here leaves the list alone
+        delete_model(dir.path(), "Mine/hand-made.basalt").unwrap();
+        assert!(manifest_read(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn p27_moving_the_models_folder_carries_the_list_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        put(&old, "R-Basalt/a.basalt", 100);
+        manifest_add(&old, &["R-Basalt/a.basalt".into()]).unwrap();
+        move_models_folder(&old, &new, &|_| {}).unwrap();
+        assert_eq!(manifest_read(&new), ["R-Basalt/a.basalt"]);
+        assert!(manifest_read(&old).is_empty());
+        assert!(new.join("R-Basalt/a.basalt").is_file());
+    }
+
+    // ----- P29: models the user already had -----
+
+    #[test]
+    fn p29_deleting_an_adopted_model_needs_the_confirm_and_only_removes_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (app, models, theirs) = (
+            tmp.path().join("app"),
+            tmp.path().join("models"),
+            tmp.path().join("E/Onyx Models/Q"),
+        );
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        let (a, b) = (theirs.join("Q-01.basalt"), theirs.join("Q-02.basalt"));
+        std::fs::write(&a, b"aa").unwrap();
+        std::fs::write(&b, b"bb").unwrap();
+        std::fs::write(theirs.join("notes.txt"), b"mine").unwrap();
+        crate::discover::adopt_models_in(&app, &tmp.path().join("E/Onyx Models"), None, &[])
+            .unwrap();
+        let listed = list_local_models_adopted(&app, &models, &[]);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].adopted);
+        // no confirm: nothing is deleted
+        let id = listed[0].id.clone();
+        assert!(delete_model_checked(&app, &models, &id, false).is_err());
+        assert!(a.exists() && b.exists());
+        delete_model_checked(&app, &models, &id, true).unwrap();
+        assert!(!a.exists() && !b.exists());
+        assert!(
+            theirs.join("notes.txt").exists(),
+            "their folder and other files stay"
+        );
+        assert!(list_local_models_adopted(&app, &models, &[]).is_empty());
     }
 }

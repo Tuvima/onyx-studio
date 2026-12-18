@@ -639,7 +639,7 @@ pub fn build_checks(r: &HardwareReport, min_driver: u32) -> Vec<Check> {
                 check("storage", CheckStatus::Ok, "Storage", format!("{free_gb} GB free on {}, {desc}. {room}", d.mount), None)
             }
         }
-        None => check("storage", CheckStatus::Warn, "Storage", "We couldn't find a drive to keep models on.", Some("Pick a folder for models in setup.")),
+        None => check("storage", CheckStatus::Warn, "Storage", "We couldn't find a drive to keep models on.", Some("Pick a folder for models in Settings, under Computer.")),
     });
 
     // Operating system

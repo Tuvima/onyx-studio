@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { Activity, Copy, MemoryStick, Play, RotateCw, Square } from "lucide-react";
+import { Activity, Copy, Gauge, MemoryStick, Play, RotateCw, Square } from "lucide-react";
 import { Button, Card, EmptyState, ErrorState, Progress, cx, formatBytes, toShownError, useModelDirectory } from "../../components";
-import { getBasaltConfig, getHardwareReport, getMetrics, getServerStatus, onServerStatus, startServer, stopServer } from "../../lib/api";
-import type { HardwareReport, Metrics, ServerStatus } from "../../lib/api";
-import { aliasFrom, baseUrlFor, curlExample, describeState, formatContextShare, formatMib, formatRate, formatSeconds, formatTokensPerSecond, sharePercent, vramSplit, wordsPerSecondNote } from "./format";
+import { getBasaltConfig, getHardwareReport, getMetrics, getServerStatus, getSpeedHistory, onServerStatus, runSpeedTest, startServer, stopServer } from "../../lib/api";
+import type { HardwareReport, Metrics, ServerStatus, SpeedResult } from "../../lib/api";
+import { aliasFrom, baseUrlFor, curlExample, describeState, formatContextShare, formatMib, formatRate, formatSeconds, formatTokensPerSecond, sharePercent, speedTestBlocker, vramSplit, wordsNote, wordsPerSecondNote } from "./format";
+import { useStreamStore } from "../chat/streamStore";
+import { BasaltUpdateBanner } from "./BasaltUpdate";
 import { usePageVisible } from "./usePageVisible";
 
 /** Metrics refresh every 1.5 s, and only while the window is visible. */
@@ -66,6 +68,13 @@ export function DashboardPage() {
     },
     onSuccess: (next) => queryClient.setQueryData(["server-status"], next),
   });
+  const speedHistory = useQuery({ queryKey: ["speed-history"], queryFn: getSpeedHistory });
+  const speedTest = useMutation({
+    mutationFn: () => runSpeedTest(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["speed-history"] }),
+  });
+  const replyStreaming = useStreamStore((st) => Object.values(st.streams).some((x) => !x.done)) || metrics.data?.state === "generating";
+  const speedBlocker = speedTest.isPending ? "A speed test is running." : speedTestBlocker(s?.state, replyStreaming);
   const busy = start.isPending || stop.isPending || restart.isPending;
   const starting = s?.state === "starting" || start.isPending || restart.isPending;
 
@@ -86,9 +95,14 @@ export function DashboardPage() {
             onStart={() => start.mutate()}
             onStop={() => stop.mutate()}
             onRestart={() => restart.mutate()}
+            speedTest={{ pending: speedTest.isPending, blocker: speedBlocker, onRun: () => speedTest.mutate() }}
           />
         ) : null}
       </header>
+      {speedTest.isError ? <ShownError error={speedTest.error} onRetry={() => speedTest.mutate()} /> : null}
+      {live || (speedHistory.data && speedHistory.data.length > 0) ? <SpeedTests result={speedTest.data} history={speedHistory.data ?? []} directory={directory} /> : null}
+
+      <BasaltUpdateBanner />
 
       {status.isError ? <ShownError error={status.error} onRetry={() => void status.refetch()} /> : null}
       {actionError ? (
@@ -156,11 +170,19 @@ function ShownError({ error, onRetry }: { error: unknown; onRetry: () => void })
   return <ErrorState message={shown.message} details={shown.details} fixLabel="Try again" onFix={onRetry} />;
 }
 
-function ServerButtons(props: { state: ServerStatus["state"]; busy: boolean; onStart: () => void; onStop: () => void; onRestart: () => void }) {
-  const { state, busy, onStart, onStop, onRestart } = props;
+interface SpeedTestButton {
+  pending: boolean;
+  /** Why the button is off (shown next to it), or null when it can run. */
+  blocker: string | null;
+  onRun: () => void;
+}
+
+function ServerButtons(props: { state: ServerStatus["state"]; busy: boolean; onStart: () => void; onStop: () => void; onRestart: () => void; speedTest: SpeedTestButton }) {
+  const { state, busy, onStart, onStop, onRestart, speedTest } = props;
   if (state === "running" || state === "external") {
     return (
-      <div className="flex flex-wrap gap-2.5">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <SpeedButton speedTest={speedTest} busy={busy} />
         <Button variant="ghost" leading={<RotateCw size={16} aria-hidden="true" />} onClick={onRestart} disabled={busy}>
           Restart
         </Button>
@@ -172,9 +194,58 @@ function ServerButtons(props: { state: ServerStatus["state"]; busy: boolean; onS
   }
   if (state === "starting") return null;
   return (
-    <Button variant="primary" leading={<Play size={16} aria-hidden="true" />} onClick={onStart} disabled={busy}>
-      Start the AI
-    </Button>
+    <div className="flex flex-wrap items-center gap-2.5">
+      <SpeedButton speedTest={speedTest} busy={busy} />
+      <Button variant="primary" leading={<Play size={16} aria-hidden="true" />} onClick={onStart} disabled={busy}>
+        Start the AI
+      </Button>
+    </div>
+  );
+}
+
+/** "Test my speed": off, with the reason written next to it, when the AI isn't running or a reply is streaming. */
+function SpeedButton({ speedTest, busy }: { speedTest: SpeedTestButton; busy: boolean }) {
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button variant="ghost" leading={<Gauge size={16} aria-hidden="true" />} onClick={speedTest.onRun} disabled={speedTest.blocker !== null || busy} aria-describedby="speed-test-reason">
+        {speedTest.pending ? "Testing…" : "Test my speed"}
+      </Button>
+      {speedTest.blocker !== null && !speedTest.pending ? (
+        <span id="speed-test-reason" className="text-xs text-text-secondary">
+          {speedTest.blocker}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function SpeedTests({ result, history, directory }: { result: SpeedResult | undefined; history: SpeedResult[]; directory: ReturnType<typeof useModelDirectory> }) {
+  if (!result && history.length === 0) return null;
+  const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return (
+    <section aria-labelledby="speed-tests-title" className="flex flex-col gap-3 rounded-xl border border-stone-850 bg-stone-900 p-5">
+      <h2 id="speed-tests-title" className="m-0 text-base font-semibold text-stone-50">
+        Speed tests
+      </h2>
+      {result ? (
+        <p role="status" className="m-0 text-stone-50">
+          <span className="text-[28px] font-bold leading-none text-ember-300">{Math.round(result.tokensPerSecond)}</span> <span className="text-text-secondary">tokens/s · {wordsNote(result.wordsPerSecond)}</span>
+        </p>
+      ) : null}
+      {history.length > 0 ? (
+        <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-[13px]" aria-label="Last speed tests">
+          {history.map((h) => (
+            <li key={h.date} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 text-stone-200">
+              <span>
+                {when(h.date)} · {directory.describe({ provider: "local", model: h.model }).name} · {h.preset}
+              </span>
+              <span className="text-stone-50">{Math.round(h.tokensPerSecond)} tokens/s</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className="m-0 text-xs text-text-secondary">Sends one short fixed request to the model on this PC. Nothing leaves your computer.</p>
+    </section>
   );
 }
 

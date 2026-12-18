@@ -55,6 +55,51 @@ describe("General: guard rail", () => {
     spy.mockRestore();
   });
 
+  it("Advanced: saves a preset, deletes it with an undo, and the list survives a reload", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    await screen.findByText("Will start, with RAM help");
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Save as preset…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Save as preset" });
+    const save = within(dialog).getByRole("button", { name: "Save preset" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await userEvent.type(within(dialog).getByLabelText("Preset name"), "recommended");
+    expect(within(dialog).getByText(/already a built-in preset/)).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    await userEvent.clear(within(dialog).getByLabelText("Preset name"));
+    await userEvent.type(within(dialog).getByLabelText("Preset name"), "  Night mode ");
+    await userEvent.click(save);
+    expect(await screen.findByRole("button", { name: "Night mode" })).toBeTruthy();
+    expect((await api.getSettings()).presets.map((p) => p.name)).toEqual(["Night mode"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete preset Night mode" }));
+    expect(await screen.findByText("Deleted preset “Night mode”.")).toBeTruthy();
+    expect((await api.getSettings()).presets).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("button", { name: "Night mode" })).toBeTruthy();
+    expect((await api.getSettings()).presets.map((p) => p.name)).toEqual(["Night mode"]);
+
+    // Built-in presets have no delete button.
+    expect(screen.queryByRole("button", { name: "Delete preset Recommended" })).toBeNull();
+
+    // The undo toast goes away after five seconds.
+    await userEvent.click(screen.getByRole("button", { name: "Delete preset Night mode" }));
+    expect(await screen.findByText("Deleted preset “Night mode”.")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Deleted preset “Night mode”.")).toBeNull(), { timeout: 7000 });
+    expect((await api.getSettings()).presets).toEqual([]);
+  }, 20000);
+
+  it("Advanced: shows how memory is split, in plain words", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    await screen.findByText("Will start, with RAM help");
+    expect(screen.queryByTestId("memory-split")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    const bar = await screen.findByTestId("memory-split");
+    expect(within(bar).getByText(/leaving 4\.0 GB free\. Another 8\.6 GB of the model sits in RAM\./)).toBeTruthy();
+    expect(within(bar).getByText("Model on the graphics card 13.0 GB")).toBeTruthy();
+    expect(within(bar).getByText("Conversation memory 0.1 GB")).toBeTruthy();
+  });
+
   it("Advanced: shows rows, marks a change and resets it, and shows the Basalt config", async () => {
     renderWithProviders(<SettingsPage />, "/settings?tab=general");
     await screen.findByText("Will start, with RAM help");
@@ -227,6 +272,38 @@ describe("This computer", () => {
     await waitFor(() => expect(move).toHaveBeenCalledWith("D:\\Models"));
     expect(await within(dialog).findByText("Your models are in their new folder.")).toBeTruthy();
     move.mockRestore();
+  });
+
+  it("cancels a move in progress and says the models stayed where they were", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const move = vi.spyOn(api, "moveModelsFolder").mockImplementation(() => new Promise<void>((_, reject) => (fail = reject)));
+    const cancel = vi.spyOn(api, "cancelMoveModels").mockResolvedValue();
+    renderWithProviders(<SettingsPage />, "/settings?tab=computer");
+    await userEvent.click(await screen.findByRole("button", { name: "Move models folder" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move your models" });
+    await userEvent.type(within(dialog).getByLabelText("New folder"), "D:\\Models");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Move models" }));
+    await waitFor(() => expect(move).toHaveBeenCalled());
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Cancel the move" }));
+    expect(cancel).toHaveBeenCalled();
+    fail({ code: "cancelled", message: "Cancelled.", fix: null });
+    expect(await within(dialog).findByText(/Move cancelled\. Your models are still in/)).toBeTruthy();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    move.mockRestore();
+    cancel.mockRestore();
+  });
+
+  it("changes the engine folder (keeping the models folder) and says it will be set up again", async () => {
+    const set = vi.spyOn(api, "setLocations");
+    renderWithProviders(<SettingsPage />, "/settings?tab=computer");
+    await userEvent.click(await screen.findByRole("button", { name: "Change engine folder" }));
+    const dialog = await screen.findByRole("dialog", { name: "Change the engine folder" });
+    expect(within(dialog).getByText(/set the AI engine up again/)).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText("New folder"), "D:\\Engine");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Use this folder" }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith("D:\\Engine", "E:\\Onyx Studio Models"));
+    expect(await within(dialog).findByText(/The engine is being set up/)).toBeTruthy();
+    set.mockRestore();
   });
 
   it("shows recent log lines", async () => {

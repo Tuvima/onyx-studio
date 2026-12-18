@@ -79,6 +79,10 @@ pub struct Message {
     pub model: Option<ModelRef>,
     pub stats: Option<Stats>,
     pub reasoning: Option<String>,
+    /// How long the model thought, in milliseconds (first reasoning words to first answer words).
+    /// Missing in chats saved before this was recorded.
+    #[serde(default)]
+    pub reasoning_ms: Option<u64>,
     pub created_at: String,
 }
 
@@ -627,8 +631,19 @@ struct Acc {
     text: String,
     reasoning: String,
     first: Option<Instant>,
+    first_reasoning: Option<Instant>,
+    first_text: Option<Instant>,
     pieces: u64,
     batcher: Batcher,
+}
+
+/// Milliseconds from the first reasoning words to the first answer words, when both happened in that order.
+pub(crate) fn reasoning_duration_ms(
+    first_reasoning: Option<Instant>,
+    first_text: Option<Instant>,
+) -> Option<u64> {
+    let (r, t) = (first_reasoning?, first_text?);
+    (t >= r).then(|| t.duration_since(r).as_millis() as u64)
 }
 
 impl ChatService {
@@ -646,6 +661,11 @@ impl ChatService {
             local_base,
             active: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// True while any chat is streaming an answer.
+    pub fn is_generating(&self) -> bool {
+        !self.active.lock().unwrap().is_empty()
     }
 
     /// Stops the answer being written in this chat (what was written so far is kept).
@@ -740,6 +760,7 @@ impl ChatService {
             model: None,
             stats: None,
             reasoning: None,
+            reasoning_ms: None,
             created_at: now(),
         });
         let chat = save_chat(&self.app, chat)?;
@@ -801,6 +822,12 @@ impl ChatService {
                             a.first = Some(Instant::now());
                         }
                         a.pieces += 1;
+                        if !d.reasoning.is_empty() && a.first_reasoning.is_none() {
+                            a.first_reasoning = Some(Instant::now());
+                        }
+                        if !d.text.is_empty() && a.first_text.is_none() {
+                            a.first_text = Some(Instant::now());
+                        }
                         a.text.push_str(&d.text);
                         a.reasoning.push_str(&d.reasoning);
                         a.batcher.push(d)
@@ -813,7 +840,7 @@ impl ChatService {
             )
             .await;
 
-        let (rest, text, reasoning, first, pieces) = {
+        let (rest, text, reasoning, first, pieces, reasoning_ms) = {
             let mut a = acc.lock().unwrap();
             (
                 a.batcher.flush(),
@@ -821,6 +848,7 @@ impl ChatService {
                 std::mem::take(&mut a.reasoning),
                 a.first,
                 a.pieces,
+                reasoning_duration_ms(a.first_reasoning, a.first_text),
             )
         };
         let tokens = match &result {
@@ -870,6 +898,7 @@ impl ChatService {
             model: Some(model_ref),
             stats,
             reasoning: (!reasoning.is_empty()).then_some(reasoning),
+            reasoning_ms,
             created_at: now(),
         };
         chat.messages.push(msg.clone());
@@ -926,6 +955,91 @@ mod tests {
             "data: {\"choices\":[],\"usage\":{\"completion_tokens\":4}}\n\ndata: [DONE]\n\n",
         );
         s
+    }
+
+    #[test]
+    fn thinking_time_runs_from_first_reasoning_to_first_answer_words() {
+        let t0 = Instant::now();
+        let at = |ms: u64| Some(t0 + std::time::Duration::from_millis(ms));
+        assert_eq!(reasoning_duration_ms(at(100), at(2600)), Some(2500));
+        assert_eq!(
+            reasoning_duration_ms(None, at(5)),
+            None,
+            "no reasoning, no thinking time"
+        );
+        assert_eq!(
+            reasoning_duration_ms(at(5), None),
+            None,
+            "stopped while still thinking"
+        );
+        assert_eq!(reasoning_duration_ms(at(900), at(100)), None);
+    }
+
+    #[test]
+    fn old_chats_without_thinking_time_still_load_and_the_field_round_trips() {
+        let old = r#"{"id":"m1","role":"assistant","parts":[{"kind":"text","text":"Hi"}],
+            "model":null,"stats":null,"reasoning":"hmm","createdAt":"2026-01-01T00:00:00Z"}"#;
+        let m: Message = serde_json::from_str(old).unwrap();
+        assert_eq!(m.reasoning_ms, None);
+        let mut with = m.clone();
+        with.reasoning_ms = Some(2500);
+        let json = serde_json::to_value(&with).unwrap();
+        assert_eq!(json["reasoningMs"], 2500);
+        assert_eq!(serde_json::from_value::<Message>(json).unwrap(), with);
+    }
+
+    fn sse_with_reasoning(thoughts: &[&str], pieces: &[&str]) -> String {
+        let mut s = String::new();
+        for t in thoughts {
+            s.push_str(&format!(
+                "data: {}\n\n",
+                serde_json::json!({"choices":[{"delta":{"reasoning_content": t}}]})
+            ));
+        }
+        s.push_str(&sse(pieces));
+        s
+    }
+
+    #[tokio::test]
+    async fn thinking_time_is_saved_and_survives_a_reload_and_a_model_switch() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(sse_with_reasoning(&["Let me ", "think."], &["Done."])),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _store) = service(dir.path(), server.uri());
+        let c = save_chat(dir.path(), chat(ModelRef::local("qwen4"))).unwrap();
+        let emit: ChatEmitter = Arc::new(|_| {});
+        let msg = svc
+            .send_message(
+                &c.id,
+                vec![IncomingPart::Text {
+                    text: "Think about it".into(),
+                }],
+                ChatOptions::default(),
+                emit,
+            )
+            .await
+            .unwrap();
+        assert_eq!(msg.reasoning.as_deref(), Some("Let me think."));
+        assert!(msg.reasoning_ms.is_some(), "thinking time is recorded");
+        // A fresh read from disk (a restart) has it.
+        let mut saved = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(saved.messages[1].reasoning_ms, msg.reasoning_ms);
+        // Switching the chat to another provider's model keeps it.
+        saved.model = ModelRef {
+            provider: "openai".into(),
+            model: "gpt-x".into(),
+        };
+        save_chat(dir.path(), saved).unwrap();
+        let again = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(again.messages[1].reasoning_ms, msg.reasoning_ms);
+        assert!(!svc.is_generating());
     }
 
     #[test]
@@ -1022,6 +1136,7 @@ mod tests {
                 model: None,
                 stats: None,
                 reasoning: None,
+                reasoning_ms: None,
                 created_at: String::new(),
             },
             Message {
@@ -1033,6 +1148,7 @@ mod tests {
                 model: None,
                 stats: None,
                 reasoning: None,
+                reasoning_ms: None,
                 created_at: String::new(),
             },
             Message {
@@ -1044,6 +1160,7 @@ mod tests {
                 model: None,
                 stats: None,
                 reasoning: None,
+                reasoning_ms: None,
                 created_at: String::new(),
             },
         ];
@@ -1287,6 +1404,7 @@ mod tests {
             model: None,
             stats: None,
             reasoning: None,
+            reasoning_ms: None,
             created_at: String::new(),
         }];
         c

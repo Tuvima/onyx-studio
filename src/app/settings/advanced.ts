@@ -1,5 +1,5 @@
 // Pure helpers for Settings > General: the Advanced rows, presets and the guard-rail wording.
-import type { FitBadge, Settings } from "../../lib/api";
+import type { FitBadge, MemorySplit, Settings } from "../../lib/api";
 
 export interface RowOption {
   value: unknown;
@@ -128,6 +128,39 @@ export function applyPreset(settings: Settings, p: PresetChoice): Settings {
   return { ...settings, simple: p.simple, advanced: { ...p.advanced } };
 }
 
+export const PRESET_NAME_MAX = 40;
+
+/** Why a preset name can't be used (plain words), or null when it is fine. Mirrors the core's rules. */
+export function presetNameError(raw: string, existing: { name: string }[]): string | null {
+  const name = raw.trim();
+  if (name.length === 0) return "Give the preset a name.";
+  if ([...name].length > PRESET_NAME_MAX) return `Use ${PRESET_NAME_MAX} characters or fewer.`;
+  const lower = name.toLowerCase();
+  if (BUILT_IN_PRESETS.some((p) => p.name.toLowerCase() === lower)) return `“${name}” is already a built-in preset.`;
+  if (existing.some((p) => p.name.toLowerCase() === lower)) return `You already have a preset called “${name}”.`;
+  return null;
+}
+
+/** Stores the current simple and advanced values as a named preset (the name is trimmed). */
+export function addUserPreset(settings: Settings, rawName: string): Settings {
+  const error = presetNameError(rawName, settings.presets);
+  if (error) throw new Error(error);
+  return { ...settings, presets: [...settings.presets, { name: rawName.trim(), simple: { ...settings.simple }, advanced: { ...settings.advanced } }] };
+}
+
+/** Removes a saved preset by name. Built-in presets are never stored, so they can't be removed. */
+export function removeUserPreset(settings: Settings, name: string): Settings {
+  return { ...settings, presets: settings.presets.filter((p) => p.name !== name) };
+}
+
+/** Puts a deleted preset back where it was (undo). */
+export function restoreUserPreset(settings: Settings, preset: Settings["presets"][number], index: number): Settings {
+  if (settings.presets.some((p) => p.name.toLowerCase() === preset.name.toLowerCase())) return settings;
+  const presets = [...settings.presets];
+  presets.splice(Math.min(index, presets.length), 0, preset);
+  return { ...settings, presets };
+}
+
 export function isDirty(a: Settings, b: Settings): boolean {
   return !same(a.simple, b.simple) || !same(a.advanced, b.advanced);
 }
@@ -152,4 +185,34 @@ export const GUARD_TEXT = { ok: "text-ok", warn: "text-ember-300", error: "text-
 /** "Starts at 378,880 tokens" style lines for "Show details". */
 export function contextLines(largest: Record<string, { starts: number; fits: number }>): string[] {
   return Object.entries(largest).map(([kv, v]) => `${kv}: up to ${v.starts.toLocaleString("en-US")} tokens`);
+}
+
+export interface SplitSegment {
+  key: "gpuModel" | "ramModel" | "conversation" | "free";
+  label: string;
+  bytes: number;
+  /** Share of the whole bar, 0 to 100; the four add up to 100. */
+  percent: number;
+  /** "12.9 GB", one decimal. */
+  gb: string;
+}
+
+const SPLIT_LABELS: Record<SplitSegment["key"], string> = {
+  gpuModel: "Model on the graphics card",
+  ramModel: "Model in RAM",
+  conversation: "Conversation memory",
+  free: "Free",
+};
+
+/** The stacked bar's four parts, in order, with the sizes in GB (one decimal) and shares that add up to 100. */
+export function splitSegments(split: MemorySplit): SplitSegment[] {
+  const keys: SplitSegment["key"][] = ["gpuModel", "ramModel", "conversation", "free"];
+  const total = keys.reduce((n, k) => n + split[k], 0);
+  return keys.map((key) => ({
+    key,
+    label: SPLIT_LABELS[key],
+    bytes: split[key],
+    percent: total > 0 ? (split[key] / total) * 100 : 0,
+    gb: `${(split[key] / 1_000_000_000).toFixed(1)} GB`,
+  }));
 }

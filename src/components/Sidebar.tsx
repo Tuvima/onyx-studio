@@ -6,10 +6,12 @@ import { getMetrics, getServerStatus, getTransportMode, listChats, listProjects,
 import type { ChatSummary, Project } from "../lib/api";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
+import { DownloadsIndicator } from "./Downloads";
 import { ErrorState } from "./ErrorState";
 import { cx } from "./cx";
 import { toShownError } from "./toError";
 import { useModelDirectory } from "./useModelDirectory";
+import { UpdateNotice } from "./UpdateNotice";
 
 /** The main screens. Other screen packets add their routes under these. */
 export const navItems = [
@@ -64,9 +66,14 @@ export function Sidebar() {
           </li>
         ))}
       </ul>
+      <DownloadsIndicator className="md:hidden" />
       <div className={cx("flex-col gap-4 md:flex md:flex-1", listsOpen ? "flex" : "hidden")}>
         <ChatLists onNewProject={() => setNewProject(true)} />
-        <RunningModel />
+        <div className="mt-auto flex flex-col gap-3">
+          <DownloadsIndicator className="max-md:hidden" />
+          <RunningModel />
+          <UpdateNotice />
+        </div>
       </div>
       <NewProjectDialog open={newProject} onClose={() => setNewProject(false)} />
     </nav>

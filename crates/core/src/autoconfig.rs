@@ -133,7 +133,119 @@ pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<()> {
     for p in &settings.presets {
         validate_advanced(&p.advanced)?;
     }
+    validate_presets(&settings.presets)?;
     save_json(&settings_file(app_dir), settings)
+}
+
+/// Names of the presets that ship with Onyx Studio. They can't be reused or deleted.
+pub const BUILT_IN_PRESET_NAMES: [&str; 3] = ["Recommended", "Longest memory", "Fastest replies"];
+
+/// The presets that ship with Onyx Studio (the same values the Settings screen offers).
+pub fn built_in_presets() -> Vec<Preset> {
+    let preset = |name: &str, conversation_length, thinking, save_memory| Preset {
+        name: name.to_string(),
+        simple: SimpleSettings {
+            conversation_length,
+            thinking,
+            save_memory,
+        },
+        advanced: BTreeMap::new(),
+    };
+    vec![
+        preset(
+            "Recommended",
+            ConversationLength::Long,
+            Thinking::Deep,
+            false,
+        ),
+        preset(
+            "Longest memory",
+            ConversationLength::Longest,
+            Thinking::Deep,
+            true,
+        ),
+        preset(
+            "Fastest replies",
+            ConversationLength::Standard,
+            Thinking::Off,
+            false,
+        ),
+    ]
+}
+
+/// The name of the saved or built-in preset that matches these settings exactly, or "Custom".
+pub fn preset_name_for(settings: &Settings) -> String {
+    let matches = |p: &Preset| p.simple == settings.simple && p.advanced == settings.advanced;
+    settings
+        .presets
+        .iter()
+        .chain(built_in_presets().iter())
+        .find(|p| matches(p))
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Custom".to_string())
+}
+
+/// Longest preset name.
+pub const PRESET_NAME_MAX: usize = 40;
+
+/// Checks one preset name: already trimmed, 1 to 40 characters, not a built-in name.
+pub fn validate_preset_name(name: &str) -> Result<()> {
+    let n = name.chars().count();
+    if name.trim() != name || n == 0 {
+        return Err(OnyxError::Invalid(
+            "Give the preset a name (no spaces at the start or end).".into(),
+        ));
+    }
+    if n > PRESET_NAME_MAX {
+        return Err(OnyxError::Invalid(format!(
+            "Preset names can be up to {PRESET_NAME_MAX} characters."
+        )));
+    }
+    if BUILT_IN_PRESET_NAMES
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(name))
+    {
+        return Err(OnyxError::Invalid(format!(
+            "“{name}” is already a built-in preset."
+        )));
+    }
+    Ok(())
+}
+
+/// Checks the saved presets: valid names, and no two the same (ignoring capital letters).
+pub fn validate_presets(presets: &[Preset]) -> Result<()> {
+    let mut seen: Vec<String> = Vec::new();
+    for p in presets {
+        validate_preset_name(&p.name)?;
+        let key = p.name.to_lowercase();
+        if seen.contains(&key) {
+            return Err(OnyxError::Invalid(format!(
+                "You already have a preset called “{}”.",
+                p.name
+            )));
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
+/// Adds a preset holding the current simple and advanced values (the name is trimmed first).
+pub fn add_preset(settings: &Settings, name: &str) -> Result<Settings> {
+    let mut next = settings.clone();
+    next.presets.push(Preset {
+        name: name.trim().to_string(),
+        simple: settings.simple,
+        advanced: settings.advanced.clone(),
+    });
+    validate_presets(&next.presets)?;
+    Ok(next)
+}
+
+/// Removes a user preset by name (built-in presets are not stored, so they can't be removed).
+pub fn remove_preset(settings: &Settings, name: &str) -> Settings {
+    let mut next = settings.clone();
+    next.presets.retain(|p| p.name != name);
+    next
 }
 
 fn schema() -> Value {
@@ -816,6 +928,56 @@ mod tests {
         assert_eq!(load_settings(dir.path()).unwrap(), s);
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["simple"]["conversationLength"], "long");
+    }
+
+    #[test]
+    fn built_in_presets_match_their_reserved_names_and_are_found_by_value() {
+        let built = built_in_presets();
+        assert_eq!(
+            built.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            BUILT_IN_PRESET_NAMES
+        );
+        assert_eq!(preset_name_for(&Settings::default()), "Recommended");
+        let mut fast = Settings {
+            simple: built[2].simple,
+            ..Default::default()
+        };
+        assert_eq!(preset_name_for(&fast), "Fastest replies");
+        fast.advanced.insert("kv".into(), Value::from("fp16"));
+        assert_eq!(preset_name_for(&fast), "Custom");
+        let saved = add_preset(&fast, "Mine").unwrap();
+        assert_eq!(preset_name_for(&saved), "Mine");
+    }
+
+    #[test]
+    fn preset_create_delete_and_name_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        s.advanced.insert("kv".into(), Value::from("fp16"));
+        let a = add_preset(&s, "  Night mode ").unwrap();
+        assert_eq!(a.presets[0].name, "Night mode");
+        assert_eq!(a.presets[0].advanced["kv"], "fp16");
+        save_settings(dir.path(), &a).unwrap();
+        assert_eq!(load_settings(dir.path()).unwrap().presets.len(), 1);
+        // Unique (ignoring capitals), not built-in, 1 to 40 characters.
+        assert!(add_preset(&a, "night MODE").is_err());
+        assert!(add_preset(&a, "recommended").is_err());
+        assert!(add_preset(&a, "   ").is_err());
+        assert!(add_preset(&a, &"x".repeat(41)).is_err());
+        assert!(add_preset(&a, &"x".repeat(40)).is_ok());
+        // Saving refuses bad names that skipped the helper.
+        let mut bad = a.clone();
+        bad.presets.push(bad.presets[0].clone());
+        assert!(save_settings(dir.path(), &bad).is_err());
+        // Delete, and undo is just saving the earlier settings again.
+        let gone = remove_preset(&a, "Night mode");
+        save_settings(dir.path(), &gone).unwrap();
+        assert!(load_settings(dir.path()).unwrap().presets.is_empty());
+        save_settings(dir.path(), &a).unwrap();
+        assert_eq!(
+            load_settings(dir.path()).unwrap().presets[0].name,
+            "Night mode"
+        );
     }
 
     #[cfg(unix)]

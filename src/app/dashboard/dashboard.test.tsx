@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test-utils";
-import { getServerStatus, startServer, stopServer } from "../../lib/api";
+import { getServerStatus, getSpeedHistory, startServer, stopServer } from "../../lib/api";
+import * as api from "../../lib/api";
+import { useStreamStore } from "../chat/streamStore";
 import type { Metrics } from "../../lib/api";
 import { DashboardPage } from "./index";
 
@@ -67,5 +69,42 @@ describe("dashboard (browser preview API)", () => {
     renderWithProviders(<DashboardPage />, "/dashboard");
     expect(await screen.findByRole("button", { name: "Start the AI" })).toBeTruthy();
     expect(screen.queryByText("tokens/s")).toBeNull();
+  });
+
+  it("tests the speed, shows tokens/s and words a second, and lists the last results", async () => {
+    renderWithProviders(<DashboardPage />, "/dashboard");
+    const button = (await screen.findByRole("button", { name: "Test my speed" })) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    await userEvent.click(button);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("203");
+    expect(status.textContent).toContain("About 150 words a second");
+    const list = await screen.findByRole("list", { name: "Last speed tests" });
+    expect(list.textContent).toContain("Recommended");
+    expect((await getSpeedHistory()).length).toBeGreaterThan(0);
+  });
+
+  it("disables the speed test with a reason while a reply is streaming", async () => {
+    renderWithProviders(<DashboardPage />, "/dashboard");
+    const button = (await screen.findByRole("button", { name: "Test my speed" })) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    useStreamStore.getState().begin("chat-1");
+    await waitFor(() => expect(button.disabled).toBe(true));
+    expect(screen.getByText("Wait for the reply that is being written to finish.")).toBeTruthy();
+    useStreamStore.getState().finish("chat-1");
+    await waitFor(() => expect(button.disabled).toBe(false));
+  });
+
+  it("disables the speed test with a reason, and never calls it, when the AI isn't running", async () => {
+    await stopServer();
+    const spy = vi.spyOn(api, "runSpeedTest");
+    renderWithProviders(<DashboardPage />, "/dashboard");
+    await screen.findByRole("button", { name: "Start the AI" });
+    const button = screen.getByRole("button", { name: "Test my speed" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText("Start your AI first, then test its speed.")).toBeTruthy();
+    await userEvent.click(button);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
   });
 });
