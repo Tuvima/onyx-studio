@@ -181,6 +181,7 @@ function AssistantMessage({ message, actions, results, live }: { message: Messag
         ) : null,
       )}
       <ModelLine model={message.model} stats={message.stats} />
+      {message.note ? <p className="m-0 text-xs text-text-secondary">{message.note}</p> : null}
       {actions}
     </div>
   );

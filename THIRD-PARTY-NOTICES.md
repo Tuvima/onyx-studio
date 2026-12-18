@@ -50,6 +50,12 @@ Added with the model library, downloads and server control:
 | keyring (with linux-keyutils on Linux, and the native Windows and macOS stores), regex, chrono, libc | Their respective authors | MIT or Apache-2.0 | Built into the app; keyring keeps the Hugging Face token and cloud keys in the operating system's secure store |
 | jsonschema (without its network features) | Their respective authors | MIT | Built into the app since the answer format (Settings > Advanced) checks the schema you paste; also used while testing to check generated Basalt configs against Basalt's schema |
 
+Added with MCP connections:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| windows-sys (Windows only) | Microsoft | MIT or Apache-2.0 | Built into the Windows app; puts the programs of a connection in a Job Object so none outlive it |
+
 Added with chats, cloud providers and other devices:
 
 | Component | Publisher | Licence | How Onyx Studio gets it |

@@ -16,6 +16,7 @@ import { toShownError, type ShownError } from "../../components/toError";
 import { useModelDirectory } from "../../components/useModelDirectory";
 import { readAttachment, type Attachment } from "./attachments";
 import { Composer } from "./Composer";
+import { TWO_LOCAL_MODELS } from "./compareRules";
 import { CompareView, type CompareColumn } from "./CompareView";
 import { deliverFile, printToPdf } from "./exportFile";
 import { FindBar } from "./FindBar";
@@ -585,7 +586,6 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             <div className="max-h-[60%] overflow-auto px-5 pb-3 md:px-7">
               <CompareView
                 columns={compareColumns}
-                note={comparison?.outcome?.note ?? (comparison && !comparison.outcome && comparison.models.every((m) => m.provider === "local") ? "Both models run on this PC. If they don't fit in memory together, they take turns." : null)}
                 onKeep={comparison?.outcome ? (id) => void keepAnswer(id) : undefined}
                 busy={generating}
               />
@@ -652,6 +652,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       >
         <ModelPicker
           value={compareWith ?? model}
+          unavailable={(ref) => (model.provider === "local" && ref.provider === "local" ? TWO_LOCAL_MODELS : null)}
           onChange={(ref) => {
             if (ref.provider !== model.provider || ref.model !== model.model) {
               setCompareWith(ref);

@@ -1323,12 +1323,32 @@ export async function addMcpServer(server: NewMcpServer): Promise<McpServer> {
       tools: [],
       status: "not-checked",
       error: null,
-      commandLine: server.kind === "stdio" ? server.confirmedCommand : server.url,
+      commandLine: server.kind === "stdio" ? commandLineOnly(server.confirmedCommand) : server.url,
+      confirmLine: server.kind === "stdio" ? server.confirmedCommand : server.url,
+      changedOutside: false,
     };
     previewServers.push(added);
     return structuredClone(added);
   }
   return invoke<McpServer>("add_mcp_server", { server });
+}
+
+/** The first line of a confirmed command (the part before the secret setting names). */
+function commandLineOnly(confirmed: string): string {
+  return confirmed.split("\n")[0];
+}
+
+/** Turns a connection back on after its full command was shown again (it was changed outside the app). Maps to `confirm_mcp_server`. */
+export async function confirmMcpServer(id: string, confirmed: string): Promise<void> {
+  if (!isTauri()) {
+    const s = previewServers.find((x) => x.id === id);
+    if (s) {
+      s.enabled = true;
+      s.changedOutside = false;
+    }
+    return;
+  }
+  return invoke<void>("confirm_mcp_server", { id, confirmed });
 }
 
 /** Removes a connection and its saved secrets. Maps to `remove_mcp_server`. */
@@ -1448,7 +1468,7 @@ export async function compareMessage(chatId: string, parts: IncomingPart[], othe
     const b = make(1, other);
     chat.messages.push(a);
     browserOther.set(chatId, [...(browserOther.get(chatId) ?? []), b]);
-    return { userMessageId: user.id, answers: [{ side: 0, model: chat.model, message: a, error: null }, { side: 1, model: other, message: b, error: null }], sequential: false, note: null };
+    return { userMessageId: user.id, answers: [{ side: 0, model: chat.model, message: a, error: null }, { side: 1, model: other, message: b, error: null }] };
   }
   return invoke<CompareOutcome>("compare_message", { chatId, parts, other, options: options ?? null });
 }

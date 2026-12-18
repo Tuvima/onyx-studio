@@ -1488,6 +1488,17 @@ pub async fn set_mcp_enabled(
 }
 
 #[cfg(not(client_only))]
+/// Turns a connection back on after the person saw its full command again (it was changed outside the app).
+#[tauri::command]
+pub async fn confirm_mcp_server(
+    services: State<'_, Services>,
+    id: String,
+    confirmed: String,
+) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().confirm_changed(&id, &confirmed).await?)
+}
+
+#[cfg(not(client_only))]
 /// "Ask every time" or "Allow without asking" for one tool of a connection.
 #[tauri::command]
 pub fn set_mcp_tool_policy(

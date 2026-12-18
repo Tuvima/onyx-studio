@@ -120,6 +120,9 @@ pub struct Message {
     /// chat is read, only when there is more than one; never stored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub siblings: Vec<String>,
+    /// A line shown under the answer, for example that the exact answer format was off while tools were on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A conversation.
@@ -1115,19 +1118,19 @@ pub struct CompareAnswer {
     pub error: Option<ApiError>,
 }
 
+/// Shown under a reply written with tools on while an exact answer format is chosen: the format is not sent then.
+pub const FORMAT_OFF_WITH_TOOLS: &str = "Exact answer format is off while tools are on.";
+
+/// Why two models on this PC can't be compared yet.
+pub const TWO_LOCAL_MODELS: &str = "Comparing two models on this PC comes in a later update. You can compare with a cloud model or a model on another PC.";
+
 /// What a comparison produced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompareOutcome {
     pub user_message_id: String,
     pub answers: Vec<CompareAnswer>,
-    /// The two models took turns (both are local and don't fit together).
-    pub sequential: bool,
-    pub note: Option<String>,
 }
-
-/// Says whether two local models fit on this PC together.
-pub type BothFit = Arc<dyn Fn(&ModelRef, &ModelRef) -> bool + Send + Sync>;
 
 /// Callback receiving chat events.
 pub type ChatEmitter = Arc<dyn Fn(ChatEvent) + Send + Sync>;
@@ -1144,7 +1147,6 @@ pub struct ChatService {
     settings_source: Arc<dyn Fn(&Path) -> ToolSettings + Send + Sync>,
     runner: Arc<dyn ToolRunner>,
     mcp: Arc<McpManager>,
-    both_fit: BothFit,
 }
 
 struct ActiveGuard<'a> {
@@ -1197,7 +1199,6 @@ impl ChatService {
             // A settings file that can't be read counts as "everything off": the call is refused, not run.
             settings_source: Arc::new(|app| tools::load_tool_settings(app).unwrap_or_default()),
             runner: Arc::new(BuiltinTools),
-            both_fit: Arc::new(|_, _| false),
         }
     }
 
@@ -1225,16 +1226,6 @@ impl ChatService {
         delete_chat(&self.app, id)?;
         self.approvals.forget_chat(id);
         Ok(())
-    }
-
-    /// Tells Compare whether two local models fit on this PC at the same time (the memory planner's answer).
-    /// Until something says so, two local models take turns.
-    pub fn with_both_fit(
-        mut self,
-        f: BothFit,
-    ) -> Self {
-        self.both_fit = f;
-        self
     }
 
     /// The MCP connections (P34). Managing them is a PC-only job.
@@ -1355,6 +1346,7 @@ impl ChatService {
             created_at: now(),
             parent_id,
             siblings: Vec::new(),
+            note: None,
         });
         save_chat_exact(&self.app, chat)?;
         self.generate(chat_id, options, emit, token).await
@@ -1405,6 +1397,7 @@ impl ChatService {
             created_at: now(),
             parent_id: old.parent_id.clone(),
             siblings: Vec::new(),
+            note: None,
         };
         let mut ids = match &old.parent_id {
             Some(p) => ids_to(&chat, p).unwrap_or_default(),
@@ -1513,9 +1506,11 @@ impl ChatService {
     }
 
     /// **Compare (P36).** Sends your message to the chat's model and to `other` at the same time (one after
-    /// the other when both are local and the planner says they don't fit together). Both answers are saved as
-    /// two answers to the same message, the chat's own model shown, the other kept as an alternative; choosing
-    /// "Keep this one" is `select_branch` on the answer you want. No tools are used while comparing.
+    /// the other). Two models on this PC can't be compared in 0.4: Basalt runs one model and nothing swaps it,
+    /// so the second answer would come from the loaded model under the other one's name. Both answers are saved
+    /// as two answers to the same message: the chat's own model's answer is shown (the other's if it gave none)
+    /// and the other is kept as an alternative; choosing "Keep this one" is `select_branch` on the answer you
+    /// want. No tools are used while comparing.
     pub async fn compare_message(
         &self,
         chat_id: &str,
@@ -1529,6 +1524,9 @@ impl ChatService {
         let first = chat.model.clone();
         if first == other {
             return Err(OnyxError::Invalid("Pick a different model to compare with.".into()));
+        }
+        if first.provider == "local" && other.provider == "local" {
+            return Err(OnyxError::Invalid(TWO_LOCAL_MODELS.into()));
         }
         let stored = self.store_incoming(chat_id, parts)?;
         if stored.is_empty() {
@@ -1553,11 +1551,11 @@ impl ChatService {
             created_at: now(),
             parent_id,
             siblings: Vec::new(),
+            note: None,
         });
         save_chat_exact(&self.app, chat)?;
 
         let models = [first, other];
-        let sequential = models.iter().all(|m| m.provider == "local") && !(self.both_fit)(&models[0], &models[1]);
         let mut resolved = Vec::new();
         for m in &models {
             resolved.push(self.resolve_model(m).await);
@@ -1604,14 +1602,8 @@ impl ChatService {
                 }
             }
         };
-        let results: Vec<std::result::Result<Message, OnyxError>> = if sequential {
-            let a = run(0).await;
-            let b = run(1).await;
-            vec![a, b]
-        } else {
-            let (a, b) = tokio::join!(run(0), run(1));
-            vec![a, b]
-        };
+        let (a, b) = tokio::join!(run(0), run(1));
+        let results: Vec<std::result::Result<Message, OnyxError>> = vec![a, b];
 
         // Save: the chat's own model's answer is shown (or the other one if it gave none), the other is kept beside
         // it. If the screen or another device moved the chat to another branch meanwhile, both answers stay with
@@ -1645,8 +1637,6 @@ impl ChatService {
         Ok(CompareOutcome {
             user_message_id: user_id,
             answers,
-            sequential,
-            note: sequential.then(|| "Both models run on this PC and don't fit in memory together, so they took turns.".to_string()),
         })
     }
 
@@ -1746,6 +1736,7 @@ impl ChatService {
             created_at: now(),
             parent_id: Some(parent.to_string()),
             siblings: Vec::new(),
+            note: None,
         })
     }
 
@@ -1937,6 +1928,9 @@ impl ChatService {
                     created_at: now(),
                     parent_id: leaf_id.clone(),
                     siblings: Vec::new(),
+                    // Providers don't take an exact format together with tools, so it was not sent: say so.
+                    note: (opts.response_format.is_some() && !opts.tools.is_empty())
+                        .then(|| FORMAT_OFF_WITH_TOOLS.to_string()),
                 };
                 if chat.messages.last().map(|m| m.id.clone()) == leaf_id {
                     chat.messages.push(msg.clone());
@@ -1981,6 +1975,7 @@ impl ChatService {
                 created_at: now(),
                 parent_id: leaf_id.clone(),
                 siblings: Vec::new(),
+                note: None,
             };
             let mut chat = load_full(&self.app, chat_id)?;
             // The screen moved to another branch while this was being written: keep the question as an
@@ -2079,6 +2074,7 @@ impl ChatService {
                 created_at: now(),
                 parent_id: Some(ask_msg.id.clone()),
                 siblings: Vec::new(),
+                note: None,
             };
             let mut chat = load_full(&self.app, chat_id)?;
             // Results go right after their question; if the screen moved away meanwhile they stay with it.
@@ -2513,6 +2509,7 @@ mod tests {
                 created_at: String::new(),
                 parent_id: None,
                 siblings: vec![],
+                note: None,
             },
             Message {
                 id: "2".into(),
@@ -2527,6 +2524,7 @@ mod tests {
                 created_at: String::new(),
                 parent_id: None,
                 siblings: vec![],
+                note: None,
             },
             Message {
                 id: "3".into(),
@@ -2541,6 +2539,7 @@ mod tests {
                 created_at: String::new(),
                 parent_id: None,
                 siblings: vec![],
+                note: None,
             },
         ];
         let wire = build_wire(dir.path(), &c, Some(&p), true);
@@ -2788,6 +2787,7 @@ mod tests {
             created_at: String::new(),
             parent_id: None,
             siblings: vec![],
+            note: None,
         }];
         c
     }
@@ -3005,6 +3005,7 @@ mod tests {
             created_at: now(),
             parent_id: parent.map(String::from),
             siblings: Vec::new(),
+            note: None,
         };
         c.messages = vec![
             mk("q1", Role::User, None),
@@ -3128,6 +3129,7 @@ mod tests {
             created_at: String::new(),
             parent_id: None,
             siblings: vec![],
+            note: None,
         }];
         let wire = build_wire_with(dir.path(), &c, Some(&p), Some("Answer in French"), true);
         assert_eq!(wire[0], WireMessage::text(WireRole::System, "Be formal"));
@@ -3205,6 +3207,7 @@ mod tests {
             created_at: String::new(),
             parent_id: None,
             siblings: vec![],
+            note: None,
         };
         c.messages = vec![
             mk(
@@ -3310,7 +3313,6 @@ mod tests {
         let emit: ChatEmitter = Arc::new(move |e| ev.lock().unwrap().push(e));
         let other = ModelRef { provider: "openai".into(), model: "gpt-4o".into() };
         let out = svc.compare_message(&id, text("which is better?"), other.clone(), ChatOptions::default(), emit).await.unwrap();
-        assert!(!out.sequential, "a PC model and a cloud model run together");
         assert_eq!(out.answers.len(), 2);
         let (a, b) = (out.answers[0].message.clone().unwrap(), out.answers[1].message.clone().unwrap());
         assert_eq!(a.parent_id, b.parent_id, "two answers to the same message");
@@ -3332,18 +3334,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p36_two_local_models_take_turns_unless_the_planner_says_they_fit() {
-        let (_dir, svc, local, _c, id) = compare_rig().await;
+    async fn p36_two_models_on_this_pc_are_refused_before_anything_is_sent() {
+        let (dir, svc, local, _c, id) = compare_rig().await;
         let emit: ChatEmitter = Arc::new(|_| {});
-        let out = svc.compare_message(&id, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap();
-        assert!(out.sequential);
-        assert!(out.note.as_deref().unwrap().contains("took turns"));
-        assert_eq!(local.received_requests().await.unwrap().iter().filter(|r| r.method.as_str() == "POST").count(), 2);
-        let (_d2, svc2, _l2, _c2, id2) = compare_rig().await;
-        let svc2 = svc2.with_both_fit(Arc::new(|_, _| true));
-        let out = svc2.compare_message(&id2, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap();
-        assert!(!out.sequential && out.note.is_none());
-        assert!(svc2.compare_message(&id2, text("hi"), ModelRef::local("m"), ChatOptions::default(), emit).await.is_err());
+        for other in ["other", "m", ""] {
+            let e = svc.compare_message(&id, text("hi"), ModelRef::local(other), ChatOptions::default(), emit.clone()).await.unwrap_err();
+            assert!(!e.message().is_empty());
+        }
+        let e = svc.compare_message(&id, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit).await.unwrap_err();
+        assert_eq!(e.message(), TWO_LOCAL_MODELS);
+        assert!(local.received_requests().await.unwrap().iter().all(|r| r.method.as_str() != "POST"), "nothing was asked of the loaded model");
+        assert!(load_full(dir.path(), &id).unwrap().messages.is_empty(), "the message was not saved");
     }
 
     #[tokio::test]
@@ -3362,6 +3363,7 @@ mod tests {
             created_at: now(),
             parent_id: parent.map(String::from),
             siblings: Vec::new(),
+            note: None,
         };
         let u1 = msg(Role::User, "hello", None);
         let a1 = msg(Role::Assistant, "first answer", Some(&u1.id));
@@ -3560,6 +3562,7 @@ mod tool_loop_tests {
             created_at: now(),
             parent_id: None,
             siblings: Vec::new(),
+            note: None,
         });
         let saved = save_chat(dir.path(), c).unwrap();
         Rig {
@@ -3625,6 +3628,31 @@ mod tool_loop_tests {
             }),
             asked: Mutex::new(vec![]),
         }
+    }
+
+    #[tokio::test]
+    async fn an_exact_answer_format_with_tools_on_is_not_silently_dropped() {
+        let json_format = || crate::answer_format::AnswerFormat { mode: crate::answer_format::FormatMode::Json, schema: String::new() };
+        let fake = || Fake { step: Box::new(|_o, _m| ("{}".into(), vec![])), asked: Mutex::new(vec![]) };
+        let rig1 = rig(None);
+        crate::answer_format::save(rig1.dir.path(), json_format()).unwrap();
+        let p = fake();
+        let m = rig1.run(&p, None, CancellationToken::new()).await.unwrap();
+        assert_eq!(m.note.as_deref(), Some("Exact answer format is off while tools are on."));
+        assert_eq!(rig1.saved().messages.last().unwrap().note.as_deref(), Some(FORMAT_OFF_WITH_TOOLS));
+        assert!(p.asked.lock().unwrap().iter().all(|(tools, _)| *tools > 0), "tools were offered");
+        // No note without a format.
+        let rig2 = rig(None);
+        assert!(rig2.run(&fake(), None, CancellationToken::new()).await.unwrap().note.is_none());
+        // And none when no tool is offered: the format is sent as chosen.
+        let rig3 = rig(None);
+        crate::answer_format::save(rig3.dir.path(), json_format()).unwrap();
+        let m = rig3
+            .svc
+            .reply_loop(&fake(), "", "m", &ModelRef::local("m"), &rig3.chat_id, ChatOptions::default(), ToolSettings::default(), rig3.emitter(None), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(m.note.is_none());
     }
 
     #[tokio::test]
@@ -3930,6 +3958,7 @@ mod tool_loop_tests {
             created_at: String::new(),
             parent_id: None,
             siblings: vec![],
+            note: None,
         };
         c.messages.push(m(Role::User, vec![Part::Text { text: "hi".into() }]));
         c.messages.push(m(
@@ -4064,6 +4093,7 @@ mod tool_loop_tests {
             created_at: now(),
             parent_id: Some(parent.into()),
             siblings: Vec::new(),
+            note: None,
         };
         let a1 = msg(Role::Assistant, "first answer", &u1);
         let a1b = msg(Role::Assistant, "other answer", &u1);
@@ -4193,7 +4223,7 @@ mod tool_loop_tests {
         rig.run(&p, None, CancellationToken::new()).await.unwrap();
         assert_eq!(starts(&log), 2);
         assert!(rig.events.lock().unwrap().iter().all(|e| e.tool.as_ref().is_none_or(|t| t.status != ToolStatus::Asking)));
-        let env_tool = rig.svc.mcp().offered().into_iter().find(|t| t.tool == "show env").unwrap();
+        let env_tool = rig.svc.mcp().offered().into_iter().find(|t| t.tool == "show_env").unwrap();
         assert!(!env_tool.allow_without_asking);
     }
 

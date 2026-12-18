@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Plug, Trash2 } from "lucide-react";
-import { addMcpServer, checkMcpServer, listMcpServers, previewMcpImport, removeMcpServer, setMcpEnabled, setMcpToolPolicy } from "../../lib/api";
+import { addMcpServer, checkMcpServer, confirmMcpServer, listMcpServers, previewMcpImport, removeMcpServer, setMcpEnabled, setMcpToolPolicy } from "../../lib/api";
 import type { McpImportCandidate, McpKind, McpServer, NewMcpServer } from "../../lib/api";
 import { Button, Card, ErrorState, cx, toShownError } from "../../components";
 import { Note, SwitchRow, inputClass } from "./ui";
@@ -74,6 +74,39 @@ export function commandLineOf(command: string, args: string[]): string {
   return [command, ...args].map(q).join(" ");
 }
 
+/**
+ * What is confirmed before a command is saved: the command line, then the names of the secret settings (their
+ * values stay hidden). Exactly what the PC writes (`confirmation_line` in crates/core/src/mcp.rs).
+ */
+export function confirmationLineOf(command: string, args: string[], envNames: string[]): string {
+  const names = envNames.filter((n, i) => envNames.indexOf(n) === i);
+  const line = commandLineOf(command, args);
+  return names.length === 0 ? line : `${line}\nSettings: ${names.map((n) => `${n}=… (hidden)`).join(", ")}`;
+}
+
+/** Setting names that can change which programs run or load (the PC refuses them unless the warning is ticked). */
+export function isRiskyEnvName(name: string): boolean {
+  const u = name.toUpperCase();
+  return ["PATH", "PATHEXT", "NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONSTARTUP", "COMSPEC"].includes(u) || u.startsWith("DYLD_");
+}
+
+/** A key or token in an address is saved in a plain file (the PC makes the same check, `url_warning`). */
+export function urlWarning(url: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(url.trim());
+  } catch {
+    return null;
+  }
+  for (const k of u.searchParams.keys()) {
+    const l = k.toLowerCase();
+    if (l.includes("key") || l.includes("token") || l.includes("secret") || l.includes("passw") || ["auth", "authorization", "sig", "signature", "pwd", "sid"].includes(l)) {
+      return `The address has "${k.slice(0, 40)}" in it. A key in an address is saved in a plain file and can show up in logs. Use the access token box if the service allows it.`;
+    }
+  }
+  return null;
+}
+
 function parseEnv(text: string): { name: string; value: string }[] {
   return text
     .split("\n")
@@ -90,6 +123,7 @@ const STATUS: Record<McpServer["status"], string> = {
   ready: "Ready",
   running: "Running now",
   error: "Problem",
+  changed: "Changed outside Onyx Studio",
 };
 
 /** Settings > Tools > Connections: programs and services that give the AI more tools. Added by you, started only when a chat uses them. */
@@ -137,9 +171,23 @@ function ServerRow({ server: s, busy, run }: { server: McpServer; busy: boolean;
         <span className="min-w-0 flex-1 break-words font-semibold text-stone-50">{s.name}</span>
         <span className={cx("text-xs", s.status === "error" ? "text-ember-300" : "text-text-secondary")}>{STATUS[s.status]}</span>
       </div>
-      <SwitchRow first title="On" description={s.kind === "stdio" ? "A program on this PC. It starts when a chat uses it." : "An online service."} checked={s.enabled} onChange={(v) => run(() => setMcpEnabled(s.id, v))} disabled={busy} />
-      <span className="break-all text-[13px] text-text-secondary">{s.kind === "stdio" ? "Runs: " : "Address: "}<code>{s.commandLine}</code></span>
+      {s.changedOutside ? (
+        <>
+          <Note tone="warn">{s.error ?? "This connection was changed outside Onyx Studio. Check it and turn it back on."}</Note>
+          <span className="break-all whitespace-pre-line text-[13px] text-text-secondary">{s.kind === "stdio" ? "It would run: " : "Address: "}<code>{s.confirmLine ?? s.commandLine}</code></span>
+          <Button size="sm" variant="primary" className="self-start" disabled={busy} onClick={() => run(() => confirmMcpServer(s.id, s.confirmLine ?? s.commandLine))}>
+            I checked it. Turn it on
+          </Button>
+        </>
+      ) : (
+        <>
+          <SwitchRow first title="On" description={s.kind === "stdio" ? "A program on this PC. It starts when a chat uses it." : "An online service."} checked={s.enabled} onChange={(v) => run(() => setMcpEnabled(s.id, v))} disabled={busy} />
+          <span className="break-all whitespace-pre-line text-[13px] text-text-secondary">{s.kind === "stdio" ? "Runs: " : "Address: "}<code>{s.confirmLine ?? s.commandLine}</code></span>
+        </>
+      )}
+      {s.warning ? <Note tone="warn">{s.warning}</Note> : null}
       {s.status === "error" && s.error ? <Note tone="warn">{s.error}</Note> : null}
+      {s.toolsNote ? <Note>{s.toolsNote}</Note> : null}
       {s.tools.length === 0 && s.status !== "error" ? <Note>Press “Check connection” to see what it can do. This starts it once, then stops it.</Note> : null}
       {s.tools.length > 0 ? (
         <>
@@ -152,6 +200,7 @@ function ServerRow({ server: s, busy, run }: { server: McpServer; busy: boolean;
               {s.tools.map((t) => (
                 <li key={t.name} className="flex flex-col gap-1 border-t border-stone-850 pt-2">
                   <span className="font-semibold text-stone-50">{t.name}</span>
+                  {t.originalName ? <span className="text-[13px] text-text-secondary">Show details: the connection calls this tool <code>{t.originalName}</code>; unusual characters are replaced here.</span> : null}
                   {t.description ? <span className="text-[13px] text-text-secondary">{t.description}</span> : null}
                   <label className="flex items-center gap-2 text-[13px] text-stone-200">
                     <span>When the AI wants to use it:</span>
@@ -176,7 +225,7 @@ function ServerRow({ server: s, busy, run }: { server: McpServer; busy: boolean;
         </>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(() => checkMcpServer(s.id))}>
+        <Button size="sm" variant="secondary" disabled={busy || !!s.changedOutside} onClick={() => run(() => checkMcpServer(s.id))}>
           Check connection
         </Button>
         <Button size="sm" variant="danger" disabled={busy} onClick={() => run(() => removeMcpServer(s.id))}>
@@ -194,6 +243,7 @@ function AddForm({ onAdded }: { onAdded: () => void }) {
   const [env, setEnv] = useState("");
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
+  const [riskOk, setRiskOk] = useState(false);
   // The command is saved only after it has been shown and the person pressed the second button.
   const [shown, setShown] = useState<string | null>(null);
   const add = useMutation({
@@ -201,10 +251,15 @@ function AddForm({ onAdded }: { onAdded: () => void }) {
     onSuccess: onAdded,
   });
   const { command, args } = splitCommandLine(line);
-  const ready = name.trim() !== "" && (kind === "stdio" ? command !== "" : url.trim() !== "");
+  const envVars = kind === "stdio" ? parseEnv(env) : [];
+  const envNames = envVars.map((e) => e.name);
+  const risky = envNames.filter(isRiskyEnvName);
+  const addressWarning = kind === "http" ? urlWarning(url) : null;
+  const ready = name.trim() !== "" && (kind === "stdio" ? command !== "" && (risky.length === 0 || riskOk) : url.trim() !== "");
+  const confirmation = kind === "stdio" ? confirmationLineOf(command, args, envNames) : url.trim();
 
   function submit() {
-    const n: NewMcpServer = kind === "stdio" ? { name, kind, command, args, env: parseEnv(env), url: "", token: null, confirmedCommand: commandLineOf(command, args) } : { name, kind, command: "", args: [], env: [], url, token: token || null, confirmedCommand: "" };
+    const n: NewMcpServer = kind === "stdio" ? { name, kind, command, args, env: envVars, url: "", token: null, confirmedCommand: confirmationLineOf(command, args, envNames), allowRiskyEnv: risky.length > 0 && riskOk } : { name, kind, command: "", args: [], env: [], url, token: token || null, confirmedCommand: "" };
     add.mutate(n);
   }
 
@@ -230,8 +285,17 @@ function AddForm({ onAdded }: { onAdded: () => void }) {
           <label className="flex flex-col gap-1.5">
             <span className="font-semibold text-stone-50">Secret settings (optional)</span>
             <span className="text-[13px] text-text-secondary">One per line, like NAME=value. They are kept in your computer’s secure store, never in a file.</span>
-            <textarea className="min-h-16 w-full rounded-lg border border-stone-800 bg-stone-950 px-3.5 py-2 text-stone-50" value={env} onChange={(e) => { setEnv(e.target.value); setShown(null); }} />
+            <textarea className="min-h-16 w-full rounded-lg border border-stone-800 bg-stone-950 px-3.5 py-2 text-stone-50" value={env} onChange={(e) => { setEnv(e.target.value); setShown(null); setRiskOk(false); }} />
           </label>
+          {risky.length > 0 ? (
+            <div className="flex flex-col gap-2">
+              <Note tone="warn">{risky.join(", ")} can change which programs run or load, so a connection could be made to run something else. Only keep it if you know why the program needs it.</Note>
+              <label className="flex items-center gap-2 text-[13px] text-stone-200">
+                <input type="checkbox" checked={riskOk} onChange={(e) => { setRiskOk(e.target.checked); setShown(null); }} />
+                <span>I typed this myself and I understand the risk</span>
+              </label>
+            </div>
+          ) : null}
         </>
       ) : (
         <>
@@ -239,6 +303,7 @@ function AddForm({ onAdded }: { onAdded: () => void }) {
             <span className="font-semibold text-stone-50">Address</span>
             <input className={inputClass} value={url} onChange={(e) => { setUrl(e.target.value); setShown(null); }} placeholder="https://example.com/mcp" />
           </label>
+          {addressWarning ? <Note tone="warn">{addressWarning}</Note> : null}
           <label className="flex flex-col gap-1.5">
             <span className="font-semibold text-stone-50">Access token (optional)</span>
             <input className={inputClass} type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
@@ -247,12 +312,12 @@ function AddForm({ onAdded }: { onAdded: () => void }) {
         </>
       )}
       {shown === null ? (
-        <Button className="self-start" variant="secondary" disabled={!ready} onClick={() => setShown(kind === "stdio" ? commandLineOf(command, args) : url.trim())}>
+        <Button className="self-start" variant="secondary" disabled={!ready} onClick={() => setShown(confirmation)}>
           Review before adding
         </Button>
       ) : (
         <>
-          <Note tone="warn">{kind === "stdio" ? "This program will run on your PC whenever a chat uses this connection and you allow it:" : "Onyx Studio will send requests to this address when a chat uses it and you allow it:"} <code className="break-all">{shown}</code></Note>
+          <Note tone="warn">{kind === "stdio" ? "This program will run on your PC whenever a chat uses this connection and you allow it:" : "Onyx Studio will send requests to this address when a chat uses it and you allow it:"} <code className="break-all whitespace-pre-line">{shown}</code></Note>
           <Button className="self-start" variant="primary" disabled={add.isPending} onClick={submit}>
             Add this connection
           </Button>
@@ -275,7 +340,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
   });
   const addOne = useMutation({
     mutationFn: (c: McpImportCandidate) =>
-      addMcpServer({ name: c.name, kind: c.kind, command: c.command, args: c.args, env: c.env, url: c.url, token: c.token, confirmedCommand: c.kind === "stdio" ? c.commandLine : "" }).then(() => c.name),
+      addMcpServer({ name: c.name, kind: c.kind, command: c.command, args: c.args, env: c.env, url: c.url, token: c.token, confirmedCommand: c.kind === "stdio" ? (c.confirmLine ?? c.commandLine) : "" }).then(() => c.name),
     onSuccess: (n) => { const next = [...added, n]; setAdded(next); if (found && next.length === found.filter((c) => !c.problem).length) onDone(); },
     onError: setError,
   });
@@ -296,7 +361,8 @@ function ImportForm({ onDone }: { onDone: () => void }) {
           <li key={c.name} className="flex flex-col gap-1.5 rounded-lg bg-stone-900 p-3">
             <span className="font-semibold text-stone-50">{c.name}</span>
             <span className="break-all text-[13px] text-text-secondary">{c.kind === "stdio" ? "Would run: " : "Would contact: "}<code>{c.commandLine}</code></span>
-            {c.env.length > 0 ? <span className="text-[13px] text-text-secondary">Secret settings: {c.env.map((e) => e.name).join(", ")} (kept in the secure store)</span> : null}
+            {c.env.length > 0 ? <span className="text-[13px] text-text-secondary">Secret settings: {c.env.map((e) => e.name).join(", ")} (kept in the secure store){(c.riskyEnv ?? []).length > 0 ? `. ${(c.riskyEnv ?? []).join(", ")} can change which programs run, so it isn't imported.` : ""}</span> : null}
+            {c.warning ? <Note tone="warn">{c.warning}</Note> : null}
             {c.problem ? <Note tone="warn">Can’t be added: {c.problem}</Note> : added.includes(c.name) ? <span className="text-ok">Added</span> : (
               <Button size="sm" className="self-start" variant="primary" disabled={addOne.isPending} aria-label={`Add ${c.name}`} onClick={() => addOne.mutate(c)}>
                 Add

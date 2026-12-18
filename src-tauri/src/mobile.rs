@@ -147,6 +147,7 @@ mod tests {
             "add_mcp_server",
             "remove_mcp_server",
             "set_mcp_enabled",
+            "confirm_mcp_server",
             "set_mcp_tool_policy",
             "check_mcp_server",
             "preview_mcp_import",

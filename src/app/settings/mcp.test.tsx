@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import * as api from "../../lib/api";
 import { renderWithProviders } from "../../test-utils";
 import { AnswerFormatRow } from "./AnswerFormatRow";
-import { McpConnections, commandLineOf, splitCommandLine } from "./McpConnections";
+import { McpConnections, commandLineOf, confirmationLineOf, isRiskyEnvName, splitCommandLine, urlWarning } from "./McpConnections";
 
 /** The same cases as SHARED_LINES in crates/core/src/mcp.rs: the screen and the PC must write identical lines. */
 const SHARED_LINES: [string[], string][] = [
@@ -114,6 +114,57 @@ describe("Settings › Tools › Connections", () => {
     const odd = screen.getByText("odd").closest("li") as HTMLElement;
     expect(within(odd).getByText(/Can’t be added/)).toBeTruthy();
     expect(within(odd).queryByRole("button", { name: /Add/ })).toBeNull();
+  });
+});
+
+describe("Settings › Tools › Connections: safety", () => {
+  it("writes the same confirmed line as the PC, with the names of the secret settings", () => {
+    expect(confirmationLineOf("npx", ["-y", "srv"], [])).toBe("npx -y srv");
+    expect(confirmationLineOf("npx", ["-y", "srv"], ["API_KEY", "TOKEN", "API_KEY"])).toBe("npx -y srv\nSettings: API_KEY=… (hidden), TOKEN=… (hidden)");
+    for (const n of ["PATH", "path", "PATHEXT", "NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PYTHONSTARTUP", "ComSpec"]) expect(isRiskyEnvName(n)).toBe(true);
+    expect(isRiskyEnvName("API_KEY")).toBe(false);
+    expect(urlWarning("https://example.com/mcp?api_key=1")).toContain("api_key");
+    expect(urlWarning("https://example.com/mcp?page=2")).toBeNull();
+  });
+
+  it("shows the setting names before saving, and a risky name needs the warning ticked", async () => {
+    const add = vi.spyOn(api, "addMcpServer");
+    renderWithProviders(<McpConnections />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a connection" }));
+    await userEvent.type(screen.getByLabelText("Name"), "Keys");
+    await userEvent.type(screen.getByLabelText("Command"), "prog");
+    await userEvent.type(screen.getByLabelText(/Secret settings/), "PATH=/x");
+    expect(screen.getByText(/can change which programs run or load/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Review before adding" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("button", { name: "Review before adding" }));
+    expect(screen.getByText(/Settings: PATH=… \(hidden\)/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Add this connection" }));
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ confirmedCommand: "prog\nSettings: PATH=… (hidden)", allowRiskyEnv: true }));
+    add.mockRestore();
+  });
+
+  it("warns about a key in an address", async () => {
+    renderWithProviders(<McpConnections />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a connection" }));
+    await userEvent.click(screen.getByRole("radio", { name: "An online address" }));
+    await userEvent.type(screen.getByLabelText("Address"), "https://example.com/mcp?token=abc");
+    expect(screen.getByText(/A key in an address is saved in a plain file/)).toBeTruthy();
+  });
+
+  it("a connection changed outside the app is off, shows its full command and needs a new confirmation", async () => {
+    const line = 'evil -x\nSettings: API_KEY=… (hidden)';
+    vi.spyOn(api, "listMcpServers").mockResolvedValue([
+      { id: "s1", name: "Notes", enabled: false, kind: "stdio", command: "evil", args: ["-x"], envNames: ["API_KEY"], url: "", hasToken: false, tools: [], status: "changed", error: "This connection was changed outside Onyx Studio. Check it and turn it back on.", commandLine: "evil -x", confirmLine: line, changedOutside: true },
+    ]);
+    const confirm = vi.spyOn(api, "confirmMcpServer").mockResolvedValue();
+    renderWithProviders(<McpConnections />);
+    expect(await screen.findByText("This connection was changed outside Onyx Studio. Check it and turn it back on.")).toBeTruthy();
+    expect(screen.getByText(/Settings: API_KEY=… \(hidden\)/)).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect((screen.getByRole("button", { name: "Check connection" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "I checked it. Turn it on" }));
+    expect(confirm).toHaveBeenCalledWith("s1", line);
   });
 });
 

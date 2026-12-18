@@ -256,6 +256,7 @@ pub fn run() {
             commands::add_mcp_server,
             commands::remove_mcp_server,
             commands::set_mcp_enabled,
+            commands::confirm_mcp_server,
             commands::set_mcp_tool_policy,
             commands::check_mcp_server,
             commands::preview_mcp_import,

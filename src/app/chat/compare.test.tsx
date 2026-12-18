@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import * as api from "../../lib/api";
 import { compareMessage, saveChat, getChat, selectBranch, localModel } from "../../lib/api";
 import type { ChatEvent } from "../../lib/api";
 import { renderWithProviders } from "../../test-utils";
+import { ModelPicker } from "../../components/ModelPicker";
+import { TWO_LOCAL_MODELS } from "./compareRules";
 import { CompareView, type CompareColumn } from "./CompareView";
 import { ToolCard } from "./ToolCard";
 import { useStreamStore } from "./streamStore";
@@ -61,6 +64,29 @@ describe("Compare", () => {
     expect(shown.messages.at(-1)?.siblings).toEqual([a.id, b.id]);
     const kept = await selectBranch(chat.id, b.id);
     expect(kept.messages.at(-1)?.id).toBe(b.id);
+  });
+});
+
+describe("Compare with… on this PC", () => {
+  it("shows models on this PC greyed out with the reason", async () => {
+    const local = vi.spyOn(api, "listLocalModels").mockResolvedValue([{ id: "a", file: "a.gguf", path: "/a", size: 1, catalogId: null }, { id: "b", file: "b.gguf", path: "/b", size: 1, catalogId: null }]);
+    const picked = vi.fn();
+    const chatModel = localModel("a");
+    renderWithProviders(<ModelPicker value={chatModel} onChange={picked} unavailable={(ref) => (chatModel.provider === "local" && ref.provider === "local" ? TWO_LOCAL_MODELS : null)} />);
+    await userEvent.click(screen.getByRole("button", { name: /a.gguf|Choose a model|a\b/ }));
+    const options = await screen.findAllByRole("option");
+    expect(options).toHaveLength(2);
+    for (const o of options) {
+      expect(o.getAttribute("aria-disabled")).toBe("true");
+      expect(o.textContent).toContain("Comparing two models on this PC comes in a later update. You can compare with a cloud model or a model on another PC.");
+      expect(o.querySelector("button")).toBeNull();
+    }
+    expect(picked).not.toHaveBeenCalled();
+    local.mockRestore();
+  });
+
+  it("is refused by the PC's own check text for two local models", () => {
+    expect(TWO_LOCAL_MODELS).toBe("Comparing two models on this PC comes in a later update. You can compare with a cloud model or a model on another PC.");
   });
 });
 
