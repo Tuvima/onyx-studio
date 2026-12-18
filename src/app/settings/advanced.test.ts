@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { defaultSettings } from "../../lib/api";
-import { ADVANCED_ROWS, BUILT_IN_PRESETS, GUARD_RAILS, applyPreset, configValue, isDirty, showRow, withOverride } from "./advanced";
+import {
+  ADVANCED_ROWS,
+  BUILT_IN_PRESETS,
+  GUARD_RAILS,
+  addUserPreset,
+  applyPreset,
+  configValue,
+  isDirty,
+  presetNameError,
+  removeUserPreset,
+  restoreUserPreset,
+  showRow,
+  withOverride,
+} from "./advanced";
 
 const config = { version: 2, models: [{ kv: "int8", "max-context": 131072, vision: "dynamic", "mmap-experts": true }], server: { port: 8080 } };
 
@@ -46,5 +59,38 @@ describe("guard rail", () => {
     expect(GUARD_RAILS["fits-gpu"].canSave).toBe(true);
     expect(GUARD_RAILS["ram-help"].canSave).toBe(true);
     expect(GUARD_RAILS["wont-run"].canSave).toBe(false);
+  });
+});
+
+describe("user presets", () => {
+  const base = { ...defaultSettings, advanced: { kv: "fp16" } };
+
+  it("creates a preset from the current values with a trimmed name, and round-trips through JSON", () => {
+    const a = addUserPreset(base, "  Night mode ");
+    expect(a.presets).toEqual([{ name: "Night mode", simple: base.simple, advanced: { kv: "fp16" } }]);
+    expect(JSON.parse(JSON.stringify(a))).toEqual(a);
+    expect(applyPreset(defaultSettings, a.presets[0]).advanced).toEqual({ kv: "fp16" });
+  });
+
+  it("checks names: 1-40 characters, unique, not built-in", () => {
+    const a = addUserPreset(base, "Night mode");
+    expect(presetNameError("", a.presets)).toBeTruthy();
+    expect(presetNameError("   ", a.presets)).toBeTruthy();
+    expect(presetNameError("x".repeat(41), a.presets)).toBeTruthy();
+    expect(presetNameError("x".repeat(40), a.presets)).toBeNull();
+    expect(presetNameError(" night MODE ", a.presets)).toMatch(/already/);
+    expect(presetNameError("recommended", a.presets)).toMatch(/built-in/);
+    expect(() => addUserPreset(a, "Night mode")).toThrow();
+  });
+
+  it("deletes and restores a preset in its old place; built-in names are not stored", () => {
+    let s = addUserPreset(addUserPreset(base, "A"), "B");
+    const b = s.presets[1];
+    s = removeUserPreset(s, "A");
+    expect(s.presets.map((p) => p.name)).toEqual(["B"]);
+    const restored = restoreUserPreset(s, { ...b, name: "A" }, 0);
+    expect(restored.presets.map((p) => p.name)).toEqual(["A", "B"]);
+    expect(restoreUserPreset(restored, { ...b, name: "a" }, 0)).toBe(restored);
+    expect(removeUserPreset(base, "Recommended")).toEqual(base);
   });
 });

@@ -55,6 +55,40 @@ describe("General: guard rail", () => {
     spy.mockRestore();
   });
 
+  it("Advanced: saves a preset, deletes it with an undo, and the list survives a reload", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    await screen.findByText("Will start, with RAM help");
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Save as preset…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Save as preset" });
+    const save = within(dialog).getByRole("button", { name: "Save preset" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await userEvent.type(within(dialog).getByLabelText("Preset name"), "recommended");
+    expect(within(dialog).getByText(/already a built-in preset/)).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    await userEvent.clear(within(dialog).getByLabelText("Preset name"));
+    await userEvent.type(within(dialog).getByLabelText("Preset name"), "  Night mode ");
+    await userEvent.click(save);
+    expect(await screen.findByRole("button", { name: "Night mode" })).toBeTruthy();
+    expect((await api.getSettings()).presets.map((p) => p.name)).toEqual(["Night mode"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete preset Night mode" }));
+    expect(await screen.findByText("Deleted preset “Night mode”.")).toBeTruthy();
+    expect((await api.getSettings()).presets).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("button", { name: "Night mode" })).toBeTruthy();
+    expect((await api.getSettings()).presets.map((p) => p.name)).toEqual(["Night mode"]);
+
+    // Built-in presets have no delete button.
+    expect(screen.queryByRole("button", { name: "Delete preset Recommended" })).toBeNull();
+
+    // The undo toast goes away after five seconds.
+    await userEvent.click(screen.getByRole("button", { name: "Delete preset Night mode" }));
+    expect(await screen.findByText("Deleted preset “Night mode”.")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Deleted preset “Night mode”.")).toBeNull(), { timeout: 7000 });
+    expect((await api.getSettings()).presets).toEqual([]);
+  }, 20000);
+
   it("Advanced: shows rows, marks a change and resets it, and shows the Basalt config", async () => {
     renderWithProviders(<SettingsPage />, "/settings?tab=general");
     await screen.findByText("Will start, with RAM help");
