@@ -62,6 +62,9 @@ pub struct MemorySplit {
     pub free: u64,
     /// Plain-words sentence for the screen.
     pub sentence: String,
+    /// P28: the "RAM" part is really read from the drive (`--mmap-experts`), so screens say "SSD", not "RAM".
+    #[serde(default)]
+    pub from_ssd: bool,
 }
 
 impl MemorySplit {
@@ -78,9 +81,17 @@ impl MemorySplit {
             conversation,
             free,
             sentence: String::new(),
+            from_ssd: false,
         };
         s.sentence = s.describe();
         s
+    }
+
+    /// Marks the off-card part as read from the SSD (experts memory-mapped) and rewrites the sentence.
+    pub fn read_from_ssd(mut self) -> Self {
+        self.from_ssd = true;
+        self.sentence = self.describe();
+        self
     }
 
     fn describe(&self) -> String {
@@ -93,7 +104,12 @@ impl MemorySplit {
             gb(self.conversation),
             gb(self.free)
         );
-        if self.ram_model > 0 {
+        if self.ram_model > 0 && self.from_ssd {
+            text.push_str(&format!(
+                " Another {} of the model is read from your SSD.",
+                gb(self.ram_model)
+            ));
+        } else if self.ram_model > 0 {
             text.push_str(&format!(
                 " Another {} of the model sits in RAM.",
                 gb(self.ram_model)
@@ -406,6 +422,9 @@ pub async fn run_plan(
     })?;
     let mut plan = parse_plan(&stdout[start..])?;
     plan.mmap_experts = mmap_experts;
+    if mmap_experts {
+        plan.split = plan.split.take().map(MemorySplit::read_from_ssd);
+    }
     Ok(plan)
 }
 
@@ -629,6 +648,11 @@ mod tests {
         assert_eq!(p.verdict, Verdict::Ram);
         assert!(p.mmap_experts);
         assert_eq!(fit_from_plan(&p).badge, FitBadge::RamHelp);
+        let sentence = p.split.as_ref().map(|s| s.sentence.clone());
+        if let Some(sentence) = sentence {
+            assert!(sentence.contains("read from your SSD"), "{sentence}");
+            assert!(!sentence.contains("sits in RAM"));
+        }
         // The user chose "Keep in RAM": respect it and report the real answer.
         let p = run_plan_auto(dir.path(), m, "int8", 131_072, "0", Some(false), &[])
             .await

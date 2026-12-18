@@ -41,9 +41,11 @@ export interface ModelPickerProps {
 
 const ABILITY_WORDS: Record<Ability, string> = {
   text: "text",
-  pictures: "pictures",
+  pictures: "vision",
   video: "video",
-  "long-documents": "long documents",
+  reasoning: "reasoning",
+  tools: "tools",
+  "long-documents": "long context",
 };
 
 function abilityText(model: CatalogModel): string {

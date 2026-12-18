@@ -141,7 +141,7 @@ export interface FfmpegStatus {
 // ---- P5: catalog ----
 
 export type ModelSource = "onyx-pick" | "basalt-official" | "community" | "added-by-me";
-export type Ability = "text" | "pictures" | "video" | "long-documents";
+export type Ability = "text" | "pictures" | "video" | "long-documents" | "reasoning" | "tools";
 
 export interface PackFile {
   name: string;
@@ -171,6 +171,10 @@ export interface CatalogModel {
   packs: Pack[];
   recommendedForVramGib: number | null;
   guideUrl: string | null;
+  /** P28: Hugging Face's task in its own words, e.g. "Image-Text-to-Text". */
+  task?: string | null;
+  /** P28: the model this one was made from, e.g. "Qwen/Qwen4-35B-A3B". */
+  baseModel?: string | null;
 }
 
 export interface LinkInspection {
@@ -241,6 +245,8 @@ export interface MemorySplit {
   conversation: number;
   free: number;
   sentence: string;
+  /** P28: the part that is not on the card is read from the SSD, not kept in RAM. */
+  fromSsd?: boolean;
 }
 
 export interface Fit {
@@ -596,3 +602,60 @@ export type AdoptOutcome =
   | { kind: "needs-parts"; version: string; missing: string[]; path: string }
   | { kind: "not-ready"; version: string; problem: string }
   | { kind: "not-usable"; message: string };
+
+// ---- P28: model details and speed sharing ----
+
+/** One version (pack) of a model with its fit for this PC. Maps to `get_pack_fits`. */
+export interface PackFit {
+  file: string;
+  quant: string;
+  totalSize: number;
+  fit: Fit;
+  /** The version Onyx Studio would pick for this PC. */
+  recommended: boolean;
+}
+
+export interface HfInfo {
+  repo: string;
+  downloads: number | null;
+  likes: number | null;
+  lastModified: string | null;
+  license: string | null;
+  parameters: number | null;
+  baseModel: string | null;
+  task: string | null;
+  abilities: Ability[];
+}
+
+/** Hugging Face's facts and model card. Maps to `get_hf_details`. */
+export interface HfDetails {
+  info: HfInfo | null;
+  /** Markdown; always passed through the safe renderer before it is shown. */
+  card: string | null;
+  fetchedAt: number;
+  /** An older copy, because Hugging Face couldn't be reached. */
+  stale: boolean;
+}
+
+/** A finished community benchmark: Basalt's row as it wrote it. */
+export interface BenchEntry {
+  row: Record<string, unknown>;
+  id: string;
+  model: string;
+  submitter: string;
+  decodeTps: number;
+  prefill16kTps: number;
+  prefill64kTps: number;
+}
+
+export type BenchOutcome = { kind: "done"; entry: BenchEntry } | { kind: "refused"; message: string };
+
+/** What the Share step needs. Maps to `prepare_bench_share`. */
+export interface BenchShare {
+  fileName: string;
+  path: string;
+  /** The exact text that becomes public. */
+  contents: string;
+  /** GitHub's new-file page in Basalt's repository, with the name and contents filled in. */
+  newFileUrl: string;
+}

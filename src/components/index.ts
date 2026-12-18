@@ -30,3 +30,9 @@ export type { ShownError } from "./toError";
 export { providerName, useModelDirectory } from "./useModelDirectory";
 export type { ModelDescription } from "./useModelDirectory";
 export { DownloadToasts, DownloadsIndicator, activeDownloads, overallPercent, useDownloads } from "./Downloads";
+// P28
+export { useLinkPrompt } from "./LinkPrompt";
+export { SafeMarkdown, safeImageSrc, safeLinkHref } from "./SafeMarkdown";
+export type { SafeMarkdownProps } from "./SafeMarkdown";
+export { decideLink, isHuggingFaceHost, parseExternalUrl } from "./links";
+export type { LinkDecision } from "./links";

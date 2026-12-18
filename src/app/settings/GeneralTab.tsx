@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getBasaltConfig, getServerStatus, getSettings, localModel, previewSettings, saveSettings, startServer, stopServer } from "../../lib/api";
+import { clearTrustedSites, getBasaltConfig, getServerStatus, getTrustedSites, getSettings, localModel, previewSettings, saveSettings, startServer, stopServer } from "../../lib/api";
 import type { ConversationLength, Settings, Thinking } from "../../lib/api";
 import { Button, Card, Dialog, ErrorState, Select, cx, toShownError, useModelDirectory } from "../../components";
 import type { ShownError } from "../../components";
@@ -35,6 +35,35 @@ const THINKING: { value: Thinking; label: string }[] = [
   { value: "quick", label: "Quick" },
   { value: "deep", label: "Deep" },
 ];
+
+/** Sites whose links open without the "Open this page in your browser?" question (P28). */
+export function LinksCard() {
+  const [sites, setSites] = useState<string[]>(() => getTrustedSites());
+  return (
+    <Card aria-label="Links" className="gap-2">
+      <h2 className="m-0 text-base font-semibold text-stone-50">Links</h2>
+      <p className="m-0 text-text-secondary">Onyx Studio asks before it opens a web page in your browser. You can switch the question off for a site you trust.</p>
+      {sites.length > 0 ? (
+        <>
+          <p className="m-0 text-stone-200">Opens without asking: {sites.join(", ")}</p>
+          <div>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                clearTrustedSites();
+                setSites([]);
+              }}
+            >
+              Ask me again for every site
+            </Button>
+          </div>
+        </>
+      ) : (
+        <p className="m-0 text-stone-200">Every site asks first.</p>
+      )}
+    </Card>
+  );
+}
 
 export function GeneralTab() {
   const qc = useQueryClient();
@@ -303,6 +332,7 @@ export function GeneralTab() {
           </Button>
         </aside>
       </div>
+      <LinksCard />
       <UpdatesCard />
       <Dialog
         open={naming}
