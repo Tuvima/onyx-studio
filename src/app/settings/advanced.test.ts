@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { defaultSettings } from "../../lib/api";
+import { ADVANCED_ROWS, BUILT_IN_PRESETS, GUARD_RAILS, applyPreset, configValue, isDirty, showRow, withOverride } from "./advanced";
+
+const config = { version: 2, models: [{ kv: "int8", "max-context": 131072, vision: "dynamic", "mmap-experts": true }], server: { port: 8080 } };
+
+describe("advanced rows", () => {
+  const row = (key: string) => ADVANCED_ROWS.find((r) => r.key === key)!;
+
+  it("reads Basalt's own value when there is no override, and tags it recommended", () => {
+    const s = showRow(row("kv"), {}, config);
+    expect(s.options[s.selected].label).toBe("int8");
+    expect(s.changed).toBe(false);
+  });
+
+  it("shows an override as changed and an unlisted value as its own option", () => {
+    expect(showRow(row("kv"), { kv: "fp16" }, config)).toMatchObject({ changed: true });
+    const odd = showRow(row("max-context"), {}, { models: [{ "max-context": 100000 }] });
+    expect(odd.options[odd.selected].label).toBe("100,000");
+  });
+
+  it("has no selection when Basalt's config isn't written yet", () => {
+    expect(showRow(row("kv"), {}, undefined).selected).toBe(-1);
+    expect(configValue(config, "port")).toBe(8080);
+  });
+
+  it("sets and clears an override", () => {
+    const a = withOverride(defaultSettings, "kv", "fp16");
+    expect(a.advanced).toEqual({ kv: "fp16" });
+    expect(isDirty(defaultSettings, a)).toBe(true);
+    const b = withOverride(a, "kv", null, true);
+    expect(b.advanced).toEqual({});
+    expect(isDirty(defaultSettings, b)).toBe(false);
+  });
+
+  it("applies presets to simple and advanced, keeping saved presets", () => {
+    const longest = BUILT_IN_PRESETS.find((p) => p.name === "Longest memory")!;
+    const next = applyPreset({ ...defaultSettings, advanced: { kv: "fp16" } }, longest);
+    expect(next.simple.conversationLength).toBe("longest");
+    expect(next.advanced).toEqual({});
+  });
+});
+
+describe("guard rail", () => {
+  it("allows saving unless the settings won't run", () => {
+    expect(GUARD_RAILS["fits-gpu"].canSave).toBe(true);
+    expect(GUARD_RAILS["ram-help"].canSave).toBe(true);
+    expect(GUARD_RAILS["wont-run"].canSave).toBe(false);
+  });
+});

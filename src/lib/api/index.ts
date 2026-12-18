@@ -70,6 +70,8 @@ const LOCAL_ONLY = new Set([
   "get_setup_state",
   "save_setup_state",
   "pick_folder",
+  "open_folder",
+  "open_logs_folder",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -1215,4 +1217,22 @@ export async function saveSetupStateRaw(state: unknown): Promise<void> {
 export async function pickFolder(start?: string): Promise<string | null> {
   if (!isTauri()) return null;
   return invoke<string | null>("pick_folder", { start: start ?? null });
+}
+
+/** Whether a Hugging Face token is saved (never returns the token). Maps to `has_hf_token`. */
+export async function hasHfToken(): Promise<boolean> {
+  if (!isTauri()) return browserHasHfToken();
+  return invoke<boolean>("has_hf_token");
+}
+
+/** Opens one of Onyx Studio's folders (or a model file's folder) in the file manager. Maps to `open_folder`. */
+export async function openFolder(path: string): Promise<void> {
+  if (!isTauri()) throw { code: "preview", message: `In the app this opens: ${path}`, fix: null };
+  await invoke<void>("open_folder", { path });
+}
+
+/** Opens the logs folder in the file manager. Maps to `open_logs_folder`. */
+export async function openLogsFolder(): Promise<void> {
+  if (!isTauri()) throw { code: "preview", message: "In the app this opens the logs folder.", fix: null };
+  await invoke<void>("open_logs_folder");
 }

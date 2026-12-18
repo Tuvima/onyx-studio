@@ -186,6 +186,36 @@ pub async fn set_hf_token(token: String) -> Result<(), ApiError> {
     Ok(catalog_service(&current_locations()?)?.set_hf_token(&token).await?)
 }
 
+/// Whether a Hugging Face token is saved in the secure store (the token itself is never returned).
+#[tauri::command]
+pub fn has_hf_token() -> Result<bool, ApiError> {
+    Ok(catalog_service(&current_locations()?)?.has_hf_token())
+}
+
+/// Opens a folder in File Explorer / Finder. Only folders inside Onyx Studio's own locations.
+#[tauri::command]
+pub fn open_folder(app: AppHandle, path: String) -> Result<(), ApiError> {
+    use tauri_plugin_opener::OpenerExt;
+    let loc = current_locations()?;
+    let target = PathBuf::from(&path);
+    let target = if target.is_file() { target.parent().map(|p| p.to_path_buf()).unwrap_or(target) } else { target };
+    let inside = [&loc.app, &loc.basalt, &loc.models].iter().any(|root| target.starts_with(root));
+    if !inside || path.contains("..") {
+        return Err(OnyxError::Invalid("Onyx Studio only opens its own folders.".into()).into());
+    }
+    app.opener()
+        .open_path(target.display().to_string(), None::<&str>)
+        .map_err(|e| OnyxError::Invalid(format!("That folder couldn't be opened: {e}")).into())
+}
+
+/// Opens the folder that holds Onyx Studio's and Basalt's logs.
+#[tauri::command]
+pub fn open_logs_folder(app: AppHandle) -> Result<(), ApiError> {
+    let logs = current_locations()?.app.join("logs");
+    let _ = std::fs::create_dir_all(&logs);
+    open_folder(app, logs.display().to_string())
+}
+
 /// Removes the saved Hugging Face token.
 #[tauri::command]
 pub fn clear_hf_token() -> Result<(), ApiError> {
