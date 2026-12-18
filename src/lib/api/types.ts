@@ -340,6 +340,21 @@ export interface Metrics {
   contextUsed: number;
   contextCapacity: number;
   state: string;
+  /** P38: one line per graphics card (empty on older hosts). */
+  gpus?: GpuLive[];
+  /** P38: requests Basalt was asked to answer at once, and how many it could fit. */
+  batchSlotsAsked?: number | null;
+  batchSlotsGranted?: number | null;
+}
+
+/** P38: one graphics card's live numbers. */
+export interface GpuLive {
+  index: number;
+  name: string;
+  vramUsedMib: number;
+  vramTotalMib: number;
+  /** 0 to 100. */
+  utilPercent: number | null;
 }
 
 /** One "Test my speed" result. */
@@ -940,4 +955,86 @@ export interface RouterSettings {
   /** Model ids as in the Models list, first = the one the AI starts with. */
   models: string[];
   plan: RouterPlan | null;
+}
+
+// ---- P38: more speed ----
+
+export interface CardLine {
+  index: number;
+  name: string;
+  vramMib: number;
+  supported: boolean;
+}
+
+export interface GpuOptions {
+  cards: CardLine[];
+  /** "Use all graphics cards" is offered (two or more RTX 50-series cards). */
+  offer: boolean;
+  /** Basalt's `--gpu` value for the usable cards ("0,1"). */
+  gpu: string;
+  explanation: string;
+}
+
+export interface MoreSpeedInfo {
+  gpus: GpuOptions;
+  /** The cards in the settings ("" = one card). */
+  gpu: string;
+  gpuMode: string;
+  maxRunning: number;
+  suggestedRequests: number;
+  pairedDevices: number;
+  codingApp: boolean;
+}
+
+export type GpuModeId = "peer" | "split" | "pool";
+
+export interface GpuModePreview {
+  mode: GpuModeId;
+  title: string;
+  plain: string;
+  available: boolean;
+  fit: Fit | null;
+  unavailableWhy: string;
+  recommended: boolean;
+}
+
+export interface ConcurrencyPreview {
+  requests: number;
+  extraBytes: number;
+  badge: FitBadge;
+  sentence: string;
+}
+
+export interface TuneTrial {
+  label: string;
+  key: string;
+  value: unknown;
+  tokensPerSecond: number | null;
+  passesPlanner: boolean;
+  kept: boolean;
+}
+
+export interface TuneChange {
+  key: string;
+  value: unknown;
+  plain: string;
+}
+
+export interface TuneResult {
+  model: string;
+  beforeTokensPerSecond: number;
+  afterTokensPerSecond: number;
+  faster: boolean;
+  trials: TuneTrial[];
+  changes: TuneChange[];
+}
+
+export interface KeptTune {
+  result: TuneResult;
+  before: Record<string, unknown>;
+}
+
+export interface TuneState {
+  pending: TuneResult | null;
+  kept: KeptTune | null;
 }

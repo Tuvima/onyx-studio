@@ -61,12 +61,6 @@ export const ADVANCED_ROWS: AdvancedRow[] = [
       { value: false, label: "Keep in RAM" },
     ],
   },
-  {
-    key: "max-running",
-    name: "Chats at once",
-    help: "Serve several apps or people at the same time.",
-    options: [1, 2, 4, 8].map((n) => ({ value: n, label: String(n) })),
-  },
 ];
 
 export const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);

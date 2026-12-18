@@ -4,10 +4,11 @@ import { Link } from "react-router";
 import { Activity, Copy, Gauge, MemoryStick, Play, RotateCw, Square } from "lucide-react";
 import { Button, Card, EmptyState, ErrorState, Progress, cx, formatBytes, toShownError, useModelDirectory } from "../../components";
 import { getBasaltConfig, getHardwareReport, getMetrics, getServerStatus, getSpeedHistory, onServerStatus, runSpeedTest, startServer, stopServer } from "../../lib/api";
-import type { HardwareReport, Metrics, ServerStatus, SpeedResult } from "../../lib/api";
+import type { GpuLive, HardwareReport, Metrics, ServerStatus, SpeedResult } from "../../lib/api";
 import { aliasFrom, baseUrlFor, curlExample, describeState, formatContextShare, formatMib, formatRate, formatSeconds, formatTokensPerSecond, sharePercent, speedTestBlocker, vramSplit, wordsNote, wordsPerSecondNote } from "./format";
 import { useStreamStore } from "../chat/streamStore";
 import { BasaltUpdateBanner } from "./BasaltUpdate";
+import { AutoTuneCard } from "./AutoTune";
 import { ShareSpeedCard } from "./ShareSpeed";
 import { usePageVisible } from "./usePageVisible";
 
@@ -103,6 +104,7 @@ export function DashboardPage() {
       {speedTest.isError ? <ShownError error={speedTest.error} onRetry={() => speedTest.mutate()} /> : null}
       {live || (speedHistory.data && speedHistory.data.length > 0) ? <SpeedTests result={speedTest.data} history={speedHistory.data ?? []} directory={directory} /> : null}
 
+      <AutoTuneCard />
       <ShareSpeedCard />
 
       <BasaltUpdateBanner />
@@ -286,11 +288,12 @@ function LiveNumbers({ metrics, loading, error, onRetry }: { metrics: Metrics | 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section aria-labelledby="vram-title" className="flex flex-col gap-3 rounded-xl border border-stone-850 bg-stone-900 p-5">
           <h2 id="vram-title" className="m-0 text-base font-semibold text-stone-50">
-            Graphics card memory
+            {(metrics.gpus?.length ?? 0) > 1 ? "Graphics cards memory" : "Graphics card memory"}
           </h2>
           <div aria-hidden="true" className="flex h-[22px] overflow-hidden rounded-md bg-stone-850">
             <span className="bg-ember-500" style={{ width: `${vram.usedPct}%` }} />
           </div>
+          {(metrics.gpus?.length ?? 0) > 1 ? <PerCard cards={metrics.gpus ?? []} /> : null}
           <p className="m-0 text-text-secondary">
             {formatMib(metrics.vramUsedMib)} of {formatMib(metrics.vramTotalMib)} in use, {formatMib(vram.freeMib)} free. Closing games, browsers or recorders frees
             room for more of the model, which makes replies faster.
@@ -422,5 +425,31 @@ function LogCard({ lines }: { lines: string[] }) {
       <summary className="cursor-pointer text-stone-200">Show details: last lines from Basalt</summary>
       <pre className="m-0 mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-stone-950 p-3 text-xs text-text-secondary">{lines.join("\n")}</pre>
     </details>
+  );
+}
+
+/** One row per graphics card: memory in use and how busy it is (only when this PC has several cards). */
+export function PerCard({ cards }: { cards: GpuLive[] }) {
+  return (
+    <ul aria-label="Each graphics card" className="m-0 flex list-none flex-col gap-2.5 p-0">
+      {cards.map((c) => {
+        const pct = c.vramTotalMib > 0 ? Math.min(100, Math.round((c.vramUsedMib / c.vramTotalMib) * 100)) : 0;
+        return (
+          <li key={c.index} className="flex flex-col gap-1">
+            <span className="text-stone-50">
+              Card {c.index + 1}
+              {c.name ? `: ${c.name}` : ""}
+            </span>
+            <div aria-hidden="true" className="flex h-2.5 overflow-hidden rounded-md bg-stone-850">
+              <span className="bg-ember-500" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="text-[13px] text-text-secondary">
+              {formatMib(c.vramUsedMib)} of {formatMib(c.vramTotalMib)} in use
+              {c.utilPercent === null ? "" : `, ${Math.round(c.utilPercent)}% busy`}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

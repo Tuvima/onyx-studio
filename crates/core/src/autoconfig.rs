@@ -4,7 +4,7 @@ use crate::catalog::{Ability, CatalogModel};
 use crate::download::LocalModel;
 use crate::error::{OnyxError, Result};
 use crate::hardware::{DriveInfo, DriveKind, HardwareReport, OsFamily};
-use crate::plan::{fit_from_plan, run_plan_auto, Fit, Plan};
+use crate::plan::{fit_from_plan, run_plan_auto_with, Fit, Plan};
 use crate::power::{IdleMode, PowerSettings};
 use crate::store::{load_json, save_json};
 use serde::{Deserialize, Serialize};
@@ -502,6 +502,15 @@ pub(crate) fn build_entry(
             entry.insert(k.clone(), v.clone());
         }
     }
+    // Basalt refuses `gpu-mode` unless `gpu` names two or more cards.
+    let several = entry
+        .get("gpu")
+        .and_then(Value::as_str)
+        .is_some_and(|g| g.contains(',') || g == "all");
+    if !several {
+        entry.remove("gpu-mode");
+        entry.remove("gpu-share");
+    }
     entry
 }
 
@@ -550,22 +559,68 @@ pub fn user_mmap_choice(settings: &Settings) -> Option<bool> {
 }
 
 pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
-    plan_for_settings_on(req, "0").await
+    let (gpu, mut extra) = gpu_choice(req.settings);
+    extra.extend(max_running_args(req.settings));
+    plan_for_settings_with(req, &gpu, &extra).await
 }
 
 /// [`plan_for_settings`] for graphics card `gpu` (the router plans each model on its own card).
 pub async fn plan_for_settings_on(req: &ConfigRequest<'_>, gpu: &str) -> Result<(Plan, u64)> {
+    let extra = max_running_args(req.settings);
+    plan_for_settings_with(req, gpu, &extra).await
+}
+
+/// The cards the person chose in Advanced (`gpu`, `gpu-mode`): Basalt's `--gpu` value and the `--gpu-mode`
+/// option for the plan. One card (`"0"`) and no extra options when nothing was chosen.
+pub fn gpu_choice(settings: &Settings) -> (String, Vec<String>) {
+    let gpu = match settings.advanced.get("gpu") {
+        Some(Value::String(g)) if !g.is_empty() => g.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => "0".to_string(),
+    };
+    let several = gpu.contains(',') || gpu == "all";
+    let extra = match settings.advanced.get("gpu-mode").and_then(Value::as_str) {
+        Some(m) if several => vec!["--gpu-mode".to_string(), m.to_string()],
+        _ => Vec::new(),
+    };
+    (gpu, extra)
+}
+
+/// How many requests the person chose to answer at once (1 to 8, default 1).
+pub fn max_running(settings: &Settings) -> u32 {
+    settings
+        .advanced
+        .get("max-running")
+        .and_then(Value::as_u64)
+        .map(|n| n.clamp(1, 8) as u32)
+        .unwrap_or(1)
+}
+
+/// `--max-running N` for the plan, only above 1 (Basalt treats 1 as leaving it out).
+pub fn max_running_args(settings: &Settings) -> Vec<String> {
+    match max_running(settings) {
+        1 => Vec::new(),
+        n => vec!["--max-running".to_string(), n.to_string()],
+    }
+}
+
+async fn plan_for_settings_with(
+    req: &ConfigRequest<'_>,
+    gpu: &str,
+    extra: &[String],
+) -> Result<(Plan, u64)> {
     let simple = &req.settings.simple;
     let kv = kv_for(simple);
     let first_ctx = requested_context(simple, req.model.max_context);
     let user_mmap = user_mmap_choice(req.settings);
-    let first = run_plan_auto(
+    let first = run_plan_auto_with(
         req.basalt_dir,
         Path::new(&req.model.path),
         kv,
         first_ctx,
         gpu,
         user_mmap,
+        extra,
         req.env,
     )
     .await?;
@@ -573,13 +628,14 @@ pub async fn plan_for_settings_on(req: &ConfigRequest<'_>, gpu: &str) -> Result<
     if ctx == first_ctx || simple.conversation_length != ConversationLength::Longest {
         return Ok((first, ctx));
     }
-    let second = run_plan_auto(
+    let second = run_plan_auto_with(
         req.basalt_dir,
         Path::new(&req.model.path),
         kv,
         ctx,
         gpu,
         user_mmap,
+        extra,
         req.env,
     )
     .await?;
@@ -1106,5 +1162,31 @@ mod tests {
         assert_eq!(fit.badge, crate::plan::FitBadge::RamHelp);
         let (cfg, _) = generate_config(&req).await.unwrap();
         assert_eq!(cfg["models"][0]["max-context"], 691_200);
+    }
+
+    #[test]
+    fn several_cards_and_requests_at_once_are_written_to_the_config_and_the_plan() {
+        let mut s = Settings::default();
+        s.advanced.insert("gpu".into(), json!("0,1"));
+        s.advanced.insert("gpu-mode".into(), json!("peer"));
+        s.advanced.insert("max-running".into(), json!(3));
+        validate_advanced(&s.advanced).unwrap();
+        let cfg = build_config(&qwen4(), &hw(DriveKind::Nvme, OsFamily::Windows), &plan(), &s, &always(), &ServerContext::default()).unwrap();
+        let e = &cfg["models"][0];
+        assert_eq!((e["gpu"].clone(), e["gpu-mode"].clone(), e["max-running"].clone()), (json!("0,1"), json!("peer"), json!(3)));
+        let (gpu, mut extra) = gpu_choice(&s);
+        extra.extend(max_running_args(&s));
+        assert_eq!(gpu, "0,1");
+        assert_eq!(extra, ["--gpu-mode", "peer", "--max-running", "3"]);
+        // Defaults: one card, one request at a time, nothing extra.
+        let d = Settings::default();
+        assert_eq!(gpu_choice(&d), ("0".to_string(), vec![]));
+        assert_eq!(max_running(&d), 1);
+        assert!(max_running_args(&d).is_empty());
+        // A mode without several cards is dropped (Basalt would refuse it).
+        let mut one = Settings::default();
+        one.advanced.insert("gpu-mode".into(), json!("peer"));
+        let cfg = build_config(&qwen4(), &hw(DriveKind::Nvme, OsFamily::Windows), &plan(), &one, &always(), &ServerContext::default()).unwrap();
+        assert!(cfg["models"][0].get("gpu-mode").is_none());
     }
 }

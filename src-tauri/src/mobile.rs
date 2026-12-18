@@ -165,6 +165,16 @@ mod tests {
             "remove_cleanup",
             "get_router",
             "save_router",
+            // P38: graphics cards, several requests at once and Auto-tune change the PC that runs the AI.
+            "get_more_speed_info",
+            "preview_gpu_modes",
+            "preview_max_running",
+            "start_autotune",
+            "cancel_autotune",
+            "get_autotune_state",
+            "keep_autotune",
+            "discard_autotune",
+            "undo_autotune",
         ] {
             assert!(
                 !list.contains(host_only),

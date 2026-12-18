@@ -2388,6 +2388,238 @@ pub fn prepare_bench_share(
     Ok(onyx_core::bench::build_share(&entry, &notes)?)
 }
 
+// ---------- P38: more speed ----------
+
+#[cfg(not(client_only))]
+/// What the "More speed" rows in Settings > Advanced need to know.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoreSpeedInfo {
+    pub gpus: hardware::GpuOptions,
+    /// The cards and mode now in the settings (`gpu` empty = one card).
+    pub gpu: String,
+    pub gpu_mode: String,
+    pub max_running: u32,
+    /// 1 for one person; 2 to 4 when devices are paired or a coding app is connected.
+    pub suggested_requests: u32,
+    pub paired_devices: usize,
+    pub coding_app: bool,
+}
+
+#[cfg(not(client_only))]
+/// Cards in this PC, the current choices, and how many requests to suggest answering at once.
+#[tauri::command]
+pub async fn get_more_speed_info(services: State<'_, Services>) -> Result<MoreSpeedInfo, ApiError> {
+    let hw = hardware_now().await?;
+    let settings = autoconfig::load_settings(&current_locations()?.app)?;
+    let paired = services.remote_host.list_devices().len();
+    let coding_app = onyx_core::connect::coding_app_connected();
+    let (gpu, extra) = autoconfig::gpu_choice(&settings);
+    Ok(MoreSpeedInfo {
+        gpus: hardware::assess_gpus(&hw.gpus, &hw.os.arch),
+        gpu: if gpu == "0" { String::new() } else { gpu },
+        gpu_mode: extra.get(1).cloned().unwrap_or_default(),
+        max_running: autoconfig::max_running(&settings),
+        suggested_requests: onyx_core::plan::suggest_max_running(paired, coding_app),
+        paired_devices: paired,
+        coding_app,
+    })
+}
+
+#[cfg(not(client_only))]
+struct PlannerSetup {
+    basalt_dir: PathBuf,
+    env: Vec<(String, String)>,
+    model: ConfigModel,
+    model_path: PathBuf,
+    kv: &'static str,
+    ctx: u64,
+    user_mmap: Option<bool>,
+    settings: Settings,
+}
+
+#[cfg(not(client_only))]
+impl PlannerSetup {
+    async fn load(model_id: Option<String>) -> Result<Self, ApiError> {
+        let loc = current_locations()?;
+        let settings = autoconfig::load_settings(&loc.app)?;
+        let model = resolve_model(&loc, model_id).await?;
+        let basalt_dir = runtime::get_install_status(&loc.basalt)
+            .path
+            .ok_or_else(|| OnyxError::Server("Basalt isn't installed yet. Finish setup first.".into()))?;
+        let env = runtime::runtime_env(&basalt_dir);
+        let ctx = autoconfig::requested_context(&settings.simple, model.max_context).min(131_072);
+        Ok(PlannerSetup {
+            basalt_dir,
+            env,
+            kv: autoconfig::kv_for(&settings.simple),
+            ctx,
+            user_mmap: autoconfig::user_mmap_choice(&settings),
+            model_path: PathBuf::from(&model.path),
+            model,
+            settings,
+        })
+    }
+
+    fn plans(&self) -> onyx_core::plan::BasaltPlans<'_> {
+        onyx_core::plan::BasaltPlans {
+            basalt_dir: &self.basalt_dir,
+            model_path: &self.model_path,
+            kv: self.kv,
+            ctx: self.ctx,
+            user_mmap: self.user_mmap,
+            env: &self.env,
+        }
+    }
+}
+
+#[cfg(not(client_only))]
+/// "Use all graphics cards": each of Basalt's modes (peer, split, pool) checked by the memory planner, with the
+/// recommended one marked. Empty when this PC has fewer than two RTX 50-series cards.
+#[tauri::command]
+pub async fn preview_gpu_modes(model_id: Option<String>) -> Result<Vec<onyx_core::plan::GpuModePreview>, ApiError> {
+    let hw = hardware_now().await?;
+    let options = hardware::assess_gpus(&hw.gpus, &hw.os.arch);
+    if !options.offer {
+        return Ok(Vec::new());
+    }
+    let setup = PlannerSetup::load(model_id).await?;
+    let plans = setup.plans();
+    Ok(onyx_core::plan::preview_gpu_modes(&plans, &options.gpu, options.cards.iter().filter(|c| c.supported).count()).await)
+}
+
+#[cfg(not(client_only))]
+/// "Answer several requests at once": the memory it costs, by the planner (1 to 8).
+#[tauri::command]
+pub async fn preview_max_running(requests: u32, model_id: Option<String>) -> Result<onyx_core::plan::ConcurrencyPreview, ApiError> {
+    let setup = PlannerSetup::load(model_id).await?;
+    let plans = setup.plans();
+    let (gpu, base) = autoconfig::gpu_choice(&setup.settings);
+    Ok(onyx_core::plan::preview_max_running(&plans, &gpu, &base, requests).await?)
+}
+
+#[cfg(not(client_only))]
+static AUTOTUNE_CANCEL: Mutex<Option<CancellationToken>> = Mutex::new(None);
+
+#[cfg(not(client_only))]
+/// Auto-tune: stops the AI, tries a few of Basalt's documented settings with its speed test, starts the AI again
+/// with the settings unchanged, and returns what was found (waiting for Keep). Progress is job `autotune`.
+#[tauri::command]
+pub async fn start_autotune(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    services: State<'_, Services>,
+    model_id: Option<String>,
+) -> Result<onyx_core::autotune::TuneResult, ApiError> {
+    use onyx_core::server::ServerState;
+    if services.chats.is_generating() {
+        return Err(OnyxError::Invalid("Wait for the reply that is being written to finish, then tune.".into()).into());
+    }
+    let token = CancellationToken::new();
+    {
+        let mut slot = AUTOTUNE_CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(OnyxError::Invalid("Auto-tune is already running.".into()).into());
+        }
+        *slot = Some(token.clone());
+    }
+    let result = async {
+        let loc = current_locations()?;
+        let setup = PlannerSetup::load(model_id).await?;
+        let hw = hardware_now().await?;
+        let emit = progress_emitter(app.clone());
+        let was_on = matches!(
+            state.server.status().state,
+            ServerState::Running | ServerState::Asleep | ServerState::Starting
+        );
+        if was_on {
+            emit(onyx_core::Progress::new("autotune", "stopping", 0, 0, "Stopping your AI so the graphics card is free…"));
+            state.server.stop_server().await?;
+        }
+        let tuned = async {
+            let inputs = ConfigInputs::load(&loc, Some(setup.model.id.clone())).await?;
+            let (config, _) = autoconfig::generate_config(&inputs.request(&setup.settings)).await?;
+            let entry = config["models"][0].clone();
+            let plans = setup.plans();
+            let (gpu, extra) = autoconfig::gpu_choice(&setup.settings);
+            let arch = onyx_core::plan::PlanSource::plan(&plans, &gpu, &extra).await.map(|p| p.arch).unwrap_or_default();
+            let alias = entry["alias"].as_str().unwrap_or("model").to_string();
+            let profile = loc.app.join("expert-profiles").join(format!("{alias}.prof"));
+            std::fs::create_dir_all(profile.parent().unwrap_or(&loc.app)).map_err(OnyxError::from)?;
+            let tuner = onyx_core::autotune::BenchTuner {
+                basalt_dir: &setup.basalt_dir,
+                model_path: &setup.model_path,
+                entry: &entry,
+                plans: &plans,
+                settings: &setup.settings,
+                env: &setup.env,
+                progress: &emit,
+            };
+            let result = onyx_core::autotune::run_autotune(
+                &loc.app,
+                &tuner,
+                &setup.settings,
+                &setup.model.id,
+                &arch,
+                hw.cpu.cores,
+                Some(&profile),
+                &emit,
+                &token,
+            )
+            .await?;
+            Ok::<_, ApiError>(result)
+        }
+        .await;
+        if was_on {
+            emit(onyx_core::Progress::new("autotune", "restarting", 0, 0, "Starting your AI again…"));
+            let _ = start_server_impl(&state, None, false).await;
+        }
+        emit(onyx_core::Progress::new("autotune", "done", 0, 0, ""));
+        tuned
+    }
+    .await;
+    *AUTOTUNE_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+#[cfg(not(client_only))]
+/// Stops Auto-tune. The settings are left exactly as they were and the AI is started again.
+#[tauri::command]
+pub fn cancel_autotune() -> Result<(), ApiError> {
+    if let Some(t) = AUTOTUNE_CANCEL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        t.cancel();
+    }
+    Ok(())
+}
+
+#[cfg(not(client_only))]
+/// The result waiting for Keep, and the last one that was kept (for Undo).
+#[tauri::command]
+pub fn get_autotune_state() -> Result<onyx_core::autotune::TuneState, ApiError> {
+    Ok(onyx_core::autotune::load_state(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Keep: saves the found settings (the screen then restarts the AI).
+#[tauri::command]
+pub fn keep_autotune() -> Result<onyx_core::autotune::KeptTune, ApiError> {
+    Ok(onyx_core::autotune::keep(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// "Go back to how it was" for a result that was not kept. Nothing had been changed.
+#[tauri::command]
+pub fn discard_autotune() -> Result<(), ApiError> {
+    Ok(onyx_core::autotune::discard(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Undo a kept Auto-tune: every setting it changed goes back (the screen then restarts the AI).
+#[tauri::command]
+pub fn undo_autotune() -> Result<(), ApiError> {
+    Ok(onyx_core::autotune::undo(&app_dir()?)?)
+}
+
 // ---------- P37: find and tidy models ----------
 
 #[cfg(not(client_only))]

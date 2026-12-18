@@ -342,6 +342,10 @@ pub fn build_router_config(
         .zip(aliases)
         .map(|((m, p, gpu), alias)| {
             let mut e = build_entry(m, hardware, p, settings, power, &gpu.to_string());
+            // Each ready model has a card of its own, so "use all graphics cards" doesn't apply here.
+            e.insert("gpu".into(), json!(gpu.to_string()));
+            e.remove("gpu-mode");
+            e.remove("gpu-share");
             e.insert("alias".into(), json!(alias));
             Value::Object(e)
         })

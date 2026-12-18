@@ -3,6 +3,7 @@
 pub mod answer_format;
 pub mod app;
 pub mod autoconfig;
+pub mod autotune;
 pub mod bench;
 pub mod catalog;
 pub mod chat_stream;

@@ -61,7 +61,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings } from "./types";
+import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings } from "./types";
 
 export type * from "./types";
 
@@ -1006,6 +1006,66 @@ export async function getMetrics(): Promise<Metrics> {
     return referenceMetrics;
   }
   return invoke<Metrics>("get_metrics");
+}
+
+// ---- P38: more speed (host only) ----
+
+/** The cards in this PC and the speed choices now saved. Maps to `get_more_speed_info`. */
+export async function getMoreSpeedInfo(): Promise<MoreSpeedInfo> {
+  if (!isTauri()) {
+    return { gpus: { cards: [{ index: 0, name: "GeForce RTX 5080", vramMib: 16303, supported: true }], offer: false, gpu: "", explanation: "" }, gpu: "", gpuMode: "", maxRunning: 1, suggestedRequests: 1, pairedDevices: 0, codingApp: false };
+  }
+  return invoke<MoreSpeedInfo>("get_more_speed_info");
+}
+
+/** Each way of using all the graphics cards, checked by the memory planner. Maps to `preview_gpu_modes`. */
+export async function previewGpuModes(modelId?: string): Promise<GpuModePreview[]> {
+  if (!isTauri()) return [];
+  return invoke<GpuModePreview[]>("preview_gpu_modes", { modelId: modelId ?? null });
+}
+
+/** The memory cost of answering several requests at once. Maps to `preview_max_running`. */
+export async function previewMaxRunning(requests: number, modelId?: string): Promise<ConcurrencyPreview> {
+  if (!isTauri()) return { requests, extraBytes: requests > 1 ? 400_000_000 * requests : 0, badge: "fits-gpu", sentence: requests > 1 ? `Answering ${requests} requests at once reserves about ${(0.4 * requests).toFixed(1)} GB more graphics memory.` : "One request at a time. Nothing extra is reserved." };
+  return invoke<ConcurrencyPreview>("preview_max_running", { requests, modelId: modelId ?? null });
+}
+
+/** Auto-tune: tries a few settings with Basalt's speed test (progress is job `autotune`). Maps to `start_autotune`. */
+export async function startAutotune(modelId?: string): Promise<TuneResult> {
+  if (!isTauri()) {
+    return { model: "qwen4", beforeTokensPerSecond: 198.2, afterTokensPerSecond: 214.6, faster: true, trials: [], changes: [{ key: "spec", value: 12, plain: "Guess 12 words ahead at a time." }] };
+  }
+  return invoke<TuneResult>("start_autotune", { modelId: modelId ?? null });
+}
+
+/** Stops Auto-tune; the settings stay exactly as they were. Maps to `cancel_autotune`. */
+export async function cancelAutotune(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("cancel_autotune");
+}
+
+/** The result waiting for Keep and the last kept one. Maps to `get_autotune_state`. */
+export async function getAutotuneState(): Promise<TuneState> {
+  if (!isTauri()) return { pending: null, kept: null };
+  return invoke<TuneState>("get_autotune_state");
+}
+
+/** Keeps the found settings. Maps to `keep_autotune`. */
+export async function keepAutotune(): Promise<KeptTune> {
+  if (!isTauri()) throw new Error("Auto-tune runs in the Onyx Studio app.");
+  return invoke<KeptTune>("keep_autotune");
+}
+
+/** Forgets a result that was not kept. Maps to `discard_autotune`. */
+export async function discardAutotune(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("discard_autotune");
+}
+
+/** Puts back everything a kept Auto-tune changed. Maps to `undo_autotune`. */
+export async function undoAutotune(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("undo_autotune");
 }
 
 // ---- P20: Test my speed (local model only) ----

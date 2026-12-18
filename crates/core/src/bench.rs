@@ -522,6 +522,114 @@ pub async fn run_bench(
     }
 }
 
+// ---------- P38: Auto-tune runs ----------
+
+/// Longest one Auto-tune measurement may take.
+const TUNE_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+/// Arguments for one Auto-tune measurement: `basalt-bench --model <pack> <engine options> [--fixtures <dir>]`.
+pub fn tune_args(model_path: &Path, flags: &[String], fixtures: Option<&Path>) -> Vec<String> {
+    let mut a = vec!["--model".to_string(), model_path.display().to_string()];
+    a.extend(flags.iter().cloned());
+    if let Some(f) = fixtures {
+        a.push("--fixtures".into());
+        a.push(f.display().to_string());
+    }
+    a
+}
+
+/// Finds the decode speed (`decode_tps`) in what the bench printed: a JSON row, or a `decode_tps: 201.4` line.
+pub fn parse_tune_output(stdout: &str) -> Option<f64> {
+    let mut found = None;
+    for (i, _) in stdout.match_indices('{') {
+        let mut de = serde_json::Deserializer::from_str(&stdout[i..]).into_iter::<Value>();
+        if let Some(Ok(v)) = de.next() {
+            if let Some(t) = v["decode_tps"].as_f64() {
+                found = Some(t);
+            }
+        }
+    }
+    found.or_else(|| {
+        stdout.lines().find_map(|l| {
+            let l = l.trim();
+            let rest = l.strip_prefix("decode_tps")?;
+            rest.trim_start_matches([':', '=', ' ']).split_whitespace().next()?.parse().ok()
+        })
+    })
+    .filter(|t| *t > 0.0)
+}
+
+/// Runs `basalt-bench` once with the given engine options and returns the decode speed. `Ok(None)` when Basalt
+/// refused or printed no speed. The AI server must already be stopped (the caller does that).
+pub async fn run_tune_bench(
+    basalt_dir: &Path,
+    model_path: &Path,
+    flags: &[String],
+    env: &[(String, String)],
+    progress: &(dyn Fn(Progress) + Send + Sync),
+    cancel: &CancellationToken,
+) -> Result<Option<f64>> {
+    let exe = basalt_dir.join("bin").join(bench_exe());
+    if !exe.is_file() {
+        return Err(OnyxError::Tool(
+            "This version of Basalt has no speed test, so Auto-tune can't run. Update Basalt, then try again.".into(),
+        ));
+    }
+    let fixtures = basalt_dir.join("data").join("bench");
+    let args = tune_args(model_path, flags, fixtures.is_dir().then_some(fixtures.as_path()));
+    let mut cmd = tokio::process::Command::new(&exe);
+    cmd.current_dir(basalt_dir)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    no_window(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| OnyxError::Tool(format!("Basalt's speed test could not start ({e})")))?;
+    let mut out = child.stdout.take().map(|s| BufReader::new(s).lines());
+    let mut err = child.stderr.take().map(|s| BufReader::new(s).lines());
+    let mut out_text = String::new();
+    let (mut out_done, mut err_done) = (out.is_none(), err.is_none());
+    let deadline = tokio::time::sleep(TUNE_RUN_LIMIT);
+    tokio::pin!(deadline);
+    while !(out_done && err_done) {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = child.kill().await;
+                return Err(OnyxError::Cancelled);
+            }
+            _ = &mut deadline => {
+                let _ = child.kill().await;
+                return Ok(None);
+            }
+            n = async { out.as_mut().unwrap().next_line().await }, if !out_done => {
+                match n {
+                    Ok(Some(line)) => { out_text.push_str(&line); out_text.push('\n'); }
+                    _ => out_done = true,
+                }
+            }
+            n = async { err.as_mut().unwrap().next_line().await }, if !err_done => {
+                match n {
+                    Ok(Some(line)) => {
+                        let line = line.trim();
+                        if !line.is_empty() {
+                            progress(Progress::new("autotune", "bench", 0, 0, line));
+                        }
+                    }
+                    _ => err_done = true,
+                }
+            }
+        }
+    }
+    let status = child.wait().await?;
+    Ok(if status.success() { parse_tune_output(&out_text) } else { None })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

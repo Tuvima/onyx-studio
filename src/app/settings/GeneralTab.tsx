@@ -24,6 +24,7 @@ import { AnswerFormatRow } from "./AnswerFormatRow";
 import { BasaltUpdateAdvanced } from "./BasaltUpdateAdvanced";
 import { KeepReady } from "./KeepReady";
 import { MemorySplitBar } from "./MemorySplitBar";
+import { MoreSpeed } from "./MoreSpeed";
 import { Choice, SwitchRow, inputClass } from "./ui";
 import { UpdatesCard } from "./UpdatesCard";
 
@@ -258,6 +259,7 @@ export function GeneralTab() {
                 );
               })}
               <BasaltUpdateAdvanced />
+              {getTransportMode() === "local" && !isMobile() ? <MoreSpeed settings={current} onChange={update} /> : null}
               {getTransportMode() === "local" && !isMobile() ? <KeepReady /> : null}
               <AnswerFormatRow />
               <div className="flex flex-wrap items-center gap-4 border-b border-stone-850 px-5 py-3.5">
