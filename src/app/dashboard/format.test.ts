@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aliasFrom, baseUrlFor, curlExample, formatContextShare, formatMib, formatRate, formatSeconds, formatTokensPerSecond, sharePercent, vramSplit, wordsPerSecondNote } from "./format";
+import { aliasFrom, baseUrlFor, curlExample, formatContextShare, formatMib, formatRate, formatSeconds, formatTokensPerSecond, sharePercent, speedTestBlocker, vramSplit, wordsNote, wordsPerSecondNote } from "./format";
 
 describe("dashboard formatting", () => {
   it("shows dashes before the first reply", () => {
@@ -47,5 +47,20 @@ describe("dashboard formatting", () => {
     expect(aliasFrom({ models: [{ alias: "qwen4" }] }, "other")).toBe("qwen4");
     expect(aliasFrom({ models: [] }, "running")).toBe("running");
     expect(aliasFrom(undefined, null)).toBeNull();
+  });
+});
+
+describe("speed test wording", () => {
+  it("rounds words a second to the nearest ten", () => {
+    expect(wordsNote(152)).toBe("About 150 words a second");
+    expect(wordsNote(3)).toBe("About 10 words a second");
+  });
+
+  it("gives a plain reason when the test can't run", () => {
+    expect(speedTestBlocker("running", false)).toBeNull();
+    expect(speedTestBlocker("stopped", false)).toMatch(/Start your AI/);
+    expect(speedTestBlocker(undefined, false)).toMatch(/Start your AI/);
+    expect(speedTestBlocker("asleep", false)).toMatch(/asleep/);
+    expect(speedTestBlocker("running", true)).toMatch(/reply that is being written/);
   });
 });

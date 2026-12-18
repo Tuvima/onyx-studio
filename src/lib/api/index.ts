@@ -45,6 +45,7 @@ import type {
   UpdateSettings,
   UpdateResult,
   UpdateState,
+  SpeedResult,
 } from "./types";
 
 export type * from "./types";
@@ -88,6 +89,7 @@ const LOCAL_ONLY = new Set([
   "pick_folder",
   "open_folder",
   "open_logs_folder",
+  "cancel_move_models",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -632,6 +634,14 @@ export async function moveModelsFolder(newFolder: string): Promise<void> {
   return invoke<void>("move_models_folder", { newFolder });
 }
 
+/** Stops a running models-folder move; copies made so far are removed. Maps to `cancel_move_models`. */
+export async function cancelMoveModels(): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  return invoke<void>("cancel_move_models");
+}
+
 // ---- P7: fit and recommendations ----
 
 const referenceLargestContext = {
@@ -792,6 +802,14 @@ export async function previewSettings(settings: Settings, modelId?: string): Pro
   if (!isTauri()) {
     const tight = settings.simple.conversationLength === "longest" && !settings.simple.saveMemory;
     return {
+      split: {
+        gpuModel: 12_966_319_260,
+        ramModel: 8_566_565_376,
+        conversation: 123_153_408,
+        free: 3_976_888_164,
+        sentence:
+          "On your 17.1 GB graphics card the model uses 13.0 GB and the conversation memory 0.1 GB, leaving 4.0 GB free. Another 8.6 GB of the model sits in RAM.",
+      },
       badge: tight ? "wont-run" : "ram-help",
       estimate: false,
       why: tight
@@ -884,6 +902,37 @@ export async function getMetrics(): Promise<Metrics> {
     return referenceMetrics;
   }
   return invoke<Metrics>("get_metrics");
+}
+
+// ---- P20: Test my speed (local model only) ----
+
+const browserSpeedHistory: SpeedResult[] = [];
+
+/** Runs the fixed speed test on the local model and keeps the result. Maps to `run_speed_test`. */
+export async function runSpeedTest(): Promise<SpeedResult> {
+  if (!isTauri()) {
+    const result: SpeedResult = {
+      date: new Date().toISOString(),
+      model: "Qwen4-35B-A3B",
+      preset: "Recommended",
+      tokens: 300,
+      seconds: 1.48,
+      tokensPerSecond: 202.7,
+      wordsPerSecond: 152,
+    };
+    browserSpeedHistory.unshift(result);
+    browserSpeedHistory.length = Math.min(browserSpeedHistory.length, 5);
+    return result;
+  }
+  return invoke<SpeedResult>("run_speed_test");
+}
+
+/** The last five speed tests, newest first. Maps to `get_speed_history`. */
+export async function getSpeedHistory(): Promise<SpeedResult[]> {
+  if (!isTauri()) {
+    return [...browserSpeedHistory];
+  }
+  return invoke<SpeedResult[]>("get_speed_history");
 }
 
 // ---- P10: chats and projects (the browser preview keeps them in memory) ----

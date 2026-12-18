@@ -222,12 +222,23 @@ export interface ContextLimit {
   fits: number;
 }
 
+/** How the chosen settings share graphics memory and RAM (bytes), plus a plain-words sentence. */
+export interface MemorySplit {
+  gpuModel: number;
+  ramModel: number;
+  conversation: number;
+  free: number;
+  sentence: string;
+}
+
 export interface Fit {
   badge: FitBadge;
   /** True when guessed from the file size (the model isn't downloaded yet). */
   estimate: boolean;
   why: string;
   largestContext: Record<string, ContextLimit>;
+  /** Memory split for the chosen settings; missing for estimates. */
+  split?: MemorySplit | null;
 }
 
 export type Goal = "chat" | "code" | "pictures" | "video" | "long-documents";
@@ -313,6 +324,19 @@ export interface Metrics {
   state: string;
 }
 
+/** One "Test my speed" result. */
+export interface SpeedResult {
+  /** RFC 3339 date. */
+  date: string;
+  model: string;
+  /** The settings preset in use ("Custom" when none matches). */
+  preset: string;
+  tokens: number;
+  seconds: number;
+  tokensPerSecond: number;
+  wordsPerSecond: number;
+}
+
 // ---- P10: chats and projects ----
 
 /** Where a model runs: `local`, `openai`, `anthropic`, `gemini`, `openrouter` or `compat:<id>`. */
@@ -347,6 +371,8 @@ export interface Message {
   model: ModelRef | null;
   stats: MessageStats | null;
   reasoning: string | null;
+  /** How long the model thought, in milliseconds. Missing on chats saved before it was recorded. */
+  reasoningMs?: number | null;
   createdAt: string;
 }
 

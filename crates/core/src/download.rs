@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -957,6 +957,18 @@ fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Moves the models folder: copies file by file with progress, checks sizes, then deletes the old copies.
 pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -> Result<()> {
+    move_models_folder_cancellable(old, new, progress, &AtomicBool::new(false))
+}
+
+/// [`move_models_folder`] that stops when `cancel` is set. Cancelling removes only what was copied into the
+/// new folder (and the folders made for it), never touches the old folder, and returns `Cancelled`.
+/// Once every copy has been checked and the old files are being deleted, it is too late to cancel.
+pub fn move_models_folder_cancellable(
+    old: &Path,
+    new: &Path,
+    progress: &dyn Fn(Progress),
+    cancel: &AtomicBool,
+) -> Result<()> {
     let same_place = || {
         OnyxError::Invalid("Choose a different folder, outside the current models folder.".into())
     };
@@ -983,23 +995,82 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
         .map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
         .collect();
     let total: u64 = sizes.iter().sum();
+    // Never overwrite: if the new folder already holds a file at any path this move would write, refuse now,
+    // before anything is copied, so a cancel or failure can only ever remove files this move made.
+    if files.iter().any(|f| {
+        new.join(f.strip_prefix(old).unwrap_or(f))
+            .symlink_metadata()
+            .is_ok()
+    }) {
+        if !existed {
+            let _ = std::fs::remove_dir(new);
+        }
+        return Err(OnyxError::Invalid(
+            "The new folder already has files with the same names as your models. Choose an empty folder.".into(),
+        ));
+    }
     if let Some(free) = free_space_for(new) {
         check_space(total + GIB, free)?;
     }
     let mut done = 0u64;
     let mut copied: Vec<PathBuf> = Vec::new();
+    // Folders this move made inside the new folder (the new folder itself too when it did not exist),
+    // so a cancel can leave the destination as it was.
+    let mut made_dirs: Vec<PathBuf> = Vec::new();
     let mut last = Instant::now() - Duration::from_secs(1);
+    let undo = |copied: &[PathBuf], made_dirs: &[PathBuf]| {
+        for c in copied {
+            let _ = std::fs::remove_file(c);
+        }
+        for d in made_dirs.iter().rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+        if !existed {
+            let _ = std::fs::remove_dir(new);
+        }
+    };
     for f in &files {
+        if cancel.load(Ordering::SeqCst) {
+            undo(&copied, &made_dirs);
+            return Err(OnyxError::Cancelled);
+        }
         let rel = f.strip_prefix(old).unwrap_or(f);
         let target = new.join(rel);
         if let Some(parent) = target.parent() {
+            let mut missing = Vec::new();
+            let mut cur = Some(parent);
+            while let Some(d) = cur {
+                if d == new || d.exists() {
+                    break;
+                }
+                missing.push(d.to_path_buf());
+                cur = d.parent();
+            }
             std::fs::create_dir_all(parent)?;
+            missing.reverse();
+            made_dirs.extend(missing);
         }
+        // `create_new` refuses to touch a file that appeared since the check; the target joins `copied` only
+        // once this move has made it, and before its first byte is written, so every undo removes it.
+        let mut dst = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(e) => {
+                undo(&copied, &made_dirs);
+                return Err(e.into());
+            }
+        };
+        copied.push(target.clone());
         let result = (|| -> Result<()> {
             let mut src = std::fs::File::open(f)?;
-            let mut dst = std::fs::File::create(&target)?;
             let mut buf = vec![0u8; 4 << 20];
             loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(OnyxError::Cancelled);
+                }
                 let n = src.read(&mut buf)?;
                 if n == 0 {
                     break;
@@ -1024,23 +1095,22 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
             Ok(())
         })();
         if let Err(e) = result {
-            // Leave the old folder untouched; remove what was copied.
-            let _ = std::fs::remove_file(&target);
-            for c in copied {
-                let _ = std::fs::remove_file(c);
-            }
+            // Leave the old folder untouched; remove what this move copied (including this partial file).
+            drop(dst);
+            undo(&copied, &made_dirs);
             return Err(e);
         }
-        copied.push(target);
     }
     for (target, size) in copied.iter().zip(&sizes) {
         let got = std::fs::metadata(target).map(|m| m.len()).unwrap_or(0);
         if got != *size || (*size > 0 && got == 0) {
-            for c in &copied {
-                let _ = std::fs::remove_file(c);
-            }
+            undo(&copied, &made_dirs);
             return Err(OnyxError::Damaged);
         }
+    }
+    if cancel.load(Ordering::SeqCst) {
+        undo(&copied, &made_dirs);
+        return Err(OnyxError::Cancelled);
     }
     for f in &files {
         std::fs::remove_file(f)?;
@@ -1383,6 +1453,132 @@ mod tests {
         assert!(!dir.path().join("Big-Basalt/Big-02.basalt").exists());
         delete_model(dir.path(), &q.id).unwrap();
         assert_eq!(list_local_models(dir.path(), &catalog).len(), 0);
+    }
+
+    #[test]
+    fn cancel_set_before_the_first_file_leaves_everything_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        put(&old, "R-Basalt/a.basalt", 5000);
+        let err = move_models_folder_cancellable(&old, &new, &|_| {}, &AtomicBool::new(true))
+            .unwrap_err();
+        assert!(matches!(err, OnyxError::Cancelled));
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/a.basalt"))
+                .unwrap()
+                .len(),
+            5000
+        );
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn cancel_mid_move_removes_copies_and_leaves_the_old_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::create_dir_all(&new).unwrap(); // existed before: must stay
+        put(&old, "R-Basalt/a.basalt", 5000);
+        put(&old, "R-Basalt/b.basalt", 3000);
+        put(&old, "S-Basalt/c.basalt", 4000);
+        let cancel = AtomicBool::new(false);
+        // The progress callback fires after the first copy (interval 0 on the first chunk): cancel there.
+        let progress = |p: Progress| {
+            if p.stage == "copy" {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        };
+        let err = move_models_folder_cancellable(&old, &new, &progress, &cancel).unwrap_err();
+        assert!(matches!(err, OnyxError::Cancelled));
+        for (f, n) in [
+            ("R-Basalt/a.basalt", 5000),
+            ("R-Basalt/b.basalt", 3000),
+            ("S-Basalt/c.basalt", 4000),
+        ] {
+            assert_eq!(
+                std::fs::metadata(old.join(f)).unwrap().len(),
+                n,
+                "{f} still in the old folder"
+            );
+        }
+        assert!(new.exists(), "a folder that was already there stays");
+        let mut left = Vec::new();
+        all_files(&new, &mut left);
+        assert!(left.is_empty(), "nothing copied is left: {left:?}");
+        assert!(
+            std::fs::read_dir(&new).unwrap().next().is_none(),
+            "no empty folders left behind"
+        );
+    }
+
+    #[test]
+    fn a_same_named_file_in_the_new_folder_is_refused_before_anything_is_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        put(&old, "R-Basalt/a.basalt", 5000);
+        put(&old, "S-Basalt/b.basalt", 3000);
+        put(&new, "S-Basalt/b.basalt", 77); // already there
+        put(&new, "keep.txt", 5);
+        let err = move_models_folder_cancellable(&old, &new, &|_| {}, &AtomicBool::new(false))
+            .unwrap_err();
+        assert!(err.message().contains("Choose an empty folder"));
+        assert_eq!(
+            std::fs::metadata(new.join("S-Basalt/b.basalt"))
+                .unwrap()
+                .len(),
+            77,
+            "left untouched"
+        );
+        assert!(!new.join("R-Basalt").exists(), "nothing was copied first");
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/a.basalt"))
+                .unwrap()
+                .len(),
+            5000
+        );
+        assert_eq!(
+            std::fs::metadata(old.join("S-Basalt/b.basalt"))
+                .unwrap()
+                .len(),
+            3000
+        );
+        // Same through the plain function, and a cancel can't remove the file that was already there.
+        assert!(move_models_folder(&old, &new, &|_| {}).is_err());
+        assert_eq!(std::fs::metadata(new.join("keep.txt")).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn cancel_in_the_middle_of_a_big_file_removes_the_partial_copy_and_keeps_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::create_dir_all(&new).unwrap();
+        put(&new, "unrelated.txt", 9); // not part of the move: must survive
+        put(&old, "R-Basalt/big.basalt", 10 << 20); // several 4 MiB chunks
+        let cancel = AtomicBool::new(false);
+        let progress = |p: Progress| {
+            if p.stage == "copy" {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        };
+        let err = move_models_folder_cancellable(&old, &new, &progress, &cancel).unwrap_err();
+        assert!(matches!(err, OnyxError::Cancelled));
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/big.basalt"))
+                .unwrap()
+                .len(),
+            10 << 20
+        );
+        assert!(
+            !new.join("R-Basalt").exists(),
+            "partial file and its folder are gone"
+        );
+        assert_eq!(
+            std::fs::metadata(new.join("unrelated.txt")).unwrap().len(),
+            9
+        );
     }
 
     #[test]

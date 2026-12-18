@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { moveModelsFolder, onProgress, pickFolder } from "../../lib/api";
+import { cancelMoveModels, moveModelsFolder, onProgress, pickFolder } from "../../lib/api";
 import type { Progress as ProgressEvent } from "../../lib/api";
 import { Button, Dialog, ErrorState, Progress, toShownError } from "../../components";
 import type { ShownError } from "../../components";
@@ -14,6 +14,8 @@ export function MoveModelsDialog({ open, onClose, current }: { open: boolean; on
   const [done, setDone] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [error, setError] = useState<ShownError | null>(null);
+  const [stopped, setStopped] = useState(false);
+  const [stopping, setStopping] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -22,6 +24,8 @@ export function MoveModelsDialog({ open, onClose, current }: { open: boolean; on
       setDone(false);
       setProgress(null);
       setError(null);
+      setStopped(false);
+      setStopping(false);
     }
   }, [open]);
 
@@ -50,6 +54,8 @@ export function MoveModelsDialog({ open, onClose, current }: { open: boolean; on
 
   async function move() {
     setError(null);
+    setStopped(false);
+    setStopping(false);
     setMoving(true);
     try {
       await moveModelsFolder(folder.trim());
@@ -58,9 +64,21 @@ export function MoveModelsDialog({ open, onClose, current }: { open: boolean; on
       void qc.invalidateQueries({ queryKey: ["drives"] });
       setDone(true);
     } catch (e) {
-      setError(toShownError(e));
+      if ((e as { code?: unknown } | null)?.code === "cancelled") setStopped(true);
+      else setError(toShownError(e));
     } finally {
       setMoving(false);
+      setStopping(false);
+    }
+  }
+
+  async function stop() {
+    setStopping(true);
+    try {
+      await cancelMoveModels();
+    } catch (e) {
+      setStopping(false);
+      setError(toShownError(e));
     }
   }
 
@@ -79,9 +97,15 @@ export function MoveModelsDialog({ open, onClose, current }: { open: boolean; on
           </Button>
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose} disabled={moving}>
-              Cancel
-            </Button>
+            {moving ? (
+              <Button variant="ghost" onClick={() => void stop()} disabled={stopping}>
+                {stopping ? "Cancelling…" : "Cancel the move"}
+              </Button>
+            ) : (
+              <Button variant="ghost" onClick={onClose}>
+                Cancel
+              </Button>
+            )}
             <Button variant="primary" onClick={() => void move()} disabled={moving || folder.trim() === "" || same}>
               {moving ? "Moving…" : "Move models"}
             </Button>
@@ -109,6 +133,11 @@ export function MoveModelsDialog({ open, onClose, current }: { open: boolean; on
         )}
         {moving ? <Progress value={percent} label="Moving models" /> : null}
         {moving ? <p className="m-0 text-[13px] text-text-secondary">{progress?.message || "Copying files. This can take a few minutes. Keep Onyx Studio open."}</p> : null}
+        {stopped ? (
+          <p role="status" className="m-0 text-text-secondary">
+            Move cancelled. Your models are still in <span className="text-stone-50">{current}</span>, and nothing was changed there.
+          </p>
+        ) : null}
         {error ? <ErrorState message={error.message} details={error.details} fixLabel="Try again" onFix={() => void move()} /> : null}
       </div>
     </Dialog>
