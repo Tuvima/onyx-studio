@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Pencil, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Pencil, RefreshCw, Square, Volume2 } from "lucide-react";
 import type { Message, ModelRef, Part, ToolDecision, ToolStatus } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -10,6 +10,8 @@ import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 import { findSwitchPoints } from "./switches";
 import { useStreamStore, type Stream } from "./streamStore";
+import { Picture } from "./Picture";
+import { canReadAloud, onSpeaking, speak, speakingId, stopSpeaking } from "../../lib/voice/readAloud";
 
 export interface MessageListProps {
   messages: Message[];
@@ -32,6 +34,8 @@ export interface MessageListProps {
   focusId?: string | null;
   /** The person's choice on a tool card that is waiting. */
   onToolAnswer?: (callId: string, decision: ToolDecision) => void;
+  /** The chat these messages belong to, so pictures kept with it can be shown. */
+  chatId?: string;
 }
 
 type ResultPart = Extract<Part, { kind: "tool-result" }>;
@@ -41,6 +45,40 @@ export function toolResults(messages: Message[]): Map<string, ResultPart> {
   const out = new Map<string, ResultPart>();
   for (const m of messages) for (const p of m.parts) if (p.kind === "tool-result") out.set(p.callId, p);
   return out;
+}
+
+/** Pictures a tool handed back (they sit after that call's result on the `tool` message), by call id. */
+export function toolPictures(messages: Message[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const m of messages) {
+    let call: string | null = null;
+    for (const p of m.parts) {
+      if (p.kind === "tool-result") call = p.callId;
+      else if (p.kind === "image" && call) out.set(call, [...(out.get(call) ?? []), p.file]);
+    }
+  }
+  return out;
+}
+
+/** A speaker button under a reply: reads it aloud with the system's voice, or stops. */
+function ReadAloudButton({ id, text }: { id: string; text: string }) {
+  const [now, setNow] = useState<string | null>(speakingId());
+  useEffect(() => onSpeaking(setNow), []);
+  if (!canReadAloud() || !text.trim()) return null;
+  const reading = now === id;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      iconOnly
+      className="size-8 border-0"
+      aria-label={reading ? "Stop reading aloud" : "Read this reply aloud"}
+      aria-pressed={reading}
+      onClick={() => (reading ? stopSpeaking() : speak(id, text))}
+    >
+      {reading ? <Square size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+    </Button>
+  );
 }
 
 function savedStatus(r: ResultPart | undefined): ToolStatus {
@@ -166,7 +204,7 @@ function SwitchDivider({ model }: { model: ModelRef }) {
   );
 }
 
-function AssistantMessage({ message, actions, results, live }: { message: Message; actions?: ReactNode; results?: Map<string, ResultPart>; live?: Set<string> }) {
+function AssistantMessage({ message, actions, results, live, chatId, pictures }: { message: Message; actions?: ReactNode; results?: Map<string, ResultPart>; live?: Set<string>; chatId?: string; pictures?: Map<string, string[]> }) {
   const sessionSecs = useStreamStore((s) => s.thoughtSecs[message.id] ?? null);
   // The saved time wins (it survives restarts and model switches); the session value covers the moment before the chat reloads.
   const secs = thoughtSeconds(message.reasoningMs) ?? sessionSecs;
@@ -177,9 +215,13 @@ function AssistantMessage({ message, actions, results, live }: { message: Messag
       {text.trim() ? <Markdown text={text} /> : null}
       {message.parts.map((p) =>
         p.kind === "tool-call" && !live?.has(p.id) ? (
-          <ToolCard key={p.id} summary={p.summary} name={p.name} args={p.arguments} status={savedStatus(results?.get(p.id))} result={results?.get(p.id)?.content} />
+          <div key={p.id} className="flex flex-col gap-2">
+            <ToolCard summary={p.summary} name={p.name} args={p.arguments} status={savedStatus(results?.get(p.id))} result={results?.get(p.id)?.content} />
+            {chatId ? (pictures?.get(p.id) ?? []).map((f) => <Picture key={f} chatId={chatId} file={f} />) : null}
+          </div>
         ) : null,
       )}
+      {chatId ? message.parts.map((p) => (p.kind === "image" ? <Picture key={p.file} chatId={chatId} file={p.file} /> : null)) : null}
       <ModelLine model={message.model} stats={message.stats} />
       {message.note ? <p className="m-0 text-xs text-text-secondary">{message.note}</p> : null}
       {actions}
@@ -188,9 +230,10 @@ function AssistantMessage({ message, actions, results, live }: { message: Messag
 }
 
 /** The conversation: messages, the "Switched to …" dividers, and the answer being written. */
-export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer }: MessageListProps) {
+export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer, chatId }: MessageListProps) {
   const { before, trailing } = findSwitchPoints(messages, model);
   const results = toolResults(messages);
+  const pictures = toolPictures(messages);
   // Cards the live reply already shows (for example ones that are waiting) aren't shown a second time from the saved message.
   const live = new Set((stream?.tools ?? []).map((t) => t.callId));
   const [editing, setEditing] = useState<string | null>(null);
@@ -264,9 +307,12 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
                 message={m}
                 results={results}
                 live={live}
+                chatId={chatId}
+                pictures={pictures}
                 actions={
                   <div className="flex items-center gap-1">
                     <BranchNav message={m} onSelect={onSelectBranch} busy={busy} />
+                    <ReadAloudButton id={m.id} text={m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")} />
                     {onRegenerate && m.role === "assistant" && !m.parts.some((p) => p.kind === "tool-call") ? (
                       <Button variant="ghost" size="sm" iconOnly className="size-8 border-0" aria-label="Write this answer again" disabled={busy} onClick={() => onRegenerate(m.id)}>
                         <RefreshCw size={14} aria-hidden="true" />

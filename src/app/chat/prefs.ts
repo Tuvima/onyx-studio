@@ -9,6 +9,9 @@ interface Prefs {
   /** Chats where the person turned "Tools" on (by chat id; "new" is a chat not started yet). Off by default. */
   toolsOn: Record<string, boolean>;
   setToolsOn: (chatId: string, on: boolean) => void;
+  /** Settings > Advanced: read each new reply aloud with the system's voice. Off by default. */
+  readAloud: boolean;
+  setReadAloud: (on: boolean) => void;
 }
 
 export const usePrefs = create<Prefs>()(
@@ -18,6 +21,8 @@ export const usePrefs = create<Prefs>()(
       setLastModel: (lastModel) => set({ lastModel }),
       toolsOn: {},
       setToolsOn: (chatId, on) => set((s) => ({ toolsOn: { ...s.toolsOn, [chatId]: on } })),
+      readAloud: false,
+      setReadAloud: (readAloud) => set({ readAloud }),
     }),
     { name: "onyx.prefs" },
   ),

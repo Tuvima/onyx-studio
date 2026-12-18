@@ -87,6 +87,11 @@ pub const DEVICE_COMMANDS: &[&str] = &[
     "compare_message",
     "list_providers",
     "list_cloud_models",
+    // P44: pictures from cloud models (paid; refused for a device unless the owner allowed cloud models)
+    "list_image_models",
+    "estimate_image_cost",
+    "make_picture",
+    "read_attachment",
     "get_server_status",
     "get_server_log",
     "start_server",

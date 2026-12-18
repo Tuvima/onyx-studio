@@ -83,7 +83,7 @@ describe("client transport switch", () => {
     await getPendingToolCalls("c1");
     expect(invokeMock).toHaveBeenCalledWith("remote_call", { command: "pending_tool_calls", args: { chatId: "c1" } });
     invokeMock.mockClear();
-    await saveToolSettings({ readFile: true, listFolder: false, calculator: false, currentTime: false, folders: ["C:\\x"] });
+    await saveToolSettings({ readFile: true, listFolder: false, calculator: false, currentTime: false, makePicture: false, imageProvider: "", imageModel: "", folders: ["C:\\x"] });
     expect(invokeMock.mock.calls.some((c) => c[0] === "remote_call")).toBe(false);
     expect(invokeMock.mock.calls[0][0]).toBe("save_tool_settings");
   });

@@ -1,5 +1,5 @@
-import { isMobile, isTauri, saveExportFile } from "../../lib/api";
-import type { ExportedFile } from "../../lib/api";
+import { isMobile, isTauri, saveBinaryFile, saveExportFile } from "../../lib/api";
+import type { AttachmentData, ExportedFile } from "../../lib/api";
 
 export type Delivered = "saved" | "shared" | "downloaded" | "cancelled";
 
@@ -73,4 +73,36 @@ export async function printToPdf(page: ExportedFile): Promise<"print-dialog" | "
   }
   const done = await deliverFile({ ...page, fileName: page.fileName.replace(/\.html?$/, "") + ".html" });
   return done === "cancelled" ? "cancelled" : "html-file";
+}
+
+/**
+ * Gives a picture to the person. Computers: the system save dialog. Phones: the share sheet. A plain browser
+ * (the preview) downloads it.
+ */
+export async function deliverPicture(file: AttachmentData): Promise<Delivered> {
+  if (isTauri() && !isMobile()) {
+    return (await saveBinaryFile(file.name, file.data)) ? "saved" : "cancelled";
+  }
+  const bytes = Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0));
+  const blob = new File([bytes], file.name, { type: file.mime });
+  if (isMobile() && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    const data = { files: [blob], title: file.name };
+    if (typeof navigator.canShare !== "function" || navigator.canShare(data)) {
+      try {
+        await navigator.share(data);
+        return "shared";
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
+      }
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return "downloaded";
 }

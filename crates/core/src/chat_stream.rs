@@ -56,6 +56,10 @@ pub struct ChatOptions {
     /// settings, never read from a screen or another device.
     #[serde(skip)]
     pub tools: Vec<ToolSpec>,
+    /// Paid tools (pictures) are not offered or run: set by the host for a paired device the owner did not allow
+    /// to use this PC's cloud models. Never read from a screen or another device.
+    #[serde(skip)]
+    pub no_paid_tools: bool,
     /// The exact answer format from Settings > Advanced (P36). Filled in by the chat service from this PC's own
     /// settings, never read from a screen or another device.
     #[serde(skip)]

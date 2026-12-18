@@ -25,6 +25,15 @@ impl OpenRouter {
 
 #[async_trait]
 impl Provider for OpenRouter {
+    async fn generate_image(
+        &self,
+        key: &str,
+        model: &str,
+        prompt: &str,
+    ) -> Result<crate::images::GeneratedImage> {
+        crate::images::openrouter(&self.client, &self.base, key, model, prompt).await
+    }
+
     async fn list_models(&self, key: &str) -> Result<Vec<CloudModel>> {
         // The model list is public, so the key is checked on its own first.
         get_json(

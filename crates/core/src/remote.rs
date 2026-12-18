@@ -166,6 +166,27 @@ pub fn check_device_compare(
     Ok(())
 }
 
+/// Refuses a paid cloud action (a picture) when `caller` is a paired device the owner didn't allow to use this
+/// PC's cloud models. The owner is never refused.
+pub fn check_cloud(app: &Path, caller: Caller) -> Result<()> {
+    if cloud_allowed_for(app, caller)? {
+        Ok(())
+    } else {
+        Err(OnyxError::Invalid(DEVICES_CLOUD_REFUSED.into()))
+    }
+}
+
+/// The options for a chat request from `caller`: paid tools (pictures) are switched off for a paired device
+/// that may not use the cloud models, so the model isn't even offered them.
+pub fn options_for(
+    app: &Path,
+    caller: Caller,
+    mut options: crate::chat_stream::ChatOptions,
+) -> Result<crate::chat_stream::ChatOptions> {
+    options.no_paid_tools = !cloud_allowed_for(app, caller)?;
+    Ok(options)
+}
+
 /// Cloud providers and cloud model lists: empty for a paired device unless the owner allowed them; the owner
 /// always gets the whole list.
 pub fn cloud_list_for<T>(app: &Path, caller: Caller, list: Vec<T>) -> Result<Vec<T>> {
@@ -1910,6 +1931,11 @@ mod tests {
         assert!(check_send(dir.path(), &cloud, Caller::Owner).is_ok());
         assert_eq!(cloud_list_for(dir.path(), Caller::Owner, vec![1, 2]).unwrap().len(), 2);
         assert!(cloud_allowed_for(dir.path(), Caller::Owner).unwrap());
+        // Pictures (paid): refused for a device until the owner allows it; the owner is never refused.
+        assert!(check_cloud(dir.path(), device).is_err());
+        assert!(check_cloud(dir.path(), Caller::Owner).is_ok());
+        assert!(options_for(dir.path(), device, Default::default()).unwrap().no_paid_tools);
+        assert!(!options_for(dir.path(), Caller::Owner, Default::default()).unwrap().no_paid_tools);
         save_devices_cloud(dir.path(), true).unwrap();
         assert!(check_send(dir.path(), &cloud, device).is_ok());
         assert!(check_device_compare(dir.path(), &local, &gpt, device).is_ok());

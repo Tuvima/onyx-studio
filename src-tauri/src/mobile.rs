@@ -72,6 +72,10 @@ pub fn run() {
             commands::connect_provider,
             commands::disconnect_provider,
             commands::list_cloud_models,
+            commands::list_image_models,
+            commands::estimate_image_cost,
+            commands::make_picture,
+            commands::read_attachment,
             commands::get_role,
             commands::pair_with_host,
             commands::pair_with_qr,
@@ -187,6 +191,13 @@ mod tests {
             "list_devices",
             "remove_device",
             "get_host_elsewhere",
+            // P43: speech is turned into text on a computer with whisper.cpp; phones hide the microphone button.
+            "get_speech_status",
+            "download_speech_model",
+            "remove_speech_model",
+            "transcribe_audio",
+            // A desktop save dialog; phones share the picture instead.
+            "save_binary_file",
         ] {
             assert!(
                 !list.contains(host_only),
@@ -207,6 +218,11 @@ mod tests {
             "duplicate_instruction",
             "export_instruction",
             "import_instructions",
+            // P44: pictures from the phone's own cloud connections (or the PC's, if the owner allowed it).
+            "list_image_models",
+            "estimate_image_cost",
+            "make_picture",
+            "read_attachment",
         ] {
             assert!(list.contains(client), "{client} must be on the phone");
         }

@@ -96,6 +96,17 @@ pub trait Provider: Send + Sync {
         cb: DeltaFn<'_>,
         cancel: &CancellationToken,
     ) -> Result<StreamOutcome>;
+    /// Makes one picture from a description (P44). Only providers that offer pictures implement it.
+    async fn generate_image(
+        &self,
+        _key: &str,
+        _model: &str,
+        _prompt: &str,
+    ) -> Result<crate::images::GeneratedImage> {
+        Err(OnyxError::Unsupported(
+            "This provider doesn't make pictures.".into(),
+        ))
+    }
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
@@ -271,6 +282,39 @@ impl ProviderService {
             .get(&provider_account(id))
             .ok_or_else(|| OnyxError::Provider(format!("The key for {} is missing from this computer's secure store. Connect it again in Settings > Cloud models.", conn.label)))?;
         Ok((make_provider(conn.kind, conn.base_url.as_deref())?, key))
+    }
+
+    /// Picture models of the connected providers (empty when none can make pictures).
+    pub fn list_image_models(&self) -> Result<Vec<crate::images::ImageModel>> {
+        Ok(crate::images::image_models(&self.list_providers()?))
+    }
+
+    /// The expected cost label ("about $0.04") of one picture, shown before anything is made.
+    pub fn estimate_image(&self, id: &str, model: &str) -> Result<String> {
+        let conn = self.image_connection(id, model)?;
+        Ok(crate::images::cost_label(crate::images::price_for(conn.kind, model)))
+    }
+
+    fn image_connection(&self, id: &str, model: &str) -> Result<ProviderConnection> {
+        let conn = self
+            .list_providers()?
+            .into_iter()
+            .find(|p| p.id == id && p.connected)
+            .ok_or_else(|| OnyxError::NotFound("That cloud provider isn't connected. Connect it in Settings > Cloud models.".into()))?;
+        if !crate::images::models_for_kind(conn.kind).iter().any(|m| m.id == model) {
+            return Err(OnyxError::Invalid(format!("{} can't make pictures with that model.", conn.label)));
+        }
+        Ok(conn)
+    }
+
+    /// Makes one picture. Paid, and the description is sent to the provider.
+    pub async fn generate_image(&self, id: &str, model: &str, prompt: &str) -> Result<crate::images::GeneratedImage> {
+        if prompt.trim().is_empty() {
+            return Err(OnyxError::Invalid("Describe the picture first.".into()));
+        }
+        self.image_connection(id, model)?;
+        let (provider, key) = self.resolve(id)?;
+        provider.generate_image(&key, model, prompt.trim()).await
     }
 
     /// The models a connected provider offers (all labelled paid).

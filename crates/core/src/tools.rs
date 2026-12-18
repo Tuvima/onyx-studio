@@ -44,6 +44,8 @@ pub enum Tool {
     ListFolder,
     Calculator,
     CurrentTime,
+    /// P44: a picture from a cloud model. Paid; always asks, and the card shows the cost.
+    MakePicture,
 }
 
 impl Tool {
@@ -53,6 +55,7 @@ impl Tool {
             Tool::ListFolder => "list_folder",
             Tool::Calculator => "calculator",
             Tool::CurrentTime => "current_time",
+            Tool::MakePicture => "make_picture",
         }
     }
 
@@ -62,6 +65,7 @@ impl Tool {
             Tool::ListFolder,
             Tool::Calculator,
             Tool::CurrentTime,
+            Tool::MakePicture,
         ]
         .into_iter()
         .find(|t| t.name() == name)
@@ -76,6 +80,11 @@ pub struct ToolSettings {
     pub list_folder: bool,
     pub calculator: bool,
     pub current_time: bool,
+    /// P44: lets the AI ask for a picture from a cloud model (paid). Needs a picture model below.
+    pub make_picture: bool,
+    /// The connection and model used for pictures (for example `openai` and `gpt-image-1`).
+    pub image_provider: String,
+    pub image_model: String,
     /// Folders the AI may read from (full paths). None by default.
     pub folders: Vec<String>,
 }
@@ -87,6 +96,9 @@ impl ToolSettings {
             Tool::ListFolder => self.list_folder && !self.folders.is_empty(),
             Tool::Calculator => self.calculator,
             Tool::CurrentTime => self.current_time,
+            Tool::MakePicture => {
+                self.make_picture && !self.image_provider.is_empty() && !self.image_model.is_empty()
+            }
         }
     }
 }
@@ -155,6 +167,13 @@ pub fn enabled_specs(s: &ToolSettings) -> Vec<ToolSpec> {
             name: "current_time".into(),
             description: "The current date, time and time zone of the person's computer.".into(),
             parameters: json!({"type":"object","properties":{}}),
+        });
+    }
+    if s.on(Tool::MakePicture) {
+        out.push(ToolSpec {
+            name: "make_picture".into(),
+            description: "Make one picture from a description with a paid cloud model. The person sees the cost and must allow it first. Use only when they ask for a picture.".into(),
+            parameters: json!({"type":"object","properties":{"prompt":{"type":"string","description":"What the picture should show"}},"required":["prompt"]}),
         });
     }
     out
@@ -449,8 +468,26 @@ pub fn prepare(call: &ToolCall, s: &ToolSettings) -> std::result::Result<Prepare
         }
         Tool::Calculator => format!("Work out {}", text_arg(&a, "expression")),
         Tool::CurrentTime => "Check the date and time".to_string(),
+        Tool::MakePicture => {
+            let prompt = text_arg(&a, "prompt");
+            if prompt.trim().is_empty() {
+                return Err("Describe the picture first.".into());
+            }
+            picture_summary(s, prompt.trim())
+        }
     };
     Ok(Prepared { tool, summary })
+}
+
+/// The card's sentence for a picture: the cost comes first, with "paid" and where the words are sent.
+pub fn picture_summary(s: &ToolSettings, prompt: &str) -> String {
+    let kind = crate::images::kind_from_id(&s.image_provider);
+    let cost = crate::images::cost_label(kind.and_then(|k| crate::images::price_for(k, &s.image_model)));
+    let shown: String = prompt.chars().take(200).collect();
+    format!(
+        "Make a picture ({cost}, paid) with {} from {}. Your description is sent to the cloud: \u{201c}{shown}\u{201d}",
+        s.image_model, s.image_provider
+    )
 }
 
 /// A picture or PDF a tool hands to the AI.
@@ -516,6 +553,8 @@ impl ToolRunner for BuiltinTools {
                     .await
                     .map_err(|_| "The tool stopped unexpectedly.".to_string())?
             }
+            // Pictures need the connected providers, so the chat service runs them itself (chats.rs).
+            Tool::MakePicture => Err("Pictures are made by the chat service.".into()),
         }
     }
 }
@@ -924,6 +963,7 @@ mod tests {
                 calculator: true,
                 current_time: true,
                 folders: vec![docs.to_string_lossy().into_owned()],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1267,5 +1307,29 @@ mod tests {
             run_with_timeout(TOOL_TIMEOUT, quick).await.unwrap().text,
             "in time"
         );
+    }
+}
+
+#[cfg(test)]
+mod picture_tool_tests {
+    use super::*;
+
+    fn call(prompt: &str) -> ToolCall {
+        ToolCall { id: "1".into(), name: "make_picture".into(), arguments: json!({"prompt": prompt}).to_string(), thought_signature: None }
+    }
+
+    #[test]
+    fn the_picture_tool_is_off_until_a_picture_model_is_chosen_and_the_card_shows_the_cost() {
+        let mut s = ToolSettings { make_picture: true, ..Default::default() };
+        assert!(enabled_specs(&s).is_empty(), "no picture model chosen: not offered");
+        assert!(prepare(&call("a fox"), &s).is_err());
+        s.image_provider = "openai".into();
+        s.image_model = "gpt-image-1".into();
+        assert_eq!(enabled_specs(&s).iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["make_picture"]);
+        let p = prepare(&call("a fox"), &s).unwrap();
+        assert!(p.summary.contains("about $0.04") && p.summary.contains("paid") && p.summary.contains("cloud"), "{}", p.summary);
+        assert!(prepare(&call("  "), &s).is_err());
+        s.make_picture = false;
+        assert!(enabled_specs(&s).is_empty());
     }
 }

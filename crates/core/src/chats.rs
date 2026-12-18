@@ -598,6 +598,38 @@ fn valid_attachment_path(chat_id: &str, file: &str) -> bool {
         && !file.contains("//")
 }
 
+/// A file kept with a chat, read for showing or saving (a picture a cloud model made, for example).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentData {
+    pub name: String,
+    pub mime: String,
+    /// The file's bytes, base64.
+    pub data: String,
+}
+
+/// Reads one attachment of a chat (`attachments/<chat id>/<name>` only, so no other file can be asked for).
+pub fn read_attachment(app: &Path, chat_id: &str, file: &str) -> Result<AttachmentData> {
+    use base64::Engine;
+    check_id(chat_id)?;
+    if !valid_attachment_path(chat_id, file) {
+        return Err(OnyxError::Invalid("That isn't a file of this chat.".into()));
+    }
+    let path = chats_dir(app).join(file);
+    let meta = std::fs::metadata(&path)
+        .map_err(|_| OnyxError::NotFound("That file isn't there any more.".into()))?;
+    if meta.len() > 40 * 1024 * 1024 {
+        return Err(OnyxError::Invalid("That file is too big to show.".into()));
+    }
+    let bytes = std::fs::read(&path)?;
+    let name = file.rsplit('/').next().unwrap_or(file).to_string();
+    Ok(AttachmentData {
+        mime: mime_for(&name),
+        name,
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
 /// Keeps stored messages' files as they are on disk and refuses any other file reference that is not a plain
 /// attachment of this chat, so a client can't make the host read arbitrary files.
 fn sanitize_file_parts(chat: &mut Chat, stored: Option<&Chat>) -> Result<()> {
@@ -1826,6 +1858,9 @@ impl ChatService {
             // After the last allowed call the AI is not offered tools, so it has to answer.
             opts.tools = if used < tools::MAX_TOOL_CALLS {
                 let mut specs = tools::enabled_specs(&settings);
+                if options.no_paid_tools {
+                    specs.retain(|t| t.name != "make_picture");
+                }
                 specs.extend(mcp_tools.iter().map(ExposedTool::spec));
                 specs
             } else {
@@ -2031,7 +2066,7 @@ impl ChatService {
                 } else {
                     used += 1;
                     match self
-                        .handle_call(chat_id, &message_id, c, &mcp_tools, &emit, &token)
+                        .handle_call(chat_id, &message_id, c, &mcp_tools, &emit, &token, !options.no_paid_tools)
                         .await
                     {
                         Some(r) => r,
@@ -2139,6 +2174,7 @@ impl ChatService {
         mcp_tools: &[ExposedTool],
         emit: &ChatEmitter,
         token: &CancellationToken,
+        paid_ok: bool,
     ) -> Option<(ToolStatus, String, Option<tools::ToolAttachment>)> {
         // Read again for every call: removing a folder or turning a tool off applies to the rest of a running
         // reply, "Always allow" included.
@@ -2211,7 +2247,13 @@ impl ChatService {
             Ok(p) => p,
             Err(why) => return Some((ToolStatus::Failed, why, None)),
         };
-        if !self.approvals.is_always(chat_id, &call.name) {
+        // A picture is paid: a paired device the owner didn't allow to use the cloud models gets nothing, and
+        // "Always allow" never applies to it (every picture shows its cost on a card).
+        let is_picture = prepared.tool == tools::Tool::MakePicture;
+        if is_picture && !paid_ok {
+            return Some((ToolStatus::Failed, crate::remote::DEVICES_CLOUD_REFUSED.to_string(), None));
+        }
+        if is_picture || !self.approvals.is_always(chat_id, &call.name) {
             let waiting = self.approvals.ask(chat_id, &call.id, &call.name, &prepared.summary, &call.arguments, None);
             emit(event(ToolStatus::Asking, &prepared.summary, None));
             let decision = tokio::select! {
@@ -2231,9 +2273,16 @@ impl ChatService {
             }
         }
         emit(event(ToolStatus::Running, &prepared.summary, None));
-        let ran = tokio::select! {
-            _ = token.cancelled() => return None,
-            r = tools::run_with_timeout(tools::TOOL_TIMEOUT, self.runner.run(call, settings)) => r,
+        let ran = if is_picture {
+            tokio::select! {
+                _ = token.cancelled() => return None,
+                r = tools::run_with_timeout(PICTURE_TIMEOUT, self.run_picture_tool(call, settings)) => r,
+            }
+        } else {
+            tokio::select! {
+                _ = token.cancelled() => return None,
+                r = tools::run_with_timeout(tools::TOOL_TIMEOUT, self.runner.run(call, settings)) => r,
+            }
         };
         Some(match ran {
             Ok(ToolOutput { text, attachment }) => {
@@ -2242,6 +2291,87 @@ impl ChatService {
             }
             Err(why) => (ToolStatus::Failed, why, None),
         })
+    }
+
+    /// The model's own request for a picture, after the person allowed it on a card.
+    async fn run_picture_tool(
+        &self,
+        call: &ToolCall,
+        settings: &ToolSettings,
+    ) -> std::result::Result<ToolOutput, String> {
+        let args: serde_json::Value = serde_json::from_str(call.arguments.trim()).unwrap_or_default();
+        let prompt = args["prompt"].as_str().unwrap_or("").to_string();
+        let img = self
+            .providers
+            .generate_image(&settings.image_provider, &settings.image_model, &prompt)
+            .await
+            .map_err(|e| e.message())?;
+        let name = format!("picture.{}", image_ext(&img.mime));
+        Ok(ToolOutput {
+            text: "The picture was made and is attached below. It was paid for with a cloud model.".into(),
+            attachment: Some(tools::ToolAttachment { name, mime: img.mime, bytes: img.bytes }),
+        })
+    }
+
+    /// "Make a picture" in the chat box. The screen has already shown the cost and the person agreed. The
+    /// description and the picture are added to the chat (the picture as an attachment of this chat) and the
+    /// picture's message is returned. Paid; the description is sent to the cloud provider.
+    pub async fn make_picture(
+        &self,
+        chat_id: &str,
+        prompt: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<Message> {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return Err(OnyxError::Invalid("Describe the picture first.".into()));
+        }
+        let (token, _guard) = self.begin(chat_id)?;
+        let img = tokio::select! {
+            _ = token.cancelled() => return Err(OnyxError::Cancelled),
+            r = self.providers.generate_image(provider, model, prompt) => r?,
+        };
+        let mut chat = load_full(&self.app, chat_id)?;
+        let name = format!("picture.{}", image_ext(&img.mime));
+        let file = self.write_bytes(chat_id, chat.messages.len(), &name, &img.bytes)?;
+        if chat.messages.iter().all(|m| m.role != Role::User)
+            && (chat.title.trim().is_empty() || chat.title == "New chat")
+        {
+            chat.title = title_from(prompt);
+        }
+        let parent_id = chat.messages.last().map(|m| m.id.clone());
+        let user_id = new_id();
+        let ask = Message {
+            id: user_id.clone(),
+            role: Role::User,
+            parts: vec![Part::Text { text: format!("Make a picture: {prompt}") }],
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id,
+            siblings: Vec::new(),
+            note: None,
+        };
+        let answer = Message {
+            id: new_id(),
+            role: Role::Assistant,
+            parts: vec![Part::Image { file, mime: img.mime }],
+            model: Some(ModelRef { provider: provider.into(), model: model.into() }),
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id: Some(user_id),
+            siblings: Vec::new(),
+            note: Some("Made by a paid cloud model.".into()),
+        };
+        chat.messages.push(ask);
+        chat.messages.push(answer.clone());
+        save_chat_exact(&self.app, chat)?;
+        Ok(answer)
     }
 
     fn write_bytes(&self, chat_id: &str, i: usize, name: &str, bytes: &[u8]) -> Result<String> {
@@ -2254,6 +2384,17 @@ impl ChatService {
         std::fs::create_dir_all(abs.parent().expect("has parent"))?;
         std::fs::write(abs, bytes)?;
         Ok(rel)
+    }
+}
+
+/// How long a picture may take (the provider draws it).
+const PICTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(170);
+
+fn image_ext(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "png",
     }
 }
 
@@ -4301,5 +4442,180 @@ mod tool_loop_tests {
             "the card was shown"
         );
         assert_eq!(starts(&log), 1, "nothing was started without an answer");
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    use crate::providers::ProviderKind;
+    use crate::secrets::MemoryStore;
+    use base64::Engine;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfakepicture";
+
+    struct Rig {
+        dir: tempfile::TempDir,
+        svc: Arc<ChatService>,
+        server: MockServer,
+        chat_id: String,
+    }
+
+    async fn rig() -> Rig {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":[{"id":"gpt-4o"}]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/images/generations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"b64_json": base64::engine::general_purpose::STANDARD.encode(PNG)}]
+            })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let providers = Arc::new(ProviderService::new(dir.path(), store.clone()));
+        providers
+            .connect_provider(ProviderKind::Openai, "", Some(&server.uri()), "sk-test")
+            .await
+            .unwrap();
+        let svc = Arc::new(
+            ChatService::new(dir.path(), providers, store, Arc::new(|| "http://127.0.0.1:1".to_string()))
+                .with_settings_source(|_| ToolSettings {
+                    make_picture: true,
+                    image_provider: "openai".into(),
+                    image_model: "gpt-image-1".into(),
+                    ..Default::default()
+                }),
+        );
+        let chat = save_chat(
+            dir.path(),
+            Chat {
+                id: String::new(),
+                title: "New chat".into(),
+                project_id: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+                model: ModelRef::local("m"),
+                messages: vec![],
+                other_messages: vec![],
+                instruction_id: None,
+            },
+        )
+        .unwrap();
+        Rig { dir, svc, server, chat_id: chat.id }
+    }
+
+    async fn image_requests(server: &MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/images/generations")
+            .count()
+    }
+
+    #[tokio::test]
+    async fn make_a_picture_stores_it_as_a_chat_attachment() {
+        let r = rig().await;
+        let answer = r.svc.make_picture(&r.chat_id, "a red fox", "openai", "gpt-image-1").await.unwrap();
+        let Part::Image { file, mime } = &answer.parts[0] else { panic!("no picture") };
+        assert_eq!(mime, "image/png");
+        assert!(file.starts_with(&format!("attachments/{}/", r.chat_id)), "{file}");
+        assert_eq!(std::fs::read(r.dir.path().join("chats").join(file)).unwrap(), PNG);
+        let chat = get_chat(r.dir.path(), &r.chat_id).unwrap();
+        assert_eq!(chat.messages.len(), 2);
+        assert_eq!(chat.title, "a red fox");
+        assert_eq!(answer.model.as_ref().unwrap().provider, "openai");
+        // A model that isn't a picture model, and an empty description, are refused before anything is sent.
+        assert!(r.svc.make_picture(&r.chat_id, "x", "openai", "gpt-4o").await.is_err());
+        assert!(r.svc.make_picture(&r.chat_id, "  ", "openai", "gpt-image-1").await.is_err());
+        assert_eq!(image_requests(&r.server).await, 1);
+    }
+
+    fn call(prompt: &str) -> ToolCall {
+        ToolCall {
+            id: "p1".into(),
+            name: "make_picture".into(),
+            arguments: serde_json::json!({"prompt": prompt}).to_string(),
+            thought_signature: None,
+        }
+    }
+
+    fn emitter(svc: &Arc<ChatService>, answer: Decision, cards: &Arc<Mutex<Vec<ToolEvent>>>) -> ChatEmitter {
+        let (svc, cards) = (svc.clone(), cards.clone());
+        Arc::new(move |e: ChatEvent| {
+            if let Some(t) = e.tool {
+                if t.status == ToolStatus::Asking {
+                    svc.answer_tool_call(&e.chat_id, &t.call_id, answer).unwrap();
+                }
+                cards.lock().unwrap().push(t);
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn a_picture_can_be_read_back_but_nothing_else_can() {
+        let r = rig().await;
+        let answer = r.svc.make_picture(&r.chat_id, "a red fox", "openai", "gpt-image-1").await.unwrap();
+        let Part::Image { file, .. } = &answer.parts[0] else { panic!() };
+        let got = read_attachment(r.dir.path(), &r.chat_id, file).unwrap();
+        assert_eq!(got.mime, "image/png");
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(got.data).unwrap(), PNG);
+        for bad in ["../config/providers.json", "attachments/other/x.png", "attachments/../x", "/etc/passwd"] {
+            assert!(read_attachment(r.dir.path(), &r.chat_id, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_picture_tool_asks_with_the_cost_and_runs_only_when_allowed() {
+        let r = rig().await;
+        let cards = Arc::new(Mutex::new(Vec::new()));
+        let token = CancellationToken::new();
+
+        // Declined: no request leaves the computer.
+        let em = emitter(&r.svc, Decision::Deny, &cards);
+        let (status, _, att) = r.svc.handle_call(&r.chat_id, "m1", &call("a fox"), &[], &em, &token, true).await.unwrap();
+        assert_eq!(status, ToolStatus::Declined);
+        assert!(att.is_none());
+        assert_eq!(image_requests(&r.server).await, 0);
+        let asking = cards.lock().unwrap().iter().find(|c| c.status == ToolStatus::Asking).cloned().unwrap();
+        assert!(asking.summary.contains("about $0.04") && asking.summary.contains("paid"), "{}", asking.summary);
+
+        // Allowed once: the picture is made and handed back as an attachment.
+        let em = emitter(&r.svc, Decision::Always, &cards);
+        let (status, _, att) = r.svc.handle_call(&r.chat_id, "m1", &call("a fox"), &[], &em, &token, true).await.unwrap();
+        assert_eq!(status, ToolStatus::Done);
+        assert_eq!(att.unwrap().bytes, PNG);
+        assert_eq!(image_requests(&r.server).await, 1);
+
+        // "Always allow" never skips the card for a paid picture.
+        cards.lock().unwrap().clear();
+        let em = emitter(&r.svc, Decision::Deny, &cards);
+        let (status, ..) = r.svc.handle_call(&r.chat_id, "m2", &ToolCall { id: "p2".into(), ..call("again") }, &[], &em, &token, true).await.unwrap();
+        assert_eq!(status, ToolStatus::Declined);
+        assert!(cards.lock().unwrap().iter().any(|c| c.status == ToolStatus::Asking));
+    }
+
+    #[tokio::test]
+    async fn a_device_without_permission_gets_no_pictures_and_no_card() {
+        let r = rig().await;
+        let cards = Arc::new(Mutex::new(Vec::new()));
+        let em = emitter(&r.svc, Decision::Once, &cards);
+        let (status, text, att) = r
+            .svc
+            .handle_call(&r.chat_id, "m1", &call("a fox"), &[], &em, &CancellationToken::new(), false)
+            .await
+            .unwrap();
+        assert_eq!(status, ToolStatus::Failed);
+        assert_eq!(text, crate::remote::DEVICES_CLOUD_REFUSED);
+        assert!(att.is_none() && cards.lock().unwrap().is_empty());
+        assert_eq!(image_requests(&r.server).await, 0);
     }
 }

@@ -1,10 +1,12 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Camera, FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
 import { isMobile } from "../../lib/api";
-import type { Thinking } from "../../lib/api";
+import type { ImageModel, Thinking } from "../../lib/api";
 import { Button } from "../../components/Button";
 import { Menu } from "../../components/Menu";
 import type { Attachment } from "./attachments";
+import { PictureAction } from "./PictureAction";
+import { VoiceButton } from "./VoiceButton";
 
 export interface ComposerProps {
   /** Text to start with, e.g. a suggested first message from setup. */
@@ -21,6 +23,10 @@ export interface ComposerProps {
   onStop: () => void;
   /** Shown only when at least one tool is turned on in Settings > Tools (on the PC that runs the AI). */
   tools?: { on: boolean; onChange: (on: boolean) => void };
+  /** P44: makes a picture from the typed description (shown only when a connected cloud provider makes pictures). */
+  onMakePicture?: (prompt: string, model: ImageModel) => Promise<void>;
+  /** True while a picture is being made. */
+  makingPicture?: boolean;
 }
 
 const THINKING: Array<{ id: Thinking; label: string }> = [
@@ -30,11 +36,12 @@ const THINKING: Array<{ id: Thinking; label: string }> = [
 ];
 
 /** The message box: attach, Thinking picker, and Send (which becomes Stop while an answer is written). */
-export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools }: ComposerProps) {
+export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools, onMakePicture, makingPicture }: ComposerProps) {
   const [text, setText] = useState(initialText ?? "");
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const phone = isMobile();
+  const box = useRef<HTMLTextAreaElement>(null);
   const canSend = !blocked && (text.trim() !== "" || attachments.length > 0);
 
   function submit(e?: FormEvent) {
@@ -72,6 +79,7 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
         </label>
         <textarea
           id="message"
+          ref={box}
           rows={2}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -114,6 +122,17 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
           <Button variant="secondary" iconOnly aria-label={phone ? "Attach a photo or file" : "Attach a file"} onClick={() => fileInput.current?.click()}>
             <Paperclip size={18} aria-hidden="true" />
           </Button>
+          {/* P43: speaking instead of typing. The words land in the box for you to read; they are never sent by themselves. */}
+          <VoiceButton
+            onText={(t) => {
+              setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${t}` : t));
+              box.current?.focus();
+            }}
+          />
+          {onMakePicture ? <PictureAction description={text} busy={!!makingPicture || generating} onMake={async (prompt, m) => {
+            await onMakePicture(prompt, m);
+            setText("");
+          }} /> : null}
           <Menu
             up
             label={`Thinking: ${THINKING.find((t) => t.id === thinking)?.label}`}
