@@ -72,10 +72,10 @@ describe("phone pairing: scanning a QR code", () => {
   });
 
   it("goes back quietly when the person cancels the camera", async () => {
-    // The scan ends only when cancel is called, so the overlay cannot close before the click lands.
-    let rejectScan: (e: Error) => void = () => {};
-    scannerMock.scan.mockImplementation(() => new Promise((_resolve, reject) => { rejectScan = reject; }));
-    scannerMock.cancel.mockImplementation(async () => { rejectScan(new Error("cancelled")); });
+    // The camera stays open until the person taps Cancel, regardless of render speed.
+    scannerMock.scan.mockImplementation(() => new Promise((_resolve, reject) => {
+      scannerMock.cancel.mockImplementationOnce(async () => reject(new Error("cancelled")));
+    }));
     renderWithProviders(<ConnectRoute />, "/connect");
     await userEvent.click(await screen.findByRole("button", { name: "Scan the code" }));
     expect(await screen.findByTestId("scan-overlay")).toBeTruthy();
