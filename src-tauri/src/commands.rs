@@ -77,8 +77,26 @@ pub fn get_install_dir() -> Option<String> {
 
 /// Creates and remembers the Basalt and models folders chosen in setup.
 #[tauri::command]
-pub fn set_locations(basalt: String, models: String) -> Result<Locations, ApiError> {
+pub async fn set_locations(
+    app_handle: AppHandle,
+    basalt: String,
+    models: String,
+) -> Result<Locations, ApiError> {
     let app = default_locations()?.app;
+    // P29: a new engine folder means a fresh engine is installed there. If the AI is running, let the
+    // reply in progress finish and stop it first (it starts again on the new engine once that is set up).
+    if current_locations()?.basalt.as_os_str() != basalt.as_str() {
+        use onyx_core::update::UpdateHost;
+        let host = LiveUpdateHost {
+            app: app_handle.clone(),
+        };
+        if host.server_running() {
+            let emit = progress_emitter(app_handle);
+            let _block =
+                onyx_core::update::wait_and_block(&host, &Default::default(), &emit).await?;
+            host.stop_server().await?;
+        }
+    }
     Ok(onyx_core::paths::save_locations(
         &app,
         &PathBuf::from(basalt),
@@ -174,7 +192,7 @@ pub async fn install_ffmpeg(app: AppHandle) -> Result<FfmpegStatus, ApiError> {
     let dir = installed_basalt_dir()?;
     if onyx_core::discover::is_adopted_basalt(&current_locations()?.app, &dir) {
         return Err(OnyxError::Unsupported(
-            "This is your own Basalt install, so Onyx Studio won't add files to it. Put FFmpeg beside it yourself, or install a separate copy of Basalt from Settings.".into(),
+            "Video needs FFmpeg next to your own Basalt. Copy the FFmpeg DLLs into its bin folder, or let Onyx Studio install its own Basalt.".into(),
         )
         .into());
     }
@@ -1462,10 +1480,19 @@ pub async fn repair_adopted_basalt(
     path: String,
     consent: bool,
 ) -> Result<onyx_core::discover::AdoptOutcome, ApiError> {
+    let _slot = UpdateSlot::take()?;
     let loc = current_locations()?;
     let prep = LivePreparer {
         app: loc.app.clone(),
-        emit: Box::new(progress_emitter(app)),
+        emit: Box::new(progress_emitter(app.clone())),
+    };
+    let host = LiveUpdateHost { app: app.clone() };
+    let emit = progress_emitter(app);
+    let opts = onyx_core::update::ApplyOptions::default();
+    let sw = onyx_core::discover::Switcher {
+        host: &host,
+        opts: &opts,
+        progress: &emit,
     };
     Ok(onyx_core::discover::repair_adopted(
         &loc,
@@ -1473,6 +1500,7 @@ pub async fn repair_adopted_basalt(
         consent,
         &onyx_core::discover::RealProbe,
         &prep,
+        Some(&sw),
     )
     .await?)
 }

@@ -466,9 +466,9 @@ pub struct UpdateResult {
     pub details: Vec<String>,
 }
 
-struct Failure {
-    error: OnyxError,
-    details: Vec<String>,
+pub(crate) struct Failure {
+    pub(crate) error: OnyxError,
+    pub(crate) details: Vec<String>,
 }
 
 impl From<OnyxError> for Failure {
@@ -517,7 +517,7 @@ async fn wait_for_idle(
 }
 
 /// Waits for replies to finish, then blocks new ones. Returns the block (held until dropped).
-async fn wait_and_block(
+pub async fn wait_and_block(
     host: &dyn UpdateHost,
     opts: &ApplyOptions,
     progress: ProgressFn<'_>,
@@ -537,7 +537,7 @@ async fn wait_and_block(
 /// goes back to `from`, the AI is restarted on it (when it was running) and the failure is returned.
 /// `remove_on_fail` deletes the `to` folder (a fresh install that never worked).
 #[allow(clippy::too_many_arguments)]
-async fn switch_and_verify(
+pub(crate) async fn switch_and_verify(
     host: &dyn UpdateHost,
     root: &Path,
     from: &release::CurrentInstall,
@@ -1624,5 +1624,109 @@ mod tests {
         host.doctor_ok = false;
         let _ = rollback_update(&host, &loc, &fast_opts(), &noop).await;
         assert_eq!(snapshot(&theirs), before);
+    }
+
+    // ----- P29: adopting a Basalt while the AI is running -----
+
+    struct AdoptProbe;
+    #[async_trait::async_trait]
+    impl crate::discover::BasaltProbe for AdoptProbe {
+        async fn version(&self, _: &Path) -> Result<String> {
+            Ok("basalt 0.8.0".into())
+        }
+        async fn doctor(&self, _: &Path, _: &Path) -> Result<DoctorReport> {
+            Ok(report(true))
+        }
+    }
+
+    fn their_folder(base: &Path) -> PathBuf {
+        let theirs = base.join("shy-basalt");
+        std::fs::create_dir_all(theirs.join("bin")).unwrap();
+        std::fs::write(theirs.join("bin").join(release::basalt_exe()), b"theirs").unwrap();
+        theirs
+    }
+
+    #[tokio::test]
+    async fn p29_adopting_while_running_waits_for_replies_stops_switches_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.7.0", true);
+        let theirs = their_folder(dir.path());
+        let host = FakeHost::new(&loc.basalt);
+        host.busy_polls.store(2, AtomicOrdering::SeqCst);
+        let opts = fast_opts();
+        let sw = crate::discover::Switcher {
+            host: &host,
+            opts: &opts,
+            progress: &noop,
+        };
+        let out = crate::discover::adopt_basalt_with(&loc, &theirs, &AdoptProbe, Some(&sw))
+            .await
+            .unwrap();
+        assert!(
+            matches!(out, crate::discover::AdoptOutcome::Adopted { .. }),
+            "{out:?}"
+        );
+        assert_eq!(
+            host.events(),
+            vec!["busy", "busy", "stop", "start 0.8.0 blocked=1"]
+        );
+        let cur = read_current(&loc.basalt).unwrap();
+        assert!(cur.adopted && cur.path == theirs);
+        assert!(crate::discover::is_adopted_basalt(&loc.app, &theirs));
+        assert!(!theirs.join("current.json").exists());
+    }
+
+    #[tokio::test]
+    async fn p29_a_failed_start_on_the_adopted_engine_puts_the_old_one_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        let old = install_fake(&loc.basalt, "0.7.0", true);
+        let theirs = their_folder(dir.path());
+        let mut host = FakeHost::new(&loc.basalt);
+        host.ready_ok = false;
+        let opts = fast_opts();
+        let sw = crate::discover::Switcher {
+            host: &host,
+            opts: &opts,
+            progress: &noop,
+        };
+        let out = crate::discover::adopt_basalt_with(&loc, &theirs, &AdoptProbe, Some(&sw))
+            .await
+            .unwrap();
+        assert!(
+            matches!(out, crate::discover::AdoptOutcome::NotReady { .. }),
+            "{out:?}"
+        );
+        let cur = read_current(&loc.basalt).unwrap();
+        assert!(!cur.adopted && cur.path == old, "{cur:?}");
+        assert!(
+            !crate::discover::record_file(&loc.app).exists(),
+            "nothing recorded as adopted"
+        );
+        let ev = host.events();
+        assert_eq!(ev.last().unwrap(), "start 0.7.0 blocked=1", "{ev:?}");
+        assert!(old.exists() && theirs.join("bin").exists());
+    }
+
+    #[tokio::test]
+    async fn p29_adopting_while_stopped_does_not_start_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = locations(dir.path());
+        install_fake(&loc.basalt, "0.7.0", true);
+        let theirs = their_folder(dir.path());
+        let mut host = FakeHost::new(&loc.basalt);
+        host.running = false;
+        let opts = fast_opts();
+        let sw = crate::discover::Switcher {
+            host: &host,
+            opts: &opts,
+            progress: &noop,
+        };
+        crate::discover::adopt_basalt_with(&loc, &theirs, &AdoptProbe, Some(&sw))
+            .await
+            .unwrap();
+        assert!(host.events().is_empty());
+        assert!(read_current(&loc.basalt).unwrap().adopted);
     }
 }

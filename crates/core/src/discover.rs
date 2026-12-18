@@ -590,35 +590,41 @@ pub fn inspect_folder(dir: &Path, loc: &Locations) -> Option<BasaltCandidate> {
     })
 }
 
-/// Adopts the Basalt in `dir` after the person said so. Writes only in Onyx's own folders.
-pub async fn adopt_basalt(
+/// What a check of a folder found (nothing written yet).
+struct Checked {
+    version: String,
+    exe: PathBuf,
+}
+
+/// Runs the checks for adopting `dir`. `Err(outcome)` says why not. Writes nothing.
+async fn check_adoptable(
     loc: &Locations,
     dir: &Path,
     probe: &dyn BasaltProbe,
-) -> Result<AdoptOutcome> {
+) -> Result<std::result::Result<Checked, AdoptOutcome>> {
     let exe = dir.join("bin").join(basalt_exe());
     let root = canon(&loc.basalt);
     let d = canon(dir);
     if d == root || d.starts_with(&root) || dir.join(CURRENT_FILE).exists() {
-        return Ok(AdoptOutcome::NotUsable {
+        return Ok(Err(AdoptOutcome::NotUsable {
             message: "That folder is already Onyx Studio's own engine folder.".into(),
-        });
+        }));
     }
     if !exe.is_file() {
-        return Ok(AdoptOutcome::NotUsable {
+        return Ok(Err(AdoptOutcome::NotUsable {
             message: "There's no Basalt in that folder.".into(),
-        });
+        }));
     }
     let said = probe.version(&exe).await?;
     let Some(version) = parse_version_output(&said) else {
-        return Ok(AdoptOutcome::NotUsable {
+        return Ok(Err(AdoptOutcome::NotUsable {
             message: "That program didn't say which Basalt version it is.".into(),
-        });
+        }));
     };
     let parsed = Version::parse(&version).expect("checked by parse_version_output");
     if !TESTED_BASALT.contains(&parsed) {
         let older = (parsed.major, parsed.minor) < TESTED_BASALT.min;
-        return Ok(AdoptOutcome::OutOfRange { version, older });
+        return Ok(Err(AdoptOutcome::OutOfRange { version, older }));
     }
     let report = probe.doctor(dir, &loc.models).await?;
     if !report.ok {
@@ -633,17 +639,85 @@ pub async fn adopt_basalt(
             .map(|c| c.id.clone())
             .collect();
         if !parts.is_empty() && parts.len() == failing.len() {
-            return Ok(AdoptOutcome::NeedsParts {
+            return Ok(Err(AdoptOutcome::NeedsParts {
                 version,
                 missing: parts,
                 path: dir.to_path_buf(),
-            });
+            }));
         }
         let problem = failing
             .first()
             .map(|c| format!("{}: {}", c.title, c.detail))
             .unwrap_or_else(|| "Basalt's health check found a problem.".into());
-        return Ok(AdoptOutcome::NotReady { version, problem });
+        return Ok(Err(AdoptOutcome::NotReady { version, problem }));
+    }
+    Ok(Ok(Checked { version, exe }))
+}
+
+/// How to swap the engine while the AI is running (the same guard and rollback as an update).
+pub struct Switcher<'a> {
+    pub host: &'a dyn crate::update::UpdateHost,
+    pub opts: &'a crate::update::ApplyOptions,
+    pub progress: crate::ProgressFn<'a>,
+}
+
+/// Adopts the Basalt in `dir` after the person said so. Writes only in Onyx's own folders.
+pub async fn adopt_basalt(
+    loc: &Locations,
+    dir: &Path,
+    probe: &dyn BasaltProbe,
+) -> Result<AdoptOutcome> {
+    adopt_basalt_with(loc, dir, probe, None).await
+}
+
+/// [`adopt_basalt`]. When the AI is running (`switcher` says so), it waits for replies to finish, stops the AI,
+/// switches to the adopted engine and starts the AI again on it. If that start fails, the old engine
+/// is put back and started again, and nothing is recorded as adopted.
+pub async fn adopt_basalt_with(
+    loc: &Locations,
+    dir: &Path,
+    probe: &dyn BasaltProbe,
+    switcher: Option<&Switcher<'_>>,
+) -> Result<AdoptOutcome> {
+    let checked = match check_adoptable(loc, dir, probe).await? {
+        Ok(c) => c,
+        Err(outcome) => return Ok(outcome),
+    };
+    let (version, exe) = (checked.version, checked.exe);
+    if let Some(sw) = switcher {
+        if let Some(prev) =
+            crate::release::read_current(&loc.basalt).filter(|_| sw.host.server_running())
+        {
+            let block = crate::update::wait_and_block(sw.host, sw.opts, sw.progress).await?;
+            let to = crate::release::CurrentInstall {
+                version: version.clone(),
+                path: dir.to_path_buf(),
+                installed_at: crate::release::utc_now_iso(),
+                adopted: true,
+                exe_sha256: sha256_file(&exe).ok(),
+                doctor_ok: Some(true),
+            };
+            let res = crate::update::switch_and_verify(
+                sw.host,
+                &loc.basalt,
+                &prev,
+                &to,
+                false,
+                sw.opts,
+                sw.progress,
+            )
+            .await;
+            drop(block);
+            if let Err(f) = res {
+                return Ok(AdoptOutcome::NotReady {
+                    version,
+                    problem: format!(
+                        "It didn't start, so Onyx Studio kept your previous engine. {}",
+                        f.error.message()
+                    ),
+                });
+            }
+        }
     }
     record_adoption(loc, dir, &exe, &version)?;
     Ok(AdoptOutcome::Adopted {
@@ -680,6 +754,7 @@ pub async fn repair_adopted(
     consent: bool,
     probe: &dyn BasaltProbe,
     preparer: &dyn RuntimePreparer,
+    switcher: Option<&Switcher<'_>>,
 ) -> Result<AdoptOutcome> {
     if !consent {
         return Err(OnyxError::Invalid(
@@ -693,7 +768,7 @@ pub async fn repair_adopted(
         });
     }
     preparer.prepare(dir).await?;
-    adopt_basalt(loc, dir, probe).await
+    adopt_basalt_with(loc, dir, probe, switcher).await
 }
 
 // ---------- adopting models ----------
@@ -1195,11 +1270,13 @@ mod tests {
         assert!(!l.basalt.exists(), "not adopted yet");
         // "Add them?" answered no
         let prep = FakePrep(Mutex::new(0), d.clone());
-        assert!(repair_adopted(&l, &d, false, &p, &prep).await.is_err());
+        assert!(repair_adopted(&l, &d, false, &p, &prep, None)
+            .await
+            .is_err());
         assert_eq!(*prep.0.lock().unwrap(), 0);
         assert_eq!(snapshot(&d), before);
         // answered yes: parts are added, then it is adopted
-        let out = repair_adopted(&l, &d, true, &p, &prep).await.unwrap();
+        let out = repair_adopted(&l, &d, true, &p, &prep, None).await.unwrap();
         assert!(matches!(out, AdoptOutcome::Adopted { .. }), "{out:?}");
         assert_eq!(*prep.0.lock().unwrap(), 1);
         assert!(d.join("onyx-runtime.json").exists());
