@@ -115,7 +115,7 @@ pub fn state_from_health(
 /// Plain-English message for a server that stopped by itself.
 pub fn crash_message(exit_code: Option<i32>) -> String {
     match exit_code {
-        Some(78) => "Your AI couldn't start because these settings need more memory than this PC has. Try a shorter conversation length or turn on Save memory.".into(),
+        Some(78) => "Your AI couldn't start because it needs more memory than this PC has free right now. Close other apps that use a lot of memory, or pick a smaller model. In Settings, a shorter conversation length also helps.".into(),
         Some(c) => format!("Your AI stopped unexpectedly (code {c}). The last lines of its log are below."),
         None => "Your AI stopped unexpectedly. The last lines of its log are below.".into(),
     }
@@ -740,7 +740,7 @@ pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<Ser
     };
     let (config, fit) = generate_config(&req).await?;
     if fit.badge == FitBadge::WontRun {
-        return Err(OnyxError::Server(format!("This model won't run on your PC with these settings. {} Try a shorter conversation length or turn on Save memory.", fit.why)));
+        return Err(OnyxError::Server(format!("This model won't run on your PC with these settings. {} Close other apps that use a lot of memory, or pick a smaller model. In Settings, a shorter conversation length also helps.", fit.why)));
     }
     mgr.start(Launch {
         basalt_dir,
