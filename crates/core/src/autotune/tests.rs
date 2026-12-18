@@ -1,4 +1,5 @@
 use super::*;
+use crate::autoconfig::save_settings;
 use std::sync::Mutex;
 
 /// Speeds by the tunables in play ("" = as it is now); `bad` tunables fail the memory planner.
@@ -107,13 +108,18 @@ async fn keeps_the_fastest_setting_that_passes_the_planner_and_undoes() {
 
     keep(dir.path()).unwrap();
     let s = load_settings(dir.path()).unwrap();
-    assert_eq!(s.advanced["drafter"], json!("mtp"));
-    assert!(s.advanced.contains_key("expert-profile-save"));
-    assert_eq!(s.advanced["kv"], json!("int8"));
+    // Kept for this model only; the general settings are untouched.
+    assert_eq!(s.tuned["Qwen4"]["drafter"], json!("mtp"));
+    assert!(s.tuned["Qwen4"].contains_key("expert-profile-save"));
+    assert_eq!(s.advanced, settings.advanced);
+    assert_eq!(s.effective_advanced("Qwen4")["drafter"], json!("mtp"));
+    assert!(!s.effective_advanced("Other").contains_key("drafter"));
 
-    undo(dir.path()).unwrap();
+    let report = undo(dir.path()).unwrap();
+    assert!(report.kept_changed.is_empty());
     let s = load_settings(dir.path()).unwrap();
     assert_eq!(s.advanced, settings.advanced);
+    assert!(s.tuned.is_empty());
     assert!(load_state(dir.path()).unwrap().kept.is_none());
 }
 
@@ -179,13 +185,13 @@ async fn nothing_faster_changes_nothing_but_the_remembered_placement() {
 fn options_skip_what_is_already_set_and_model_only_ones() {
     let mut cur = BTreeMap::new();
     cur.insert("spec".to_string(), json!(4));
-    let g = tune_groups("other", 8, &cur);
+    let g = tune_groups("other", true, 8, &cur);
     let keys: Vec<_> = g
         .iter()
         .flat_map(|g| g.options.iter().map(|o| o.id.clone()))
         .collect();
     assert_eq!(keys, ["spec=12", "pool-workers=6", "pool-workers=4"]);
-    assert!(tune_groups(FLASH_NEXT_ARCH, 8, &BTreeMap::new())
+    assert!(tune_groups(FLASH_NEXT_ARCH, true, 8, &BTreeMap::new())
         .iter()
         .any(|g| g.options[0].key == "drafter"));
 }
@@ -255,4 +261,109 @@ fn a_pool_is_measured_as_one_of_its_cards() {
     let entry = json!({"gpu": "0,1", "gpu-mode": "peer", "gpu-share": "3,1"});
     let f = flags_for(&entry, &BTreeMap::new());
     assert_eq!(f, ["--gpu", "0,1", "--gpu-mode", "peer", "--gpu-share", "3,1"]);
+}
+
+fn pending_for(model: &str, changes: Vec<(&str, Value)>) -> TuneResult {
+    TuneResult {
+        model: model.into(),
+        before_tokens_per_second: 100.0,
+        after_tokens_per_second: 120.0,
+        faster: true,
+        trials: vec![],
+        changes: changes
+            .into_iter()
+            .map(|(k, v)| TuneChange { key: k.into(), value: v, plain: String::new() })
+            .collect(),
+    }
+}
+
+fn set_pending(dir: &Path, r: TuneResult) {
+    let mut st = load_state(dir).unwrap();
+    st.pending = Some(r);
+    save_state(dir, &st).unwrap();
+}
+
+#[test]
+fn undo_only_removes_that_models_tuning() {
+    let (dir, _) = setup();
+    set_pending(dir.path(), pending_for("A", vec![("spec", json!(12))]));
+    keep(dir.path()).unwrap();
+    set_pending(dir.path(), pending_for("B", vec![("spec", json!(4))]));
+    keep(dir.path()).unwrap();
+    undo(dir.path()).unwrap();
+    let s = load_settings(dir.path()).unwrap();
+    assert_eq!(s.tuned["A"]["spec"], json!(12));
+    assert!(!s.tuned.contains_key("B"));
+}
+
+#[test]
+fn undo_leaves_a_value_changed_after_keep_and_says_so() {
+    let (dir, _) = setup();
+    set_pending(
+        dir.path(),
+        pending_for("A", vec![("spec", json!(12)), ("drafter", json!("mtp"))]),
+    );
+    keep(dir.path()).unwrap();
+    // The person later changed `spec` by hand.
+    let mut s = load_settings(dir.path()).unwrap();
+    s.tuned.get_mut("A").unwrap().insert("spec".into(), json!(6));
+    save_settings_exact(dir.path(), &s).unwrap();
+    let r = undo(dir.path()).unwrap();
+    assert_eq!(r.kept_changed, ["spec"]);
+    assert_eq!(r.restored, ["drafter"]);
+    assert!(r.message.contains("spec"));
+    let s = load_settings(dir.path()).unwrap();
+    assert_eq!(s.tuned["A"]["spec"], json!(6));
+    assert!(!s.tuned["A"].contains_key("drafter"));
+}
+
+#[test]
+fn a_hand_change_in_settings_replaces_the_tuned_value_and_undo_reports_it() {
+    let (dir, _) = setup();
+    set_pending(dir.path(), pending_for("A", vec![("spec", json!(12))]));
+    keep(dir.path()).unwrap();
+    let mut edited = load_settings(dir.path()).unwrap();
+    edited.advanced.insert("spec".into(), json!(2));
+    save_settings(dir.path(), &edited).unwrap();
+    let s = load_settings(dir.path()).unwrap();
+    assert_eq!(s.effective_advanced("A")["spec"], json!(2));
+    let r = undo(dir.path()).unwrap();
+    assert_eq!(r.kept_changed, ["spec"]);
+    assert_eq!(load_settings(dir.path()).unwrap().advanced["spec"], json!(2));
+}
+
+#[test]
+fn a_stale_settings_save_does_not_wipe_tuning() {
+    let (dir, settings) = setup();
+    set_pending(dir.path(), pending_for("A", vec![("spec", json!(12))]));
+    keep(dir.path()).unwrap();
+    save_settings(dir.path(), &settings).unwrap();
+    assert_eq!(load_settings(dir.path()).unwrap().tuned["A"]["spec"], json!(12));
+}
+
+fn fake_pack(names: &[&str]) -> Vec<u8> {
+    let mut b = vec![0u8; 64 * 1024];
+    b[..8].copy_from_slice(b"BASALTMF");
+    b[8..12].copy_from_slice(&2u32.to_le_bytes());
+    b[12..16].copy_from_slice(&(names.len() as u32).to_le_bytes());
+    for (i, n) in names.iter().enumerate() {
+        b[64 + i * 128..64 + i * 128 + n.len()].copy_from_slice(n.as_bytes());
+    }
+    b
+}
+
+#[test]
+fn the_drafter_choice_is_tried_only_on_a_pack_that_holds_both_drafters() {
+    let both = section_names_from_header(&fake_pack(&["meta", "dense", "mtp/dense", "mtp/experts", "dflash2"]));
+    let mtp_only = section_names_from_header(&fake_pack(&["meta", "dense", "mtp/dense", "mtp/experts"]));
+    assert!(has_both_drafters(&both));
+    assert!(!has_both_drafters(&mtp_only));
+    assert!(!has_both_drafters(&section_names_from_header(b"not a pack")));
+    let has = |both| {
+        tune_groups(FLASH_NEXT_ARCH, both, 8, &BTreeMap::new())
+            .iter()
+            .any(|g| g.options[0].key == "drafter")
+    };
+    assert!(has(true));
+    assert!(!has(false));
 }

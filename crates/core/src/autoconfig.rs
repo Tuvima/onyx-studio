@@ -73,6 +73,23 @@ pub struct Settings {
     /// Changed only through [`add_trusted_link_site`] and [`reset_trusted_link_sites`]; saving the settings
     /// screen never overwrites it.
     pub trusted_link_sites: Vec<String>,
+    /// What Auto-tune found for each model (key: model id; values in Basalt's own names). Applied only when that
+    /// model starts, on top of `advanced`. Changed only by Auto-tune's Keep and Undo; saving the settings screen
+    /// never overwrites it (it only drops a key the person has just set by hand).
+    pub tuned: BTreeMap<String, BTreeMap<String, Value>>,
+}
+
+impl Settings {
+    /// The advanced settings in force for one model: `advanced` with that model's Auto-tune results on top.
+    pub fn effective_advanced(&self, model_id: &str) -> BTreeMap<String, Value> {
+        let mut m = self.advanced.clone();
+        if let Some(t) = self.tuned.get(model_id) {
+            for (k, v) in t {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+        m
+    }
 }
 
 /// The model being served.
@@ -141,10 +158,24 @@ pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<()> {
     // The trusted-sites list has its own commands; a screen holding an older copy must not undo them.
     let mut to_save = settings.clone();
     // A damaged settings file must not block the save that repairs it, so a failed read keeps no sites.
-    to_save.trusted_link_sites = load_settings(app_dir)
-        .map(|s| s.trusted_link_sites)
-        .unwrap_or_default();
+    let on_disk = load_settings(app_dir).unwrap_or_default();
+    to_save.trusted_link_sites = on_disk.trusted_link_sites;
+    // Auto-tune results have their own commands too. A setting the person just changed by hand wins over (and
+    // so replaces) a tuned value for the same key.
+    let mut tuned = on_disk.tuned;
+    for t in tuned.values_mut() {
+        t.retain(|k, _| settings.advanced.get(k) == on_disk.advanced.get(k));
+    }
+    tuned.retain(|_, t| !t.is_empty());
+    to_save.tuned = tuned;
     save_json(&settings_file(app_dir), &to_save)
+}
+
+/// Saves the settings exactly as given, without the "keep what the other commands own" step. Only for those commands
+/// themselves (Auto-tune's Keep and Undo).
+pub(crate) fn save_settings_exact(app_dir: &Path, settings: &Settings) -> Result<()> {
+    validate_advanced(&settings.advanced)?;
+    save_json(&settings_file(app_dir), settings)
 }
 
 /// The sites that open without the "Open this page in your browser?" question.
@@ -438,9 +469,19 @@ pub fn build_config(
     ctx: &ServerContext,
 ) -> Result<Value> {
     validate_advanced(&settings.advanced)?;
-    let entry = build_entry(model, hardware, plan, settings, power, "0");
+    let entry = build_entry(model, hardware, plan, settings, power, &first_card(hardware));
     let server = build_server(settings, ctx);
     Ok(json!({ "version": 2, "models": [Value::Object(entry)], "server": Value::Object(server) }))
+}
+
+/// The first graphics card Basalt can run on (card 0 when none is recognised): where a single model goes unless
+/// the person chose cards in Advanced. An older card at number 0 is skipped.
+pub fn first_card(hardware: &HardwareReport) -> String {
+    crate::router::router_cards(hardware)
+        .first()
+        .copied()
+        .unwrap_or(0)
+        .to_string()
 }
 
 /// One model entry of the config, on graphics card `gpu`. P39 writes several of these for the router.
@@ -497,7 +538,7 @@ pub(crate) fn build_entry(
         }
     }
     let mk = model_keys();
-    for (k, v) in &settings.advanced {
+    for (k, v) in &settings.effective_advanced(&model.id) {
         if mk.contains(k) {
             entry.insert(k.clone(), v.clone());
         }
@@ -578,7 +619,33 @@ pub fn user_mmap_choice(settings: &Settings) -> Option<bool> {
 }
 
 pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
-    let (gpu, mut extra) = planned_gpu(req.settings);
+    // A pool starts one single-card engine per card, each holding the whole model: every card is checked, and the
+    // tightest one decides (the same check the Settings preview makes).
+    if let Some(cards) = pool_cards(req.settings) {
+        let mut worst: Option<(Plan, u64)> = None;
+        for card in cards {
+            let (plan, ctx) = plan_for_settings_on(req, &card).await?;
+            let rank = |p: &Plan| match p.verdict {
+                crate::plan::Verdict::Fits => 2u8,
+                crate::plan::Verdict::Ram => 1,
+                crate::plan::Verdict::No => 0,
+            };
+            let free = |p: &Plan| p.split.as_ref().map(|s| s.free);
+            let tighter = worst.as_ref().is_none_or(|(w, _)| {
+                rank(&plan) < rank(w) || (rank(&plan) == rank(w) && free(&plan) < free(w))
+            });
+            if tighter {
+                worst = Some((plan, ctx));
+            }
+        }
+        if let Some(w) = worst {
+            return Ok(w);
+        }
+    }
+    let (mut gpu, mut extra) = planned_gpu(req.settings);
+    if !req.settings.advanced.contains_key("gpu") {
+        gpu = first_card(req.hardware);
+    }
     extra.extend(max_running_args(req.settings));
     plan_for_settings_with(req, &gpu, &extra).await
 }
@@ -620,6 +687,16 @@ pub fn planned_gpu(settings: &Settings) -> (String, Vec<String>) {
         return (first, Vec::new());
     }
     (gpu, extra)
+}
+
+/// The cards of a `gpu-mode pool` choice (two or more, named one by one), or `None` for any other choice.
+pub fn pool_cards(settings: &Settings) -> Option<Vec<String>> {
+    let (gpu, extra) = gpu_choice(settings);
+    if extra.get(1).map(String::as_str) != Some("pool") || gpu == "all" {
+        return None;
+    }
+    let cards: Vec<String> = gpu.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+    (cards.len() >= 2).then_some(cards)
 }
 
 /// Settings only Basalt's `qwen4exp` engine (Qwen4-35B-A3B, Flash-Next) takes (`data/flags.toml`,
@@ -975,6 +1052,30 @@ mod tests {
     }
 
     #[test]
+    fn auto_tune_results_apply_only_to_the_model_they_were_found_for() {
+        let mut s = Settings::default();
+        s.tuned.insert(
+            "Qwen4-35B-A3B".into(),
+            BTreeMap::from([("spec".to_string(), json!(12))]),
+        );
+        let build = |m: &ConfigModel| {
+            build_config(
+                m,
+                &hw(DriveKind::Nvme, OsFamily::Windows),
+                &plan(),
+                &s,
+                &always(),
+                &ServerContext::default(),
+            )
+            .unwrap()
+        };
+        assert_eq!(build(&qwen4())["models"][0]["spec"], 12);
+        let mut other = qwen4();
+        other.id = "Other-8B".into();
+        assert!(build(&other)["models"][0].get("spec").is_none());
+    }
+
+    #[test]
     fn drive_decides_ple_io_and_text_models_skip_vision() {
         let mut m = qwen4();
         m.reads_images = false;
@@ -1269,6 +1370,68 @@ mod tests {
         // A model id can't climb out of the profiles folder.
         let p = expert_profile_path(&profiles, "../../etc/x");
         assert_eq!(p.parent().unwrap(), profiles);
+    }
+
+    #[test]
+    fn a_single_model_goes_on_the_first_usable_card_not_always_card_zero() {
+        let mut h = hw(DriveKind::Nvme, OsFamily::Windows);
+        let mut old = h.gpus[0].clone();
+        old.index = 0;
+        old.compute_cap = "8.9".into();
+        h.gpus[0].index = 1;
+        h.gpus.insert(0, old);
+        assert_eq!(first_card(&h), "1");
+        let cfg = build_config(&qwen4(), &h, &plan(), &Settings::default(), &always(), &ServerContext::default()).unwrap();
+        assert_eq!(cfg["models"][0]["gpu"], "1");
+        let mut s = Settings::default();
+        s.advanced.insert("gpu".into(), json!("0"));
+        let cfg = build_config(&qwen4(), &h, &plan(), &s, &always(), &ServerContext::default()).unwrap();
+        assert_eq!(cfg["models"][0]["gpu"], "0");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_pool_start_refuses_when_a_smaller_card_cannot_hold_the_model() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        let tight = PLAN.replace("\"verdict\": \"ram\"", "\"verdict\": \"no\"");
+        assert_ne!(tight, PLAN, "fixture verdict text changed");
+        std::fs::write(dir.path().join("fits.json"), PLAN).unwrap();
+        std::fs::write(dir.path().join("no.json"), tight).unwrap();
+        let exe = dir.path().join("bin").join(crate::release::basalt_exe());
+        let d = dir.path().display();
+        // Card 1 is the small one.
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\ncase \" $* \" in *\" --gpu 1 \"*) cat {d}/no.json;; *) cat {d}/fits.json;; esac\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hardware = hw(DriveKind::Nvme, OsFamily::Windows);
+        let model = qwen4();
+        let mut settings = Settings::default();
+        settings.advanced.insert("gpu".into(), json!("0,1"));
+        settings.advanced.insert("gpu-mode".into(), json!("pool"));
+        let power = always();
+        let server = ServerContext::default();
+        let req = ConfigRequest {
+            basalt_dir: dir.path(),
+            env: &[],
+            model: &model,
+            hardware: &hardware,
+            settings: &settings,
+            power: &power,
+            server: &server,
+        };
+        let (_, fit) = generate_config(&req).await.unwrap();
+        assert_eq!(fit.badge, crate::plan::FitBadge::WontRun);
+        // Only the first card (which fits) used to be checked.
+        let mut other = settings.clone();
+        other.advanced.insert("gpu".into(), json!("0,2"));
+        let req = ConfigRequest { settings: &other, ..req };
+        let (_, fit) = generate_config(&req).await.unwrap();
+        assert_ne!(fit.badge, crate::plan::FitBadge::WontRun);
     }
 
     #[test]

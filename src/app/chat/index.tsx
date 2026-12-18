@@ -11,7 +11,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { Menu } from "../../components/Menu";
 import { ModelPicker } from "../../components/ModelPicker";
-import { routerAliases } from "../../components/routerModels";
+import { bothReadyOnSeparateCards, COMPARE_LOCAL_REFUSAL, routerAliases } from "../../components/routerModels";
 import { Progress } from "../../components/Progress";
 import { toShownError, type ShownError } from "../../components/toError";
 import { useModelDirectory } from "../../components/useModelDirectory";
@@ -80,6 +80,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   // P36: "Compare with…" sends the next message to a second model too and shows both answers side by side.
   const [compareWith, setCompareWith] = useState<ModelRef | null>(null);
   const [pickingCompare, setPickingCompare] = useState(false);
+  const [compareRefused, setCompareRefused] = useState(false);
   const [comparison, setComparison] = useState<{ models: [ModelRef, ModelRef]; outcome: CompareOutcome | null } | null>(null);
 
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -624,7 +625,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
 
       <Dialog
         open={pickingCompare}
-        onClose={() => setPickingCompare(false)}
+        onClose={() => { setPickingCompare(false); setCompareRefused(false); }}
         title="Compare with another model"
         description="Your next message goes to both models, and you see the two answers side by side. Cloud models are paid and send your message off this PC."
         footer={
@@ -637,11 +638,18 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           value={compareWith ?? model}
           onChange={(ref) => {
             if (ref.provider !== model.provider || ref.model !== model.model) {
+              // Two models on this PC answer at once, so both must be ready on separate graphics cards.
+              if (ref.provider === "local" && model.provider === "local" && !bothReadyOnSeparateCards(router.data, model.model, ref.model)) {
+                setCompareRefused(true);
+                return;
+              }
+              setCompareRefused(false);
               setCompareWith(ref);
               setPickingCompare(false);
             }
           }}
         />
+        {compareRefused ? <p role="alert" className="mt-3 text-sm text-ember-300">{COMPARE_LOCAL_REFUSAL}</p> : null}
       </Dialog>
 
       <Dialog

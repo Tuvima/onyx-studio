@@ -10,7 +10,7 @@
 //! - `pool-workers`: how many CPU helpers read model parts from RAM ("it can pay to try a few values with `basalt-bench`").
 //! - `expert-profile-save`: Basalt saves where the model's busy parts ended up, and the next start places from it.
 
-use crate::autoconfig::{load_settings, save_settings, Settings};
+use crate::autoconfig::{load_settings, save_settings_exact, Settings};
 use crate::error::{OnyxError, Result};
 use crate::Progress;
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,7 @@ fn opt(key: &str, value: Value, label: &str) -> TuneOption {
 /// The small set of things worth trying on this PC. Values already in use are left out.
 pub fn tune_groups(
     arch: &str,
+    both_drafters: bool,
     physical_cores: u32,
     current: &BTreeMap<String, Value>,
 ) -> Vec<TuneGroup> {
@@ -75,7 +76,8 @@ pub fn tune_groups(
         groups.push(TuneGroup { options: depth });
     }
 
-    if arch == FLASH_NEXT_ARCH {
+    // `drafter` picks between two drafters, so it is tried only on a pack that holds both (docs/configuration).
+    if arch == FLASH_NEXT_ARCH && both_drafters {
         let helpers: Vec<TuneOption> = [
             ("mtp", "Use the plain speed-up helper"),
             ("dflash2", "Use the block speed-up helper"),
@@ -117,6 +119,10 @@ pub trait TuneRunner: Send + Sync {
         tunables: &BTreeMap<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<Option<f64>>;
+    /// Whether the pack holds both an MTP and a DFlash 2 drafter (only then is the `drafter` choice tried).
+    fn ships_both_drafters(&self) -> bool {
+        true
+    }
     /// Whether the memory planner accepts the model with these tunables.
     async fn fits(&self, tunables: &BTreeMap<String, Value>) -> Result<bool>;
 }
@@ -267,7 +273,8 @@ async fn tune_inner(
     progress: &(dyn Fn(Progress) + Send + Sync),
     cancel: &CancellationToken,
 ) -> Result<TuneResult> {
-    let groups = tune_groups(arch, physical_cores, &settings.advanced);
+    let current = settings.effective_advanced(model);
+    let groups = tune_groups(arch, runner.ships_both_drafters(), physical_cores, &current);
     let total = 1 + groups.iter().map(|g| g.options.len()).sum::<usize>() as u64;
     let mut done = 0u64;
     let say =
@@ -342,10 +349,10 @@ async fn tune_inner(
         .collect();
     // Basalt's learned expert placement, saved the way its documents describe (`expert-profile-save`: Flash-Next
     // and Qwen4-35B-A3B only, needs the adaptive tier, which `adapt-swaps 0` turns off).
-    let adaptive_off = settings.advanced.get("adapt-swaps").and_then(Value::as_u64) == Some(0);
+    let adaptive_off = current.get("adapt-swaps").and_then(Value::as_u64) == Some(0);
     if arch == FLASH_NEXT_ARCH
         && !adaptive_off
-        && !settings.advanced.contains_key("expert-profile-save")
+        && !current.contains_key("expert-profile-save")
     {
         if let Some(p) = profile_path {
             let value = json!(p.display().to_string());
@@ -366,7 +373,8 @@ async fn tune_inner(
     })
 }
 
-/// Keep: writes the waiting result's changes to the settings and remembers what they replaced (for Undo).
+/// Keep: saves the waiting result's changes for that model only (`settings.tuned[model]`), and remembers what they
+/// replaced (for Undo). Other models, and the settings the person chose by hand, are not touched.
 pub fn keep(app_dir: &Path) -> Result<KeptTune> {
     let mut state = load_state(app_dir)?;
     let result = state.pending.take().ok_or_else(|| {
@@ -374,33 +382,70 @@ pub fn keep(app_dir: &Path) -> Result<KeptTune> {
     })?;
     let mut settings = load_settings(app_dir)?;
     let mut before = BTreeMap::new();
+    let tuned = settings.tuned.entry(result.model.clone()).or_default();
     for c in &result.changes {
-        before.insert(c.key.clone(), settings.advanced.get(&c.key).cloned());
-        settings.advanced.insert(c.key.clone(), c.value.clone());
+        before.insert(c.key.clone(), tuned.get(&c.key).cloned());
+        tuned.insert(c.key.clone(), c.value.clone());
     }
-    save_settings(app_dir, &settings)?;
+    save_settings_exact(app_dir, &settings)?;
     let kept = KeptTune { result, before };
     state.kept = Some(kept.clone());
     save_state(app_dir, &state)?;
     Ok(kept)
 }
 
-/// Undo: puts every setting Keep changed back the way it was (settings changed later are left alone).
-pub fn undo(app_dir: &Path) -> Result<()> {
+/// What Undo did, in words the Dashboard can show.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoReport {
+    pub model: String,
+    /// Settings put back.
+    pub restored: Vec<String>,
+    /// Settings left as they are now, because they were changed after Keep wrote them.
+    pub kept_changed: Vec<String>,
+    /// One plain sentence about what was left (empty when nothing was).
+    pub message: String,
+}
+
+/// Undo: puts back the settings Keep wrote for that model. A setting whose value is no longer what Keep wrote
+/// (changed since) is left alone, and reported.
+pub fn undo(app_dir: &Path) -> Result<UndoReport> {
     let mut state = load_state(app_dir)?;
     let kept = state
         .kept
         .take()
         .ok_or_else(|| OnyxError::Invalid("There is no Auto-tune to undo.".into()))?;
+    let model = kept.result.model.clone();
     let mut settings = load_settings(app_dir)?;
-    for (k, v) in &kept.before {
-        match v {
-            Some(v) => settings.advanced.insert(k.clone(), v.clone()),
-            None => settings.advanced.remove(k),
-        };
+    let mut report = UndoReport { model: model.clone(), ..Default::default() };
+    let tuned = settings.tuned.entry(model.clone()).or_default();
+    for c in &kept.result.changes {
+        if tuned.get(&c.key) != Some(&c.value) {
+            report.kept_changed.push(c.key.clone());
+            continue;
+        }
+        match kept.before.get(&c.key).cloned().flatten() {
+            Some(v) => {
+                tuned.insert(c.key.clone(), v);
+            }
+            None => {
+                tuned.remove(&c.key);
+            }
+        }
+        report.restored.push(c.key.clone());
     }
-    save_settings(app_dir, &settings)?;
-    save_state(app_dir, &state)
+    if tuned.is_empty() {
+        settings.tuned.remove(&model);
+    }
+    if !report.kept_changed.is_empty() {
+        report.message = format!(
+            "Kept as they are now, because they changed after Auto-tune: {}.",
+            report.kept_changed.join(", ")
+        );
+    }
+    save_settings_exact(app_dir, &settings)?;
+    save_state(app_dir, &state)?;
+    Ok(report)
 }
 
 /// "Go back to how it was" before Keep: forgets the waiting result. Nothing was changed, so nothing is restored.
@@ -480,8 +525,41 @@ pub struct BenchTuner<'a> {
     pub progress: &'a (dyn Fn(Progress) + Send + Sync),
 }
 
+/// The section names in a `.basalt` pack's header (docs/model-file.md; `model_format.hpp`: a 64-byte header with the
+/// section count at byte 12, then 128-byte entries whose first 64 bytes are the NUL-padded name). Empty when the
+/// file can't be read as a pack.
+pub fn pack_section_names(path: &Path) -> Vec<String> {
+    use std::io::Read;
+    let mut buf = vec![0u8; 64 * 1024];
+    let Ok(mut f) = std::fs::File::open(path) else { return Vec::new() };
+    let n = f.read(&mut buf).unwrap_or(0);
+    buf.truncate(n);
+    section_names_from_header(&buf)
+}
+
+fn section_names_from_header(buf: &[u8]) -> Vec<String> {
+    if buf.len() < 64 || &buf[..8] != b"BASALTMF" {
+        return Vec::new();
+    }
+    let count = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as usize;
+    (0..count)
+        .map_while(|i| buf.get(64 + i * 128..64 + i * 128 + 64))
+        .map(|b| String::from_utf8_lossy(b.split(|c| *c == 0).next().unwrap_or(&[])).to_string())
+        .collect()
+}
+
+/// A pack holds both drafters when it has the MTP layer (`mtp/…`) and the `dflash2` section.
+pub fn has_both_drafters(sections: &[String]) -> bool {
+    sections.iter().any(|n| n.starts_with("mtp/"))
+        && sections.iter().any(|n| n == "dflash2" || n.starts_with("dflash2/"))
+}
+
 #[async_trait::async_trait]
 impl TuneRunner for BenchTuner<'_> {
+    fn ships_both_drafters(&self) -> bool {
+        has_both_drafters(&pack_section_names(self.model_path))
+    }
+
     async fn measure(
         &self,
         tunables: &BTreeMap<String, Value>,

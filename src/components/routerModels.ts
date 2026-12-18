@@ -28,3 +28,14 @@ export function routerAliases(router: RouterSettings | undefined): string[] {
   if (!router?.enabled || !router.plan) return [];
   return [...router.plan.ready.map((m) => m.alias), ...router.plan.sleeping.filter((m) => m.canRun).map((m) => m.alias)];
 }
+
+/** Why two PC models can't be compared (the same words Onyx Studio's chat service uses). */
+export const COMPARE_LOCAL_REFUSAL = "Comparing two models on this PC needs both ready on separate graphics cards (Settings › Advanced › Keep more than one model ready).";
+
+/** Whether the PC keeps both models loaded at once, each on its own graphics card (what two PC models need to be compared). */
+export function bothReadyOnSeparateCards(router: RouterSettings | undefined, a: string, b: string): boolean {
+  if (!router?.enabled || !router.plan || !a || !b) return false;
+  const find = (name: string) => router.plan?.ready.find((m) => m.alias === name || m.id === name);
+  const [x, y] = [find(a), find(b)];
+  return !!x && !!y && x.gpu !== y.gpu;
+}

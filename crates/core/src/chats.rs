@@ -1121,7 +1121,10 @@ pub struct CompareOutcome {
     pub note: Option<String>,
 }
 
-/// Says whether two local models fit on this PC together.
+/// Why two local models can't be compared unless the PC keeps both ready.
+pub const COMPARE_LOCAL_REFUSAL: &str = "Comparing two models on this PC needs both ready on separate graphics cards (Settings › Advanced › Keep more than one model ready).";
+
+/// Says whether two local models are both ready on separate graphics cards.
 pub type BothFit = Arc<dyn Fn(&ModelRef, &ModelRef) -> bool + Send + Sync>;
 
 /// Callback receiving chat events.
@@ -1188,7 +1191,12 @@ impl ChatService {
             active: Mutex::new(HashMap::new()),
             approvals: Approvals::default(),
             runner: Arc::new(BuiltinTools),
-            both_fit: Arc::new(|_, _| false),
+            both_fit: {
+                let app = app.to_path_buf();
+                Arc::new(move |a: &ModelRef, b: &ModelRef| {
+                    crate::router::both_ready_on_separate_cards(&app, &a.model, &b.model)
+                })
+            },
         }
     }
 
@@ -1198,8 +1206,8 @@ impl ChatService {
         self
     }
 
-    /// Tells Compare whether two local models fit on this PC at the same time (the memory planner's answer).
-    /// Until something says so, two local models take turns.
+    /// Tells Compare whether two local models are both ready on separate graphics cards. Replaces the default,
+    /// which reads the memory planner's saved plan (the models "Keep more than one model ready" keeps loaded).
     pub fn with_both_fit(
         mut self,
         f: BothFit,
@@ -1484,7 +1492,8 @@ impl ChatService {
     }
 
     /// **Compare (P36).** Sends your message to the chat's model and to `other` at the same time (one after
-    /// the other when both are local and the planner says they don't fit together). Both answers are saved as
+    /// the other only for a cloud model; two local models are compared only when both are ready on separate
+    /// graphics cards, and answer at once). Both answers are saved as
     /// two answers to the same message, the chat's own model shown, the other kept as an alternative; choosing
     /// "Keep this one" is `select_branch` on the answer you want. No tools are used while comparing.
     pub async fn compare_message(
@@ -1500,6 +1509,9 @@ impl ChatService {
         let first = chat.model.clone();
         if first == other {
             return Err(OnyxError::Invalid("Pick a different model to compare with.".into()));
+        }
+        if first.provider == "local" && other.provider == "local" && !(self.both_fit)(&first, &other) {
+            return Err(OnyxError::Invalid(COMPARE_LOCAL_REFUSAL.into()));
         }
         let stored = self.store_incoming(chat_id, parts)?;
         if stored.is_empty() {
@@ -1528,7 +1540,6 @@ impl ChatService {
         save_chat_exact(&self.app, chat)?;
 
         let models = [first, other];
-        let sequential = models.iter().all(|m| m.provider == "local") && !(self.both_fit)(&models[0], &models[1]);
         let mut resolved = Vec::new();
         for m in &models {
             resolved.push(self.resolve_model(m).await);
@@ -1575,14 +1586,8 @@ impl ChatService {
                 }
             }
         };
-        let results: Vec<std::result::Result<Message, OnyxError>> = if sequential {
-            let a = run(0).await;
-            let b = run(1).await;
-            vec![a, b]
-        } else {
-            let (a, b) = tokio::join!(run(0), run(1));
-            vec![a, b]
-        };
+        let (a, b) = tokio::join!(run(0), run(1));
+        let results: Vec<std::result::Result<Message, OnyxError>> = vec![a, b];
 
         // Save: the first answer that arrived is shown, the other is kept beside it.
         let mut chat = load_full(&self.app, chat_id)?;
@@ -1614,8 +1619,9 @@ impl ChatService {
         Ok(CompareOutcome {
             user_message_id: user_id,
             answers,
-            sequential,
-            note: sequential.then(|| "Both models run on this PC and don't fit in memory together, so they took turns.".to_string()),
+            // Two local models are only compared when both are ready, so they never take turns.
+            sequential: false,
+            note: None,
         })
     }
 
@@ -3233,18 +3239,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p36_two_local_models_take_turns_unless_the_planner_says_they_fit() {
-        let (_dir, svc, local, _c, id) = compare_rig().await;
+    async fn p36_two_local_models_are_compared_only_when_both_are_ready_on_separate_cards() {
+        let (dir, svc, local, _c, id) = compare_rig().await;
         let emit: ChatEmitter = Arc::new(|_| {});
+        // Nothing keeps two models ready: refused, and nothing is saved or asked of the AI.
+        let err = svc.compare_message(&id, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap_err();
+        assert!(err.to_string().contains("needs both ready on separate graphics cards"), "{err}");
+        assert!(local.received_requests().await.unwrap().iter().all(|r| r.method.as_str() != "POST"));
+        assert!(get_chat(dir.path(), &id).unwrap().messages.iter().all(|m| m.role != Role::User));
+        // The planner's saved plan keeps both ready, each on its own card: they answer at once.
+        let plan = |gpus: [usize; 2]| crate::router::RouterPlan {
+            fits_together: true,
+            ready: ["m", "other"]
+                .iter()
+                .zip(gpus)
+                .map(|(n, g)| crate::router::RouterMember { id: n.to_string(), name: n.to_string(), alias: n.to_string(), gpu: g })
+                .collect(),
+            sleeping: vec![],
+            max_loaded: 2,
+            park_mib: 0,
+            message: String::new(),
+        };
+        let save = |p| {
+            crate::router::save_router(
+                dir.path(),
+                &crate::router::RouterSettings { enabled: true, models: vec!["m".into(), "other".into()], plan: Some(p) },
+            )
+            .unwrap()
+        };
+        save(plan([0, 0]));
+        assert!(svc.compare_message(&id, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.is_err(), "same card is not separate");
+        save(plan([0, 1]));
         let out = svc.compare_message(&id, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap();
-        assert!(out.sequential);
-        assert!(out.note.as_deref().unwrap().contains("took turns"));
-        assert_eq!(local.received_requests().await.unwrap().iter().filter(|r| r.method.as_str() == "POST").count(), 2);
-        let (_d2, svc2, _l2, _c2, id2) = compare_rig().await;
-        let svc2 = svc2.with_both_fit(Arc::new(|_, _| true));
-        let out = svc2.compare_message(&id2, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap();
         assert!(!out.sequential && out.note.is_none());
-        assert!(svc2.compare_message(&id2, text("hi"), ModelRef::local("m"), ChatOptions::default(), emit).await.is_err());
+        assert_eq!(out.answers.iter().filter(|a| a.message.is_some()).count(), 2);
+        assert!(svc.compare_message(&id, text("hi"), ModelRef::local("m"), ChatOptions::default(), emit).await.is_err());
     }
 
     #[tokio::test]

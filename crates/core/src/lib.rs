@@ -21,6 +21,7 @@ pub mod media;
 pub mod modelcare;
 pub mod metrics;
 pub mod pairqr;
+pub mod pause;
 pub mod paths;
 pub mod plan;
 pub mod power;

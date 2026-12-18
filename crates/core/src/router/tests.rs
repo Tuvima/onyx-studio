@@ -6,13 +6,13 @@ use crate::power::{IdleMode, PowerSettings};
 const GIB: u64 = 1024 * 1024 * 1024;
 const PLAN: &str = include_str!("../../../../docs/reference/fixtures/basalt-plan.json");
 
-fn input(id: &str, badge: FitBadge, size: u64) -> RouterInput {
+fn input(id: &str, badge: FitBadge, held_bytes: u64) -> RouterInput {
     RouterInput {
         id: id.into(),
         name: id.to_uppercase(),
         alias: crate::autoconfig::short_alias(id),
         badge,
-        size,
+        held_bytes,
     }
 }
 
@@ -131,7 +131,7 @@ fn p39_a_model_that_cannot_run_is_left_out_and_sleepers_wait_in_ram_on_linux_whe
     assert!(!huge.can_run && huge.why.contains("too big"));
     let b = plan.sleeping.iter().find(|s| s.id == "b").unwrap();
     assert!(b.can_run && b.parked_in_ram);
-    // Half of the 40 GiB free RAM is 20 GiB: b (10) fits, c (30) does not and loads from the drive.
+    // Basalt parks only while 8 GiB of RAM stays free: b (10 of 40) is parked, then c (30 of the 30 left) is not.
     let c = plan.sleeping.iter().find(|s| s.id == "c").unwrap();
     assert!(!c.parked_in_ram);
     assert_eq!(plan.park_mib, 10 * 1024);
@@ -371,4 +371,22 @@ fn ready_models_go_only_on_cards_basalt_runs_on() {
     assert_eq!(plan.config_order(), [("a", 1), ("b", 2), ("c", 1)]);
     // No card recognised: the single-model default, card 0.
     assert_eq!(router_cards(&hw(0, OsFamily::Windows)), [0]);
+}
+
+#[test]
+fn p39_parking_needs_8_gib_of_ram_left_free_after_the_models_state_is_held() {
+    let two = |held: u64, ram: u64| {
+        plan_router(
+            &[input("a", FitBadge::FitsGpu, GIB), input("b", FitBadge::FitsGpu, held)],
+            1,
+            true,
+            ram,
+        )
+    };
+    // Held 14 GiB of 20 GiB free leaves 6: refused,.
+    assert!(!two(14 * GIB, 20 * GIB).sleeping[0].parked_in_ram);
+    // Held 11 GiB of 20 GiB (more than half) still leaves 9 GiB free, so Basalt parks it.
+    let ok = two(11 * GIB, 20 * GIB);
+    assert!(ok.sleeping[0].parked_in_ram);
+    assert_eq!(ok.park_mib, 11 * 1024);
 }
