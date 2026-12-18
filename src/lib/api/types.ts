@@ -363,12 +363,16 @@ export interface ModelRef {
   model: string;
 }
 
-export type MessageRole = "user" | "assistant" | "system";
+export type MessageRole = "user" | "assistant" | "system" | "tool";
 
 export type Part =
   | { kind: "text"; text: string }
   | { kind: "image"; file: string; mime: string }
-  | { kind: "document"; file: string; name: string; mime: string };
+  | { kind: "document"; file: string; name: string; mime: string }
+  /** A tool the AI asked to use (P33). `summary` is plain words, `arguments` is JSON text. */
+  | { kind: "tool-call"; id: string; name: string; summary: string; arguments: string }
+  /** What a tool returned (on a `tool` message). `status` is `done`, `declined` or `failed`. */
+  | { kind: "tool-result"; callId: string; name: string; status: string; content: string };
 
 /** A part the screen sends; pictures and documents carry their bytes as base64. */
 export type IncomingPart =
@@ -469,6 +473,61 @@ export interface Project {
 export interface ChatOptions {
   reasoningEffort?: string | null;
   temperature?: number | null;
+  /** Tools switched on for this chat (they also have to be on in Settings > Tools, on the PC that runs the AI). */
+  useTools?: boolean;
+}
+
+export type ToolStatus = "asking" | "running" | "done" | "declined" | "failed";
+export type ToolDecision = "once" | "always" | "deny";
+
+/** A tool call as shown on a card (P33). */
+export interface ToolEvent {
+  callId: string;
+  name: string;
+  /** Plain words, e.g. "Read D:\\Notes\\budget.txt". */
+  summary: string;
+  /** The arguments as JSON text (behind "Show details"). */
+  arguments: string;
+  status: ToolStatus;
+  result: string | null;
+}
+
+/** Settings > Tools. Everything is off until turned on; no folders until added. */
+export interface ToolSettings {
+  readFile: boolean;
+  listFolder: boolean;
+  calculator: boolean;
+  currentTime: boolean;
+  folders: string[];
+}
+
+export type ConnectSupport = "yes" | "unconfirmed" | "no";
+
+/** One coding app's card on Settings > Connect an app (P35). */
+export interface ConnectApp {
+  id: string;
+  name: string;
+  support: ConnectSupport;
+  note: string;
+  snippet: string | null;
+  whereToPut: string | null;
+  configPath: string | null;
+  fileExists: boolean;
+  canWrite: boolean;
+  docUrls: string[];
+}
+
+export interface ConnectInfo {
+  running: boolean;
+  address: string;
+  model: string;
+  needsKey: boolean;
+  apps: ConnectApp[];
+}
+
+export interface ConnectWriteResult {
+  path: string;
+  backup: string | null;
 }
 
 /** Sent as `onyx://chat` while an answer is written (batched, at most every 50 ms). */
@@ -480,6 +539,8 @@ export interface ChatEvent {
   done: boolean;
   stats: MessageStats | null;
   error: ApiErrorShape | null;
+  /** A tool card update (P33). */
+  tool?: ToolEvent | null;
 }
 
 export interface ApiErrorShape {

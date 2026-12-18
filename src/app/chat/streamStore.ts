@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ChatEvent } from "../../lib/api";
+import type { ChatEvent, ToolEvent } from "../../lib/api";
 import type { ShownError } from "../../components/toError";
 import { toShownError } from "../../components/toError";
 
@@ -16,6 +16,8 @@ export interface Stream {
   thoughtSecs: number | null;
   done: boolean;
   error: ShownError | null;
+  /** Tool cards of this reply, in the order the AI asked (P33). */
+  tools: ToolEvent[];
 }
 
 interface StreamState {
@@ -34,7 +36,7 @@ export const useStreamStore = create<StreamState>((set) => ({
   thoughtSecs: {},
   begin: (chatId, user = { text: "", files: [] }, now = Date.now()) =>
     set((s) => ({
-      streams: { ...s.streams, [chatId]: { chatId, messageId: null, user, text: "", reasoning: "", startedAt: now, thoughtSecs: null, done: false, error: null } },
+      streams: { ...s.streams, [chatId]: { chatId, messageId: null, user, text: "", reasoning: "", startedAt: now, thoughtSecs: null, done: false, error: null, tools: [] } },
     })),
   applyEvents: (events, now = Date.now()) =>
     set((state) => {
@@ -47,6 +49,11 @@ export const useStreamStore = create<StreamState>((set) => ({
         next.reasoning += e.reasoningDelta;
         if (next.thoughtSecs === null && next.reasoning !== "" && next.text !== "") {
           next.thoughtSecs = Math.max(1, Math.round((now - next.startedAt) / 1000));
+        }
+        if (e.tool) {
+          const t = e.tool;
+          const at = next.tools.findIndex((x) => x.callId === t.callId);
+          next.tools = at < 0 ? [...next.tools, t] : next.tools.map((x, i) => (i === at ? t : x));
         }
         if (e.done) next.done = true;
         if (e.error) next.error = toShownError(e.error);

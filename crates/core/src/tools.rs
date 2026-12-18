@@ -206,12 +206,13 @@ pub enum Decision {
     Deny,
 }
 
+type Waiting =
+    std::collections::HashMap<(String, String), (String, tokio::sync::oneshot::Sender<Decision>)>;
+
 /// Cards waiting for an answer, and the tools the person allowed "for this chat".
 #[derive(Default)]
 pub struct Approvals {
-    pending: std::sync::Mutex<
-        std::collections::HashMap<(String, String), (String, tokio::sync::oneshot::Sender<Decision>)>,
-    >,
+    pending: std::sync::Mutex<Waiting>,
     always: std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
 }
 
@@ -307,7 +308,8 @@ fn inside(path: &[String], root: &[String]) -> bool {
     !root.is_empty() && path.len() >= root.len() && path[..root.len()] == *root
 }
 
-const OUTSIDE: &str = "That isn't inside a folder you shared with the AI. Folders are added in Settings > Tools.";
+const OUTSIDE: &str =
+    "That isn't inside a folder you shared with the AI. Folders are added in Settings > Tools.";
 
 /// Step 1, with no disk access: a full path, no `..`, and inside one of the folders when read as text.
 /// Returns the folder it is inside.
@@ -487,7 +489,9 @@ fn read_file(raw: &str, folders: &[String]) -> std::result::Result<ToolOutput, S
     let path = resolve_allowed(raw, folders)?;
     let meta = std::fs::metadata(&path).map_err(|_| "That file isn't there.".to_string())?;
     if !meta.is_file() {
-        return Err("That is a folder, not a file. Use the folder tool to see what is in it.".into());
+        return Err(
+            "That is a folder, not a file. Use the folder tool to see what is in it.".into(),
+        );
     }
     let name = path
         .file_name()
@@ -517,7 +521,9 @@ fn read_file(raw: &str, folders: &[String]) -> std::result::Result<ToolOutput, S
             // A multi-byte character cut at the limit is fine; anything else isn't text.
             let valid = e.utf8_error().valid_up_to();
             if e.as_bytes().len() - valid > 3 {
-                return Err("That isn't a text file, a PDF or a picture, so the AI can't read it.".into());
+                return Err(
+                    "That isn't a text file, a PDF or a picture, so the AI can't read it.".into(),
+                );
             }
             String::from_utf8_lossy(&e.as_bytes()[..valid]).into_owned()
         }
@@ -600,7 +606,9 @@ impl Frac {
     }
     fn add(self, o: Frac) -> Option<Frac> {
         Frac::new(
-            self.n.checked_mul(o.d)?.checked_add(o.n.checked_mul(self.d)?)?,
+            self.n
+                .checked_mul(o.d)?
+                .checked_add(o.n.checked_mul(self.d)?)?,
             self.d.checked_mul(o.d)?,
         )
     }
@@ -666,7 +674,12 @@ impl Calc<'_> {
             };
             self.at += 1;
             let r = self.term(depth)?;
-            v = (if sub { r.neg().and_then(|n| v.add(n)) } else { v.add(r) }).ok_or(BIG)?;
+            v = (if sub {
+                r.neg().and_then(|n| v.add(n))
+            } else {
+                v.add(r)
+            })
+            .ok_or(BIG)?;
         }
         Ok(v)
     }
@@ -845,7 +858,10 @@ mod tests {
             list_folder: true,
             ..Default::default()
         };
-        assert!(enabled_specs(&only_flags).is_empty(), "no folder, no file tools");
+        assert!(
+            enabled_specs(&only_flags).is_empty(),
+            "no folder, no file tools"
+        );
         let names: Vec<_> = enabled_specs(&ToolSettings {
             calculator: true,
             current_time: true,
@@ -858,7 +874,8 @@ mod tests {
         // no write, delete, network or shell tool exists
         let (_d, all) = shared();
         for t in enabled_specs(&all) {
-            assert!(["read_file", "list_folder", "calculator", "current_time"].contains(&t.name.as_str()));
+            assert!(["read_file", "list_folder", "calculator", "current_time"]
+                .contains(&t.name.as_str()));
         }
     }
 
@@ -896,13 +913,22 @@ mod tests {
             OUTSIDE
         );
         let dotdot = format!("{}/../secret.txt", dir.path().join("docs").display());
-        assert!(check_path_text(&dotdot, &s.folders).unwrap_err().contains(".."));
-        let dotdot_missing = format!("{}/../nothing-here/x.txt", dir.path().join("docs").display());
+        assert!(check_path_text(&dotdot, &s.folders)
+            .unwrap_err()
+            .contains(".."));
+        let dotdot_missing = format!(
+            "{}/../nothing-here/x.txt",
+            dir.path().join("docs").display()
+        );
         assert!(
-            check_path_text(&dotdot_missing, &s.folders).unwrap_err().contains(".."),
+            check_path_text(&dotdot_missing, &s.folders)
+                .unwrap_err()
+                .contains(".."),
             "refused as a path, not as 'missing'"
         );
-        assert!(check_path_text("budget.txt", &s.folders).unwrap_err().contains("full path"));
+        assert!(check_path_text("budget.txt", &s.folders)
+            .unwrap_err()
+            .contains("full path"));
         assert!(check_path_text("", &s.folders).is_err());
         assert!(check_path_text("/etc/passwd", &s.folders).is_err());
         // a folder whose name merely starts the same is not inside
@@ -920,7 +946,10 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("secret.txt"), &link).unwrap();
         // Inside by its name, outside once resolved.
         assert!(check_path_text(&link.to_string_lossy(), &s.folders).is_ok());
-        assert_eq!(resolve_allowed(&link.to_string_lossy(), &s.folders).unwrap_err(), OUTSIDE);
+        assert_eq!(
+            resolve_allowed(&link.to_string_lossy(), &s.folders).unwrap_err(),
+            OUTSIDE
+        );
         let out = read_file(&link.to_string_lossy(), &s.folders);
         assert!(out.is_err(), "the secret must not be read");
         // a linked folder too
@@ -948,7 +977,10 @@ mod tests {
         assert!(status.success(), "mklink /J failed");
         let via = junction.join("secret.txt");
         assert!(check_path_text(&via.to_string_lossy(), &s.folders).is_ok());
-        assert_eq!(resolve_allowed(&via.to_string_lossy(), &s.folders).unwrap_err(), OUTSIDE);
+        assert_eq!(
+            resolve_allowed(&via.to_string_lossy(), &s.folders).unwrap_err(),
+            OUTSIDE
+        );
         assert!(read_file(&via.to_string_lossy(), &s.folders).is_err());
     }
 
@@ -958,17 +990,37 @@ mod tests {
         let f = dir.path().join("docs").join("budget.txt");
         let p = prepare(&call("read_file", json!({"path": f.to_string_lossy()})), &s).unwrap();
         assert_eq!(p.summary, format!("Read {}", f.display()));
-        assert_eq!(prepare(&call("current_time", json!({})), &s).unwrap().summary, "Check the date and time");
-        assert!(prepare(&call("calculator", json!({"expression":"1+1"})), &s)
-            .unwrap()
-            .summary
-            .starts_with("Work out"));
+        assert_eq!(
+            prepare(&call("current_time", json!({})), &s)
+                .unwrap()
+                .summary,
+            "Check the date and time"
+        );
+        assert!(
+            prepare(&call("calculator", json!({"expression":"1+1"})), &s)
+                .unwrap()
+                .summary
+                .starts_with("Work out")
+        );
         assert!(prepare(&call("read_file", json!({"path":"/etc/passwd"})), &s).is_err());
-        assert!(prepare(&call("delete_file", json!({"path":"x"})), &s).is_err(), "unknown tools are refused");
+        assert!(
+            prepare(&call("delete_file", json!({"path":"x"})), &s).is_err(),
+            "unknown tools are refused"
+        );
         assert!(prepare(&call("shell", json!({"command":"ls"})), &s).is_err());
-        let off = ToolSettings { calculator: true, ..Default::default() };
-        assert!(prepare(&call("current_time", json!({})), &off).is_err(), "a tool that is off is refused");
-        let bad = ToolCall { id: "x".into(), name: "calculator".into(), arguments: "{oops".into() };
+        let off = ToolSettings {
+            calculator: true,
+            ..Default::default()
+        };
+        assert!(
+            prepare(&call("current_time", json!({})), &off).is_err(),
+            "a tool that is off is refused"
+        );
+        let bad = ToolCall {
+            id: "x".into(),
+            name: "calculator".into(),
+            arguments: "{oops".into(),
+        };
         assert!(prepare(&bad, &s).is_err());
     }
 
@@ -983,15 +1035,24 @@ mod tests {
         assert_eq!(out.text, "rent 900");
         let docs = dir.path().join("docs");
         let list = BuiltinTools
-            .run(&call("list_folder", json!({"path": docs.to_string_lossy()})), &s)
+            .run(
+                &call("list_folder", json!({"path": docs.to_string_lossy()})),
+                &s,
+            )
             .await
             .unwrap();
         assert_eq!(list.text, "budget.txt\nsub/");
-        let roots = BuiltinTools.run(&call("list_folder", json!({})), &s).await.unwrap();
+        let roots = BuiltinTools
+            .run(&call("list_folder", json!({})), &s)
+            .await
+            .unwrap();
         assert!(roots.text.contains("docs"));
         let secret = dir.path().join("secret.txt");
         let err = BuiltinTools
-            .run(&call("read_file", json!({"path": secret.to_string_lossy()})), &s)
+            .run(
+                &call("read_file", json!({"path": secret.to_string_lossy()})),
+                &s,
+            )
             .await
             .unwrap_err();
         assert_eq!(err, OUTSIDE);
@@ -1009,7 +1070,10 @@ mod tests {
         let pdf = read_file(&docs.join("r.pdf").to_string_lossy(), &s.folders).unwrap();
         assert_eq!(pdf.attachment.unwrap().mime, "application/pdf");
         assert!(read_file(&docs.join("blob.bin").to_string_lossy(), &s.folders).is_err());
-        assert!(read_file(&docs.to_string_lossy(), &s.folders).is_err(), "a folder is not a file");
+        assert!(
+            read_file(&docs.to_string_lossy(), &s.folders).is_err(),
+            "a folder is not a file"
+        );
     }
 
     #[test]
@@ -1023,11 +1087,19 @@ mod tests {
 
     #[test]
     fn the_calculator_is_exact() {
-        assert_eq!(calculate("0.1 + 0.2").unwrap(), "0.1 + 0.2 = 0.3 (exactly 3/10)");
+        assert_eq!(
+            calculate("0.1 + 0.2").unwrap(),
+            "0.1 + 0.2 = 0.3 (exactly 3/10)"
+        );
         assert_eq!(calculate("2^10").unwrap(), "2^10 = 1024");
         assert_eq!(calculate("(12.5 + 3) * 4").unwrap(), "(12.5 + 3) * 4 = 62");
-        assert_eq!(calculate("-3 + 10 / 4").unwrap(), "-3 + 10 / 4 = -0.5 (exactly -1/2)".replace("-0.5", "-0.5"));
-        assert!(calculate("1/3").unwrap().contains("about 0.333333333333333 (exactly 1/3)"));
+        assert_eq!(
+            calculate("-3 + 10 / 4").unwrap(),
+            "-3 + 10 / 4 = -0.5 (exactly -1/2)"
+        );
+        assert!(calculate("1/3")
+            .unwrap()
+            .contains("about 0.333333333333333 (exactly 1/3)"));
         assert_eq!(calculate("2^-2").unwrap(), "2^-2 = 0.25 (exactly 1/4)");
         assert!(calculate("1/0").is_err());
         assert!(calculate("2^5000").is_err());
@@ -1063,6 +1135,9 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(9)).await;
             Ok(ToolOutput::text("in time"))
         };
-        assert_eq!(run_with_timeout(TOOL_TIMEOUT, quick).await.unwrap().text, "in time");
+        assert_eq!(
+            run_with_timeout(TOOL_TIMEOUT, quick).await.unwrap().text,
+            "in time"
+        );
     }
 }

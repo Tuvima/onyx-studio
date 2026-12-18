@@ -1159,6 +1159,17 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
             &dir,
             &arg::<String>(&args, "content")?,
         )?),
+        // P33: a paired phone answers the approval card for a tool call that runs on this PC. It can read the
+        // tool settings but never change them (folders are chosen only on this PC).
+        "answer_tool_call" => {
+            services.chats.answer_tool_call(
+                &arg::<String>(&args, "chatId")?,
+                &arg::<String>(&args, "callId")?,
+                arg(&args, "decision")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "get_tool_settings" => out(onyx_core::tools::load_tool_settings(&dir)?),
         "list_providers" => out(remote::devices_list_or_empty(
             &dir,
             services.providers.list_providers()?,
@@ -1294,6 +1305,83 @@ pub async fn send_message(
             crate::events::chat_emitter(app),
         )
         .await?)
+}
+
+#[cfg(not(client_only))]
+/// Answers the card for a tool the AI wants to use ("Allow once", "Always allow for this chat", "Don't allow").
+#[tauri::command]
+pub fn answer_tool_call(
+    services: State<'_, Services>,
+    chat_id: String,
+    call_id: String,
+    decision: onyx_core::tools::Decision,
+) -> Result<(), ApiError> {
+    Ok(services.chats.answer_tool_call(&chat_id, &call_id, decision)?)
+}
+
+#[cfg(not(client_only))]
+/// What the AI may use (Settings > Tools). Everything is off until turned on.
+#[tauri::command]
+pub fn get_tool_settings() -> Result<onyx_core::tools::ToolSettings, ApiError> {
+    Ok(onyx_core::tools::load_tool_settings(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Saves Settings > Tools. Only this PC can do this (a paired device cannot add folders).
+#[tauri::command]
+pub fn save_tool_settings(
+    settings: onyx_core::tools::ToolSettings,
+) -> Result<onyx_core::tools::ToolSettings, ApiError> {
+    Ok(onyx_core::tools::save_tool_settings(&app_dir()?, settings)?)
+}
+
+#[cfg(not(client_only))]
+async fn connect_facts(state: &AppState) -> Result<(Option<u16>, Option<String>, bool), ApiError> {
+    let status = state.server.status();
+    let running = matches!(
+        status.state,
+        server::ServerState::Running | server::ServerState::External | server::ServerState::Asleep
+    );
+    let port = status.port.filter(|_| running);
+    let needs_key = remote::get_sharing(&app_dir()?)?;
+    // The name other tools must use is the one the server lists.
+    let mut model = status.model.filter(|_| running);
+    if let Some(p) = port {
+        let key = KeyringStore.get(BASALT_KEY_ACCOUNT).unwrap_or_default();
+        let local = onyx_core::providers::openai::Local::new(&format!("http://127.0.0.1:{p}"));
+        if let Ok(Ok(list)) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            onyx_core::providers::Provider::list_models(&local, &key),
+        )
+        .await
+        {
+            if let Some(first) = list.into_iter().next() {
+                model = Some(first.id);
+            }
+        }
+    }
+    Ok((port, model, needs_key))
+}
+
+#[cfg(not(client_only))]
+/// The address, model name and one card per coding app (Settings > Connect an app).
+#[tauri::command]
+pub async fn get_connect_info(state: State<'_, AppState>) -> Result<onyx_core::connect::ConnectInfo, ApiError> {
+    let (port, model, needs_key) = connect_facts(&state).await?;
+    Ok(onyx_core::connect::info(port, model.as_deref(), needs_key))
+}
+
+#[cfg(not(client_only))]
+/// "Write it for me": saves an app's settings file. An existing file is only replaced when `replace` is true,
+/// and a copy is saved beside it first.
+#[tauri::command]
+pub async fn write_connect_config(
+    state: State<'_, AppState>,
+    app_id: String,
+    replace: bool,
+) -> Result<onyx_core::connect::WriteOutcome, ApiError> {
+    let (port, model, needs_key) = connect_facts(&state).await?;
+    Ok(onyx_core::connect::write_config(&app_id, port, model.as_deref(), needs_key, replace)?)
 }
 
 /// Stops the answer being written (what is written so far is kept).

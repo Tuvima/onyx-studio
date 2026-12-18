@@ -6,6 +6,7 @@ pub mod bench;
 pub mod catalog;
 pub mod chat_stream;
 pub mod chats;
+pub mod connect;
 pub mod discover;
 pub mod doctor;
 pub mod download;

@@ -130,6 +130,13 @@ mod tests {
             "cancel_bench",
             "prepare_bench_share",
             "save_export_file",
+            // P33/P35: tools run on the PC (its folders, its approval), and the phone only answers the card
+            // through `remote_call`. Folder settings and the Connect-an-app screen are PC-only.
+            "answer_tool_call",
+            "get_tool_settings",
+            "save_tool_settings",
+            "get_connect_info",
+            "write_connect_config",
         ] {
             assert!(
                 !list.contains(host_only),

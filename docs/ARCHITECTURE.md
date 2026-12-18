@@ -17,6 +17,8 @@ crates/core/               onyx-core: all logic, no Tauri dependency, fully unit
   src/chats.rs             P10  (conversations + projects, provider-neutral JSON)
   src/providers/           P15  (secrets.rs via `keyring`, openai.rs, anthropic.rs, gemini.rs, compat.rs)
   src/remote.rs            P14  (Onyx API over the network, pairing)
+  src/tools.rs             P33  (built-in tools, path containment, approvals)
+  src/connect.rs           P35  (Connect an app: address, settings to copy, safe write with backup)
   catalog/catalog.json     Onyx picks (also fetched from GitHub raw at start)
 src-tauri/                 onyx-studio: thin Tauri shell
   src/main.rs, lib.rs      builder, tray, single instance, plugins
@@ -48,6 +50,8 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
   - *Downloads:* a finished file of the right size is hashed once and recorded in `downloads.json` (`verified`); a file that fails is replaced.
   - *Basalt API key file:* removed on Basalt's first health answer (any state) and if starting fails; an old file is deleted before the new one is written with mode 0600.
   - *Events on a client:* only names starting with `onyx://` are re-emitted to the screens.
+  - *Tools (P33):* off until turned on in Settings > Tools and per chat. `read_file` / `list_folder` see only folders the person added: a path must be absolute, hold no `..` and sit inside a folder as plain text **before any disk access**; then it is resolved (symlinks, Windows junctions) and checked again. Every call shows a card and nothing runs before the answer; a refusal reaches the model as "The person declined."; 8 calls per reply, 10 s per call. No write, delete, network or shell tool exists. Tool settings and folders can be changed only on the PC (`save_tool_settings` is not dispatched to devices and not on the phone shell); a paired phone only answers cards. The tools offered to the model come from the PC's own settings (`ChatOptions.tools` is `serde(skip)`).
+  - *Connect an app (P35):* "Write it for me" only for an app with a documented settings file; an existing file is replaced only on an explicit second confirmation, after a checked copy is saved beside it.
 - **Never** require admin rights, never write outside the chosen locations and the app data dir, never log secrets.
 - **Testing:** core logic is unit-tested with fixtures in `crates/core/tests/fixtures/` (no network in tests; use `wiremock` or local files). UI uses Vitest + Testing Library for logic and key components.
 - **Dependencies:** MIT-compatible licences only; add each to THIRD-PARTY-NOTICES.md.
@@ -76,6 +80,8 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
 | P9 | `get_metrics` |
 | P10 | `list_projects`, `save_project`, `delete_project`, `list_chats`, `get_chat`, `save_chat`, `delete_chat`, `send_message` (streams events `onyx://chat` with `{ chatId, delta, done, stats }`) , `stop_generation` |
 | P15 | `list_providers`, `connect_provider` (key goes to OS store), `disconnect_provider`, `list_cloud_models` |
+| P33 | `get_tool_settings`, `save_tool_settings` (PC only), `answer_tool_call` (also from a paired phone through `remote_call`) |
+| P35 | `get_connect_info`, `write_connect_config` (PC only) |
 | P14 | `get_role`, `set_role`, `start_pairing`, `pair_with_host` (address, code, device name, optional announced fingerprint), `list_devices`, `remove_device`, `find_hosts`, `set_devices_cloud` |
 
 ## Phone apps (P25 part 1)

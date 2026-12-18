@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { deleteChat, editMessage, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import { answerToolCall, deleteChat, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -48,6 +48,14 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const localModels = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
   const providerList = useQuery({ queryKey: ["providers"], queryFn: listProviders });
   const engine = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus, enabled: getTransportMode() === "local" });
+
+  // P33: tools are offered only when something is turned on in Settings > Tools (on the PC that runs the AI).
+  const toolSettings = useQuery({ queryKey: ["tool-settings"], queryFn: getToolSettings });
+  const ts = toolSettings.data;
+  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)));
+  const toolsOnMap = usePrefs((s) => s.toolsOn);
+  const setToolsOn = usePrefs((s) => s.setToolsOn);
+  const toolsOn = toolsAvailable && !!toolsOnMap[chatId ?? "new"];
 
   const instructionsQuery = useQuery({ queryKey: ["instructions"], queryFn: listInstructions });
   const instructions: Instruction[] = instructionsQuery.data ?? [];
@@ -142,12 +150,13 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         id = created.id;
         void qc.invalidateQueries({ queryKey: ["chats"] });
       }
+      if (!chatId && toolsOn) setToolsOn(id, true);
       lastSends.set(id, { parts, user });
       useStreamStore.getState().begin(id, user);
       if (!chatId) void navigate(`/chat/${id}`, { replace: true });
       setLastModel(model);
       if (aiStopped) qc.setQueryData(["server-status"], await startServer());
-      const message = await sendMessage(id, parts, { reasoningEffort: EFFORT[thinking] });
+      const message = await sendMessage(id, parts, { reasoningEffort: EFFORT[thinking], useTools: toolsOn });
       await qc.invalidateQueries({ queryKey: ["chat", id] });
       void qc.invalidateQueries({ queryKey: ["chats"] });
       useStreamStore.getState().finish(id, message.id);
@@ -196,7 +205,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       useStreamStore.getState().begin(id, kind === "edit" ? { text, files: [] } : { text: "", files: [] });
       try {
         if (aiStopped) qc.setQueryData(["server-status"], await startServer());
-        const options = { reasoningEffort: EFFORT[thinking] };
+        const options = { reasoningEffort: EFFORT[thinking], useTools: toolsOn };
         const message = kind === "edit" ? await editMessage(id, messageId, text, options) : await regenerateMessage(id, messageId, options);
         await qc.invalidateQueries({ queryKey: ["chat", id] });
         void qc.invalidateQueries({ queryKey: ["chats"] });
@@ -207,7 +216,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chat, chatId, aiStopped, thinking],
+    [chat, chatId, aiStopped, thinking, toolsOn],
   );
 
   async function showVersion(messageId: string) {
@@ -480,6 +489,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             onSelectBranch={(id) => void showVersion(id)}
             busy={generating}
             focusId={focusId}
+            onToolAnswer={(callId, decision) => {
+              if (chatId) void answerToolCall(chatId, callId, decision).catch((e) => setSwitchError(toShownError(e)));
+            }}
           />
         </div>
       )}
@@ -505,6 +517,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         blocked={!!loadingModel || nothingToChatWith || engineWaiting}
         onSend={send}
         onStop={() => chatId && void stopGeneration(chatId)}
+        tools={toolsAvailable ? { on: toolsOn, onChange: (on) => setToolsOn(chatId ?? "new", on) } : undefined}
       />
 
       {dragging ? (

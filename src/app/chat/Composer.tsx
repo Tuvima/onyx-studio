@@ -19,6 +19,8 @@ export interface ComposerProps {
   blocked?: boolean;
   onSend: (text: string) => void;
   onStop: () => void;
+  /** Shown only when at least one tool is turned on in Settings > Tools (on the PC that runs the AI). */
+  tools?: { on: boolean; onChange: (on: boolean) => void };
 }
 
 const THINKING: Array<{ id: Thinking; label: string }> = [
@@ -28,7 +30,7 @@ const THINKING: Array<{ id: Thinking; label: string }> = [
 ];
 
 /** The message box: attach, Thinking picker, and Send (which becomes Stop while an answer is written). */
-export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop }: ComposerProps) {
+export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools }: ComposerProps) {
   const [text, setText] = useState(initialText ?? "");
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -117,6 +119,17 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
             label={`Thinking: ${THINKING.find((t) => t.id === thinking)?.label}`}
             items={THINKING.map((t) => ({ id: t.id, label: t.label, checked: t.id === thinking, onSelect: () => onThinking(t.id) }))}
           />
+          {tools ? (
+            <Menu
+              up
+              label={`Tools: ${tools.on ? "On" : "Off"}`}
+              ariaLabel="Tools for this chat"
+              items={[
+                { id: "on", label: "On: the AI may ask to use your tools", checked: tools.on, onSelect: () => tools.onChange(true) },
+                { id: "off", label: "Off", checked: !tools.on, onSelect: () => tools.onChange(false) },
+              ]}
+            />
+          ) : null}
           <span className="flex-1" />
           {generating ? (
             <Button type="submit" variant="primary" aria-label="Stop" className="px-[18px]">

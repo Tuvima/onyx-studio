@@ -57,7 +57,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { ExportFormat, ExportedFile, Instruction, SearchHit } from "./types";
+import type { ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings } from "./types";
 
 export type * from "./types";
 
@@ -117,6 +117,10 @@ const LOCAL_ONLY = new Set([
   "start_bench",
   "cancel_bench",
   "prepare_bench_share",
+  // P33/P35: folders and app settings belong to the PC this app runs on.
+  "save_tool_settings",
+  "get_connect_info",
+  "write_connect_config",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -1236,6 +1240,60 @@ function browserAnswer(chat: Chat, chatId: string): Message {
   chat.messages.push(message);
   chat.updatedAt = nowIso();
   return message;
+}
+
+// ---- P33: tools the AI can use ----
+
+const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, folders: [] };
+
+/**
+ * What the AI may use (Settings > Tools). On a phone this is the PC's setting, because tools run there.
+ * Maps to `get_tool_settings`. Missing or unavailable means everything is off.
+ */
+export async function getToolSettings(): Promise<ToolSettings> {
+  if (!isTauri()) return noTools;
+  try {
+    return await invoke<ToolSettings>("get_tool_settings");
+  } catch {
+    return noTools;
+  }
+}
+
+/** Saves Settings > Tools (PC only). Maps to `save_tool_settings`. */
+export async function saveToolSettings(settings: ToolSettings): Promise<ToolSettings> {
+  if (!isTauri()) return settings;
+  return invoke<ToolSettings>("save_tool_settings", { settings });
+}
+
+/** Answers the card for a tool call (works from a paired phone too). Maps to `answer_tool_call`. */
+export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("answer_tool_call", { chatId, callId, decision });
+}
+
+// ---- P35: connect a coding app ----
+
+/** The address, model name and one card per coding app. Maps to `get_connect_info`. */
+export async function getConnectInfo(): Promise<ConnectInfo> {
+  if (!isTauri()) {
+    return {
+      running: true,
+      address: "http://127.0.0.1:8080/v1",
+      model: "qwen4-35b-a3b",
+      needsKey: false,
+      apps: [
+        { id: "claude-code", name: "Claude Code", support: "no", note: "Claude Code can't use the AI on this PC.", snippet: null, whereToPut: null, configPath: null, fileExists: false, canWrite: false, docUrls: ["https://code.claude.com/docs/en/llm-gateway"] },
+        { id: "codex", name: "Codex CLI", support: "unconfirmed", note: "Preview card.", snippet: 'model_provider = "onyx"', whereToPut: "Codex's settings file.", configPath: "~/.codex/config.toml", fileExists: false, canWrite: true, docUrls: ["https://learn.chatgpt.com/docs/config-file/config-advanced"] },
+      ],
+    };
+  }
+  return invoke<ConnectInfo>("get_connect_info");
+}
+
+/** Writes an app's settings file. An existing file is only replaced when `replace` is true (a copy is kept). Maps to `write_connect_config`. */
+export async function writeConnectConfig(appId: string, replace: boolean): Promise<ConnectWriteResult> {
+  if (!isTauri()) return { path: "~/.codex/config.toml", backup: replace ? "~/.codex/config.toml.onyx-backup" : null };
+  return invoke<ConnectWriteResult>("write_connect_config", { appId, replace });
 }
 
 // ---- P31: edit, regenerate, branches, search, export ----
