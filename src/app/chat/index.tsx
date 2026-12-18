@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { deleteChat, getChat, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
-import type { Chat, IncomingPart, ModelRef, Thinking } from "../../lib/api";
+import { deleteChat, editMessage, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import type { Chat, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
@@ -16,6 +16,9 @@ import { toShownError, type ShownError } from "../../components/toError";
 import { useModelDirectory } from "../../components/useModelDirectory";
 import { readAttachment, type Attachment } from "./attachments";
 import { Composer } from "./Composer";
+import { deliverFile, printToPdf } from "./exportFile";
+import { FindBar } from "./FindBar";
+import { InstructionPicker } from "./InstructionPicker";
 import { MessageList } from "./MessageList";
 import { usePrefs } from "./prefs";
 import { lastSends, useStreamStore, type Stream } from "./streamStore";
@@ -46,7 +49,12 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const providerList = useQuery({ queryKey: ["providers"], queryFn: listProviders });
   const engine = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus, enabled: getTransportMode() === "local" });
 
+  const instructionsQuery = useQuery({ queryKey: ["instructions"], queryFn: listInstructions });
+  const instructions: Instruction[] = instructionsQuery.data ?? [];
+  const [draftInstruction, setDraftInstruction] = useState<string | null>(null);
+
   const chat: Chat | undefined = chatQuery.data;
+  const instructionId = chat ? (chat.instructionId ?? null) : draftInstruction;
   const projectId = chat?.projectId ?? projectParam;
   const project = (projects.data ?? []).find((p) => p.id === projectId);
 
@@ -66,6 +74,13 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const [startError, setStartError] = useState<ShownError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const draggingDepth = useRef(0);
+  const [finding, setFinding] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const logArea = useRef<HTMLDivElement>(null);
+  const lastAction = useRef<(() => void) | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const wantedMessage = searchParams.get("message");
 
   // P27: no wizard, so a chat can be opened before there is a model or an engine. It waits for both, with a plain message.
   const nothingToChatWith =
@@ -119,10 +134,11 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
 
   async function run(parts: IncomingPart[], user: Stream["user"]) {
     let id = chatId;
+    lastAction.current = null;
     setStartError(null);
     try {
       if (!id) {
-        const created = await saveChat({ id: "", title: "New chat", projectId: projectId ?? null, createdAt: "", updatedAt: "", model, messages: [] });
+        const created = await saveChat({ id: "", title: "New chat", projectId: projectId ?? null, createdAt: "", updatedAt: "", model, messages: [], instructionId: draftInstruction });
         id = created.id;
         void qc.invalidateQueries({ queryKey: ["chats"] });
       }
@@ -149,6 +165,10 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   }
 
   async function retry() {
+    if (lastAction.current) {
+      lastAction.current();
+      return;
+    }
     const again = chatId ? lastSends.get(chatId) : undefined;
     if (!again) return;
     if (aiStopped) {
@@ -161,6 +181,119 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
     }
     void run(again.parts, again.user);
   }
+
+  /** Edit (a new branch from your message) or write an answer again (a new alternative). The old branch is kept. */
+  const branchAction = useCallback(
+    async (kind: "edit" | "regenerate", messageId: string, text = "") => {
+      if (!chat || !chatId) return;
+      const id = chatId;
+      const at = chat.messages.findIndex((m) => m.id === messageId);
+      if (at < 0) return;
+      lastAction.current = () => void branchAction(kind, messageId, text);
+      setStartError(null);
+      // Show the conversation as it will be: up to the edited message (or the question being answered again).
+      qc.setQueryData(["chat", id], { ...chat, messages: chat.messages.slice(0, at) });
+      useStreamStore.getState().begin(id, kind === "edit" ? { text, files: [] } : { text: "", files: [] });
+      try {
+        if (aiStopped) qc.setQueryData(["server-status"], await startServer());
+        const options = { reasoningEffort: EFFORT[thinking] };
+        const message = kind === "edit" ? await editMessage(id, messageId, text, options) : await regenerateMessage(id, messageId, options);
+        await qc.invalidateQueries({ queryKey: ["chat", id] });
+        void qc.invalidateQueries({ queryKey: ["chats"] });
+        useStreamStore.getState().finish(id, message.id);
+      } catch (e) {
+        useStreamStore.getState().fail(id, e);
+        void qc.invalidateQueries({ queryKey: ["chat", id] });
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chat, chatId, aiStopped, thinking],
+  );
+
+  async function showVersion(messageId: string) {
+    if (!chatId) return;
+    setSwitchError(null);
+    try {
+      qc.setQueryData(["chat", chatId], await selectBranch(chatId, messageId));
+    } catch (e) {
+      setSwitchError(toShownError(e));
+    }
+  }
+
+  // Opened from search (?message=…): show the branch that holds the message, scroll to it and mark it.
+  useEffect(() => {
+    if (!wantedMessage || !chat || !chatId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (!chat.messages.some((m) => m.id === wantedMessage)) {
+          qc.setQueryData(["chat", chatId], await selectBranch(chatId, wantedMessage));
+        }
+      } catch {
+        // The message is gone (for example the chat was changed): just open the chat.
+      }
+      if (cancelled) return;
+      setFocusId(wantedMessage);
+      setSearchParams(
+        (p) => {
+          p.delete("message");
+          return p;
+        },
+        { replace: true },
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantedMessage, chat?.id]);
+
+  useEffect(() => {
+    if (!focusId) return;
+    const t = setTimeout(() => setFocusId(null), 3000);
+    return () => clearTimeout(t);
+  }, [focusId]);
+
+  async function chooseInstruction(id: string | null) {
+    const picked = instructions.find((i) => i.id === id);
+    if (chat) {
+      await saveChat({ ...chat, instructionId: id });
+      await qc.invalidateQueries({ queryKey: ["chat", chat.id] });
+    } else {
+      setDraftInstruction(id);
+    }
+    if (picked?.thinking) setChosenThinking(picked.thinking);
+    if (picked?.defaultModel) await switchModel(picked.defaultModel);
+  }
+
+  async function doExport(kind: "markdown" | "pdf") {
+    if (!chatId) return;
+    setNotice(null);
+    try {
+      if (kind === "markdown") {
+        const done = await deliverFile(await exportChat(chatId, "markdown"));
+        if (done !== "cancelled") setNotice(done === "shared" ? "Shared." : done === "saved" ? "Saved." : "Downloaded as a Markdown file.");
+      } else {
+        const done = await printToPdf(await exportChat(chatId, "html"));
+        if (done === "html-file") setNotice("This device can't make a PDF itself, so the chat was saved as a web page (.html). Open it and print it to PDF.");
+        else if (done === "print-dialog") setNotice("Choose “Save as PDF” in the print window.");
+      }
+    } catch (e) {
+      setSwitchError(toShownError(e));
+    }
+  }
+
+  // Ctrl/Cmd+F finds inside this chat.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && chatId) {
+        e.preventDefault();
+        setFinding(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [chatId]);
 
   async function switchModel(ref: ModelRef) {
     setSwitchError(null);
@@ -254,6 +387,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         </div>
         <div className="flex items-center gap-2">
           {described.cloud ? <Badge>Paid · leaves this PC</Badge> : null}
+          <InstructionPicker instructions={instructions} value={instructionId} onChange={(id) => void chooseInstruction(id)} onManage={() => void navigate("/settings?tab=instructions")} />
           <ModelPicker value={model} onChange={(ref) => void switchModel(ref)} />
           {chatId ? (
             <Menu
@@ -261,7 +395,12 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
               ariaLabel="Chat options"
               label={<MoreHorizontal size={18} aria-hidden="true" />}
               triggerClassName="w-10 px-0"
-              items={[{ id: "delete", label: "Delete chat", danger: true, onSelect: () => setConfirmDelete(true) }]}
+              items={[
+                { id: "find", label: "Find in chat", onSelect: () => setFinding(true) },
+                { id: "export-md", label: "Export as Markdown", onSelect: () => void doExport("markdown") },
+                { id: "export-pdf", label: "Export as PDF", onSelect: () => void doExport("pdf") },
+                { id: "delete", label: "Delete chat", danger: true, onSelect: () => setConfirmDelete(true) },
+              ]}
             />
           ) : null}
         </div>
@@ -288,6 +427,16 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           <ErrorState message={switchError.message} fixLabel="Dismiss" onFix={() => setSwitchError(null)} details={switchError.details} />
         </div>
       ) : null}
+
+      {notice ? (
+        <div role="status" className="flex items-center justify-between gap-3 border-b border-stone-850 px-5 py-2 text-[13px] text-text-secondary md:px-7">
+          {notice}
+          <Button size="sm" variant="ghost" onClick={() => setNotice(null)}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+      {finding && chatId ? <FindBar scope={logArea} version={`${messages.length}:${stream?.text.length ?? 0}`} onClose={() => setFinding(false)} /> : null}
 
       {chatId && chatQuery.isLoading && !stream ? (
         <p className="m-0 p-7 text-text-secondary">Opening your chat…</p>
@@ -319,13 +468,20 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           />
         </div>
       ) : (
-        <MessageList
-          messages={messages}
-          model={model}
-          stream={stream}
-          onRetry={() => void retry()}
-          retryLabel={aiStopped ? "Start your AI and try again" : "Try again"}
-        />
+        <div ref={logArea} className="flex min-h-0 flex-1 flex-col">
+          <MessageList
+            messages={messages}
+            model={model}
+            stream={stream}
+            onRetry={() => void retry()}
+            retryLabel={aiStopped ? "Start your AI and try again" : "Try again"}
+            onEdit={(id, text) => void branchAction("edit", id, text)}
+            onRegenerate={(id) => void branchAction("regenerate", id)}
+            onSelectBranch={(id) => void showVersion(id)}
+            busy={generating}
+            focusId={focusId}
+          />
+        </div>
       )}
 
       {startError ? (

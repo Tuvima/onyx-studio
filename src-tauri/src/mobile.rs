@@ -56,6 +56,17 @@ pub fn run() {
             commands::delete_chat,
             commands::send_message,
             commands::stop_generation,
+            commands::edit_message,
+            commands::regenerate_message,
+            commands::select_branch,
+            commands::search_chats,
+            commands::export_chat,
+            commands::list_instructions,
+            commands::save_instruction,
+            commands::delete_instruction,
+            commands::duplicate_instruction,
+            commands::export_instruction,
+            commands::import_instructions,
             commands::list_providers,
             commands::connect_provider,
             commands::disconnect_provider,
@@ -114,8 +125,28 @@ mod tests {
             "check_official_model",
             "get_install_status",
             "install_ffmpeg",
+            "save_export_file",
         ] {
-            assert!(!list.contains(host_only), "{host_only} must not be on the phone");
+            assert!(
+                !list.contains(host_only),
+                "{host_only} must not be on the phone"
+            );
+        }
+        // P31/P32: chat basics and saved instructions are client features and work on the phone.
+        for client in [
+            "edit_message",
+            "regenerate_message",
+            "select_branch",
+            "search_chats",
+            "export_chat",
+            "list_instructions",
+            "save_instruction",
+            "delete_instruction",
+            "duplicate_instruction",
+            "export_instruction",
+            "import_instructions",
+        ] {
+            assert!(list.contains(client), "{client} must be on the phone");
         }
         assert!(list.contains("pair_with_qr"));
         assert!(list.contains("remote_call"));

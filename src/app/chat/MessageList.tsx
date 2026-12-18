@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronRight, FileText, Image as ImageIcon } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Pencil, RefreshCw } from "lucide-react";
 import type { Message, ModelRef, Part } from "../../lib/api";
 import { Badge } from "../../components/Badge";
+import { Button } from "../../components/Button";
 import { ErrorState } from "../../components/ErrorState";
 import { cx } from "../../components/cx";
 import { useModelDirectory } from "../../components/useModelDirectory";
@@ -18,6 +19,61 @@ export interface MessageListProps {
   /** Called by the error box's one fix button. */
   onRetry?: () => void;
   retryLabel?: string;
+  /** Save an edited message of yours as a new branch and write the answer again. */
+  onEdit?: (messageId: string, text: string) => void;
+  /** Write another answer to the same question. */
+  onRegenerate?: (messageId: string) => void;
+  /** Show another version of a message (the id of the version to show). */
+  onSelectBranch?: (messageId: string) => void;
+  /** An answer is being written: editing and regenerating wait. */
+  busy?: boolean;
+  /** A message to scroll to and mark (opened from search). */
+  focusId?: string | null;
+}
+
+/** "‹ 2 of 3 ›" on a message that has other versions. */
+export function BranchNav({ message, onSelect, busy }: { message: Message; onSelect?: (id: string) => void; busy?: boolean }) {
+  const sibs = message.siblings ?? [];
+  if (sibs.length < 2) return null;
+  const at = Math.max(0, sibs.indexOf(message.id));
+  const go = (to: number) => onSelect?.(sibs[to]);
+  return (
+    <div role="group" aria-label="Versions of this message" className="flex items-center gap-1 text-xs text-text-secondary">
+      <Button variant="ghost" size="sm" iconOnly className="size-8 border-0" aria-label="Previous version" disabled={busy || at === 0} onClick={() => go(at - 1)}>
+        <ChevronLeft size={16} aria-hidden="true" />
+      </Button>
+      <span aria-live="polite">
+        {at + 1} of {sibs.length}
+      </span>
+      <Button variant="ghost" size="sm" iconOnly className="size-8 border-0" aria-label="Next version" disabled={busy || at === sibs.length - 1} onClick={() => go(at + 1)}>
+        <ChevronRight size={16} aria-hidden="true" />
+      </Button>
+    </div>
+  );
+}
+
+function EditBox({ initial, busy, onSave, onCancel }: { initial: string; busy?: boolean; onSave: (text: string) => void; onCancel: () => void }) {
+  const [text, setText] = useState(initial);
+  return (
+    <div className="flex w-full max-w-[520px] flex-col gap-2 self-end">
+      <textarea
+        aria-label="Edit your message"
+        autoFocus
+        rows={3}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        className="w-full resize-y rounded-[14px] border border-stone-700 bg-stone-900 px-4 py-3 leading-[1.55] text-stone-50"
+      />
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button variant="primary" disabled={busy || text.trim() === ""} onClick={() => onSave(text)}>
+          Save and resend
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 function Attachment({ part }: { part: Part }) {
@@ -32,9 +88,9 @@ function Attachment({ part }: { part: Part }) {
   );
 }
 
-function UserBubble({ text, files }: { text: string; files: Array<{ name: string; kind: "image" | "document" }> }) {
+function UserBubble({ text, files, id }: { text: string; files: Array<{ name: string; kind: "image" | "document" }>; id?: string }) {
   return (
-    <div className="flex max-w-[520px] flex-col items-end gap-2 self-end">
+    <div data-message-id={id} className="flex max-w-[520px] flex-col items-end gap-2 self-end">
       {files.map((f) => (
         <Attachment key={f.name} part={f.kind === "image" ? { kind: "image", file: f.name, mime: "" } : { kind: "document", file: f.name, name: f.name, mime: "" }} />
       ))}
@@ -94,34 +150,48 @@ function SwitchDivider({ model }: { model: ModelRef }) {
   );
 }
 
-function AssistantMessage({ message }: { message: Message }) {
+function AssistantMessage({ message, actions }: { message: Message; actions?: ReactNode }) {
   const sessionSecs = useStreamStore((s) => s.thoughtSecs[message.id] ?? null);
   // The saved time wins (it survives restarts and model switches); the session value covers the moment before the chat reloads.
   const secs = thoughtSeconds(message.reasoningMs) ?? sessionSecs;
   const text = message.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
   return (
-    <div className="flex max-w-[680px] flex-col gap-2.5">
+    <div data-message-id={message.id} className="flex max-w-[680px] flex-col gap-2.5">
       {message.reasoning ? <Reasoning text={message.reasoning} secs={secs} live={false} /> : null}
       <Markdown text={text} />
       <ModelLine model={message.model} stats={message.stats} />
+      {actions}
     </div>
   );
 }
 
 /** The conversation: messages, the "Switched to …" dividers, and the answer being written. */
-export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again" }: MessageListProps) {
+export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId }: MessageListProps) {
   const { before, trailing } = findSwitchPoints(messages, model);
+  const [editing, setEditing] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
   const last = messages[messages.length - 1];
-  const showPending = !!stream && !(last && last.role === "user" && last.parts.some((p) => p.kind === "text" && p.text === stream.user.text) && stream.user.text !== "");
+  const showPending = !!stream && (stream.user.text !== "" || stream.user.files.length > 0) && !(last && last.role === "user" && last.parts.some((p) => p.kind === "text" && p.text === stream.user.text) && stream.user.text !== "");
   const textLen = stream?.text.length ?? 0;
   const reasoningLen = stream?.reasoning.length ?? 0;
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages.length, textLen, reasoningLen, stream?.error]);
+
+  // Opened from search: show that message and mark it for a moment.
+  useEffect(() => {
+    if (!focusId) return;
+    const el = Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? []).find((n) => n.dataset.messageId === focusId);
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView?.({ block: "center" });
+    el.classList.add("ring-2", "ring-ember-500", "rounded-lg");
+    const t = setTimeout(() => el.classList.remove("ring-2", "ring-ember-500", "rounded-lg"), 2500);
+    return () => clearTimeout(t);
+  }, [focusId, messages]);
 
   return (
     <div
@@ -137,12 +207,47 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
           <div key={m.id} className="contents">
             {before.has(m.id) ? <SwitchDivider model={before.get(m.id)!} /> : null}
             {m.role === "user" ? (
-              <UserBubble
-                text={m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")}
-                files={m.parts.flatMap((p): Array<{ name: string; kind: "image" | "document" }> => (p.kind === "image" ? [{ name: p.file, kind: "image" }] : p.kind === "document" ? [{ name: p.name, kind: "document" }] : []))}
-              />
+              editing === m.id ? (
+                <EditBox
+                  initial={m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")}
+                  busy={busy}
+                  onCancel={() => setEditing(null)}
+                  onSave={(text) => {
+                    setEditing(null);
+                    onEdit?.(m.id, text);
+                  }}
+                />
+              ) : (
+                <div data-message-row={m.id} className="flex flex-col items-end gap-1 self-end">
+                  <UserBubble
+                    id={m.id}
+                    text={m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")}
+                    files={m.parts.flatMap((p): Array<{ name: string; kind: "image" | "document" }> => (p.kind === "image" ? [{ name: p.file, kind: "image" }] : p.kind === "document" ? [{ name: p.name, kind: "document" }] : []))}
+                  />
+                  <div className="flex items-center gap-1">
+                    <BranchNav message={m} onSelect={onSelectBranch} busy={busy} />
+                    {onEdit ? (
+                      <Button variant="ghost" size="sm" iconOnly className="size-8 border-0" aria-label="Edit message" disabled={busy} onClick={() => setEditing(m.id)}>
+                        <Pencil size={14} aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              )
             ) : (
-              <AssistantMessage message={m} />
+              <AssistantMessage
+                message={m}
+                actions={
+                  <div className="flex items-center gap-1">
+                    <BranchNav message={m} onSelect={onSelectBranch} busy={busy} />
+                    {onRegenerate && m.role === "assistant" ? (
+                      <Button variant="ghost" size="sm" iconOnly className="size-8 border-0" aria-label="Write this answer again" disabled={busy} onClick={() => onRegenerate(m.id)}>
+                        <RefreshCw size={14} aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                  </div>
+                }
+              />
             )}
           </div>
         ))}

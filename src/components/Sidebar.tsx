@@ -7,6 +7,7 @@ import type { ChatSummary, Project } from "../lib/api";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { DownloadsIndicator } from "./Downloads";
+import { ChatSearchBox, ChatSearchResults } from "./ChatSearch";
 import { ErrorState } from "./ErrorState";
 import { cx } from "./cx";
 import { toShownError } from "./toError";
@@ -85,6 +86,7 @@ export function ChatLists({ onNewProject }: { onNewProject: () => void }) {
   const chats = useQuery({ queryKey: ["chats"], queryFn: listChats });
   const chatMatch = useMatch("/chat/:chatId");
   const projectMatch = useMatch("/projects/:projectId");
+  const [search, setSearch] = useState("");
 
   const all = chats.data ?? [];
   const activeChat = all.find((c) => c.id === chatMatch?.params.chatId);
@@ -92,8 +94,18 @@ export function ChatLists({ onNewProject }: { onNewProject: () => void }) {
   const known = new Set((projects.data ?? []).map((p) => p.id));
   const others = all.filter((c) => !c.projectId || !known.has(c.projectId));
 
+  if (search.trim() !== "") {
+    return (
+      <>
+        <ChatSearchBox value={search} onChange={setSearch} />
+        <ChatSearchResults query={search} />
+      </>
+    );
+  }
+
   return (
     <>
+      <ChatSearchBox value={search} onChange={setSearch} />
       <div className="flex flex-col gap-0.5">
         <span className="flex items-center justify-between pb-1.5 pl-2.5 pr-1 text-xs font-semibold text-text-secondary">
           Projects

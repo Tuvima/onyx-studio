@@ -11,7 +11,10 @@ use onyx_core::catalog::{self, AddedModel, CatalogModel, CatalogService, LinkIns
 use onyx_core::chat_stream::ChatOptions;
 #[cfg(not(client_only))]
 use onyx_core::chats::BASALT_KEY_ACCOUNT;
-use onyx_core::chats::{self, Chat, ChatService, ChatSummary, IncomingPart, Message, Project};
+use onyx_core::chats::{
+    self, Chat, ChatService, ChatSummary, ExportFormat, ExportedChat, IncomingPart, Message,
+    Project,
+};
 #[cfg(not(client_only))]
 use onyx_core::doctor::{self, DoctorReport};
 #[cfg(not(client_only))]
@@ -19,6 +22,7 @@ use onyx_core::download::{self, DownloadItem, DownloadRequest, LocalModel};
 use onyx_core::hardware::Role;
 #[cfg(not(client_only))]
 use onyx_core::hardware::{self, DriveInfo, HardwareReport};
+use onyx_core::instructions::{self, Instruction, InstructionExport};
 #[cfg(not(client_only))]
 use onyx_core::media::{self, FfmpegStatus};
 #[cfg(not(client_only))]
@@ -38,6 +42,7 @@ use onyx_core::remote::{self, FoundHost, PairedHost, RemoteClient};
 use onyx_core::remote::{DeviceInfo, Dispatcher, PairingInfo, RemoteHost, SharingStatus};
 #[cfg(not(client_only))]
 use onyx_core::runtime::{self, InstallStatus};
+use onyx_core::search::{self, SearchHit};
 #[cfg(not(client_only))]
 use onyx_core::secrets::KeyringStore;
 #[cfg(not(client_only))]
@@ -1096,6 +1101,64 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
                 .stop_generation(&arg::<String>(&args, "chatId")?);
             Ok(Value::Null)
         }
+        // P31/P32: branches, search, export and saved instructions (the same functions the screens use).
+        "edit_message" => {
+            let options: Option<ChatOptions> = arg(&args, "options")?;
+            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            onyx_core::update::check_not_updating()?;
+            let _reply = onyx_core::update::ReplyGuard::begin();
+            out(services
+                .chats
+                .edit_message(
+                    &arg::<String>(&args, "chatId")?,
+                    &arg::<String>(&args, "messageId")?,
+                    &arg::<String>(&args, "text")?,
+                    options.unwrap_or_default(),
+                    crate::events::chat_emitter(app.clone()),
+                )
+                .await?)
+        }
+        "regenerate_message" => {
+            let options: Option<ChatOptions> = arg(&args, "options")?;
+            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            onyx_core::update::check_not_updating()?;
+            let _reply = onyx_core::update::ReplyGuard::begin();
+            out(services
+                .chats
+                .regenerate(
+                    &arg::<String>(&args, "chatId")?,
+                    &arg::<String>(&args, "messageId")?,
+                    options.unwrap_or_default(),
+                    crate::events::chat_emitter(app.clone()),
+                )
+                .await?)
+        }
+        "select_branch" => out(chats::select_branch(
+            &dir,
+            &arg::<String>(&args, "chatId")?,
+            &arg::<String>(&args, "messageId")?,
+        )?),
+        "search_chats" => out(search::search_chats(
+            &dir,
+            &arg::<String>(&args, "query")?,
+            arg::<Option<usize>>(&args, "limit")?.unwrap_or(50).min(200),
+        )?),
+        "export_chat" => out(chats::export_chat(
+            &dir,
+            &arg::<String>(&args, "chatId")?,
+            arg(&args, "format")?,
+        )?),
+        "list_instructions" => out(instructions::list(&dir)?),
+        "save_instruction" => out(instructions::save(&dir, arg(&args, "instruction")?)?),
+        "delete_instruction" => out(instructions::delete(&dir, &arg::<String>(&args, "id")?)?),
+        "duplicate_instruction" => {
+            out(instructions::duplicate(&dir, &arg::<String>(&args, "id")?)?)
+        }
+        "export_instruction" => out(instructions::export(&dir, &arg::<String>(&args, "id")?)?),
+        "import_instructions" => out(instructions::import(
+            &dir,
+            &arg::<String>(&args, "content")?,
+        )?),
         "list_providers" => out(remote::devices_list_or_empty(
             &dir,
             services.providers.list_providers()?,
@@ -1236,6 +1299,139 @@ pub async fn send_message(
 pub fn stop_generation(services: State<'_, Services>, chat_id: String) -> Result<(), ApiError> {
     services.chats.stop_generation(&chat_id);
     Ok(())
+}
+
+// ----- P31: branches, search, export -----
+
+/// Edits one of your messages: the new wording starts a new branch and the answer is written again.
+#[tauri::command]
+pub async fn edit_message(
+    app: AppHandle,
+    services: State<'_, Services>,
+    chat_id: String,
+    message_id: String,
+    text: String,
+    options: Option<ChatOptions>,
+) -> Result<Message, ApiError> {
+    onyx_core::update::check_not_updating()?;
+    let _reply = onyx_core::update::ReplyGuard::begin();
+    Ok(services
+        .chats
+        .edit_message(
+            &chat_id,
+            &message_id,
+            &text,
+            options.unwrap_or_default(),
+            crate::events::chat_emitter(app),
+        )
+        .await?)
+}
+
+/// Writes another answer to the same question (a new alternative at that spot).
+#[tauri::command]
+pub async fn regenerate_message(
+    app: AppHandle,
+    services: State<'_, Services>,
+    chat_id: String,
+    message_id: String,
+    options: Option<ChatOptions>,
+) -> Result<Message, ApiError> {
+    onyx_core::update::check_not_updating()?;
+    let _reply = onyx_core::update::ReplyGuard::begin();
+    Ok(services
+        .chats
+        .regenerate(
+            &chat_id,
+            &message_id,
+            options.unwrap_or_default(),
+            crate::events::chat_emitter(app),
+        )
+        .await?)
+}
+
+/// Shows another branch of a chat (the one containing the given message). Nothing is deleted.
+#[tauri::command]
+pub fn select_branch(chat_id: String, message_id: String) -> Result<Chat, ApiError> {
+    Ok(chats::select_branch(&app_dir()?, &chat_id, &message_id)?)
+}
+
+/// Searches every chat on this computer.
+#[tauri::command]
+pub fn search_chats(query: String, limit: Option<usize>) -> Result<Vec<SearchHit>, ApiError> {
+    Ok(search::search_chats(
+        &app_dir()?,
+        &query,
+        limit.unwrap_or(50).min(200),
+    )?)
+}
+
+/// A chat as a Markdown file or a print-friendly page (for the PDF).
+#[tauri::command]
+pub fn export_chat(chat_id: String, format: ExportFormat) -> Result<ExportedChat, ApiError> {
+    Ok(chats::export_chat(&app_dir()?, &chat_id, format)?)
+}
+
+#[cfg(not(client_only))]
+/// Asks where to save an exported file and writes it there; returns the saved path, or null when cancelled.
+/// (Phones share the file with the system share sheet from the screen instead.)
+#[tauri::command]
+pub async fn save_export_file(
+    app: AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<Option<String>, ApiError> {
+    use tauri_plugin_dialog::DialogExt;
+    let name = chats::safe_name(&file_name);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(name)
+        .save_file(move |path| {
+            let _ = tx.send(path.and_then(|p| p.into_path().ok()));
+        });
+    let Some(path) = rx.await.unwrap_or(None) else {
+        return Ok(None);
+    };
+    std::fs::write(&path, content.as_bytes()).map_err(OnyxError::from)?;
+    Ok(Some(path.display().to_string()))
+}
+
+// ----- P32: saved instructions -----
+
+/// All saved instructions.
+#[tauri::command]
+pub fn list_instructions() -> Result<Vec<Instruction>, ApiError> {
+    Ok(instructions::list(&app_dir()?)?)
+}
+
+/// Saves an instruction (an empty id makes a new one).
+#[tauri::command]
+pub fn save_instruction(instruction: Instruction) -> Result<Instruction, ApiError> {
+    Ok(instructions::save(&app_dir()?, instruction)?)
+}
+
+/// Deletes an instruction.
+#[tauri::command]
+pub fn delete_instruction(id: String) -> Result<(), ApiError> {
+    Ok(instructions::delete(&app_dir()?, &id)?)
+}
+
+/// Makes a copy of an instruction.
+#[tauri::command]
+pub fn duplicate_instruction(id: String) -> Result<Instruction, ApiError> {
+    Ok(instructions::duplicate(&app_dir()?, &id)?)
+}
+
+/// One instruction as a shareable `.onyx-instructions.json` file.
+#[tauri::command]
+pub fn export_instruction(id: String) -> Result<InstructionExport, ApiError> {
+    Ok(instructions::export(&app_dir()?, &id)?)
+}
+
+/// Adds the instructions in a shared file (checked first; nothing in it is run).
+#[tauri::command]
+pub fn import_instructions(content: String) -> Result<Vec<Instruction>, ApiError> {
+    Ok(instructions::import(&app_dir()?, &content)?)
 }
 
 // ----- cloud providers -----

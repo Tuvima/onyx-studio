@@ -386,6 +386,10 @@ export interface Message {
   /** How long the model thought, in milliseconds. Missing on chats saved before it was recorded. */
   reasoningMs?: number | null;
   createdAt: string;
+  /** The message this one answers or follows (missing on chats saved before branches existed). */
+  parentId?: string | null;
+  /** Ids of every version at this spot, oldest first (only present when there is more than one). */
+  siblings?: string[];
 }
 
 export interface Chat {
@@ -395,7 +399,42 @@ export interface Chat {
   createdAt: string;
   updatedAt: string;
   model: ModelRef;
+  /** The messages on the branch being shown. */
   messages: Message[];
+  /** The saved instruction chosen for this chat, if any. */
+  instructionId?: string | null;
+}
+
+/** One search result across all chats (P31). The match is `before` + `matched` + `after`. */
+export interface SearchHit {
+  chatId: string;
+  chatTitle: string;
+  /** The message to open; null when only the chat's title matched. */
+  messageId: string | null;
+  role: string;
+  before: string;
+  matched: string;
+  after: string;
+  date: string;
+}
+
+export type ExportFormat = "markdown" | "html";
+
+/** A chat (or instruction) turned into a file. */
+export interface ExportedFile {
+  fileName: string;
+  mime: string;
+  content: string;
+}
+
+/** A saved instruction (system prompt) (P32). */
+export interface Instruction {
+  id: string;
+  name: string;
+  text: string;
+  defaultModel?: ModelRef | null;
+  thinking?: "off" | "quick" | "deep" | null;
+  createdAt?: string;
 }
 
 export interface ChatSummary {
