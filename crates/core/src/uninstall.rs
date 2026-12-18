@@ -527,12 +527,13 @@ mod tests {
             },
         );
         assert!(s.f.data.join("chats/a.json").exists());
-        cleanup(
+        cleanup_with(
             &s.f,
             Choices {
                 data: true,
                 ..Default::default()
             },
+            &|_| true,
         );
         assert!(!s.f.data.exists());
     }
@@ -559,6 +560,82 @@ mod tests {
         );
         assert!(f.models.join("R/a.basalt").exists() && f.basalt.join("current.json").exists());
         assert!(!data.join("chats").exists() && !data.join("config").exists());
+    }
+
+    #[test]
+    fn p27_a_basalt_folder_you_picked_keeps_everything_that_is_not_onyxs() {
+        let s = setup();
+        put(&s.f.basalt, "my-notes.txt");
+        put(&s.f.basalt, "Other Tool/tool.exe");
+        put(&s.f.basalt, "0.9.0.unpacking/half.bin");
+        put(&s.f.basalt, "current.json.tmp");
+        put(&s.f.basalt, "0.7.0/onyx-runtime.json");
+        cleanup(
+            &s.f,
+            Choices {
+                basalt: true,
+                ..Default::default()
+            },
+        );
+        assert!(s.f.basalt.join("my-notes.txt").exists());
+        assert!(s.f.basalt.join("Other Tool/tool.exe").exists());
+        for gone in [
+            "current.json",
+            "current.json.tmp",
+            "0.8.0",
+            "0.7.0",
+            "0.9.0.unpacking",
+        ] {
+            assert!(!s.f.basalt.join(gone).exists(), "{gone} should be removed");
+        }
+        assert!(s.f.basalt.exists(), "still holds the user's things");
+    }
+
+    #[test]
+    fn p27_a_data_folder_you_picked_keeps_everything_that_is_not_onyxs() {
+        let s = setup();
+        put(&s.f.data, "my-project/readme.md");
+        put(&s.f.data, "attachments/c/cat.png");
+        put(&s.f.data, "logs/basalt.log");
+        cleanup_with(
+            &s.f,
+            Choices {
+                data: true,
+                ..Default::default()
+            },
+            &|_| false,
+        );
+        assert!(s.f.data.join("my-project/readme.md").exists());
+        for gone in ["config", "chats", "attachments", "logs"] {
+            assert!(!s.f.data.join(gone).exists(), "{gone} should be removed");
+        }
+        // with nothing else inside, the folder itself goes too
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("Mine/data");
+        put(&data, "config/settings.json");
+        let f = Folders {
+            basalt: data.join("b"),
+            models: data.join("m"),
+            data: data.clone(),
+        };
+        cleanup_with(
+            &f,
+            Choices {
+                data: true,
+                ..Default::default()
+            },
+            &|_| false,
+        );
+        assert!(!data.exists());
+    }
+
+    #[test]
+    fn p27_the_standard_data_folder_is_recognised_as_onyxs_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!is_default_data_dir(&tmp.path().join("data")));
+        if let Ok(standard) = crate::paths::legacy_data_dir() {
+            assert!(is_default_data_dir(&standard));
+        }
     }
 
     #[test]
