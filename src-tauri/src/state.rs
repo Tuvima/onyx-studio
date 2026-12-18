@@ -16,3 +16,11 @@ pub struct AppState {
     /// Onyx Studio was started by the operating system (`--hidden`).
     pub started_by_os: bool,
 }
+
+/// Held for the whole run when this program is the host for the data folder (see `onyx_core::servermode`).
+/// `None` when another host (the app or server mode) already holds it.
+#[allow(dead_code)] // kept only so the lock lives as long as the app
+pub struct HostLock(pub Option<onyx_core::servermode::InstanceLock>);
+
+/// The `onyx` command's local control channel, stopped when the app quits.
+pub struct ControlHandle(pub Mutex<Option<onyx_core::control::ControlServer>>);

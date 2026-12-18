@@ -7,8 +7,11 @@ mod commands;
 mod events;
 #[cfg(client_only)]
 mod mobile;
+mod sandbox_scheme;
 #[cfg(not(client_only))]
 mod power_os;
+#[cfg(not(client_only))]
+mod server_mode;
 #[cfg(not(client_only))]
 mod state;
 #[cfg(not(client_only))]
@@ -48,10 +51,61 @@ pub fn run() {
     if let Some(code) = onyx_core::uninstall::run_from_args(&args) {
         std::process::exit(code);
     }
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    // P40: `--server` runs the host with no window. One host per data folder: a second one is refused here,
+    // before anything starts, with a plain message.
+    let server_args = onyx_core::servermode::ServerArgs::parse(&args);
+    let server_lock = if server_args.server {
+        // No data folder: say so plainly and stop (a relative path would put the lock in the wrong place).
+        let Ok(dir) = default_locations().map(|l| l.app) else {
+            server_mode::print_out(onyx_core::servermode::NO_DATA_FOLDER);
+            std::process::exit(1);
+        };
+        match onyx_core::servermode::InstanceLock::acquire(&dir) {
+            Ok(lock) => Some(lock),
+            Err(e) => {
+                server_mode::print_out(&e.to_string());
+                onyx_core::servermode::log_line(
+                    &dir,
+                    &format!("Server mode refused to start: {e}"),
+                );
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    // Linux: the window toolkit still starts in server mode (accepted for 0.6), so without a display say so
+    // plainly instead of crashing inside it.
+    #[cfg(target_os = "linux")]
+    if server_args.server {
+        if let Some(msg) =
+            onyx_core::servermode::display_problem(&|k| std::env::var_os(k), &|p| p.exists())
+        {
+            server_mode::print_out(msg);
+            if let Ok(l) = default_locations() {
+                onyx_core::servermode::log_line(
+                    &l.app,
+                    &format!("Server mode didn't start: {msg}"),
+                );
+            }
+            std::process::exit(1);
+        }
+    }
+    let server_lock = Mutex::new(server_lock);
+    let mut builder = tauri::Builder::default();
+    if !server_args.server {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             power_os::show_main(app)
-        }))
+        }));
+    }
+    let mut context = tauri::generate_context!();
+    if server_args.server {
+        context.config_mut().app.windows.clear();
+    }
+    let app = builder
+        // P42: the Python sandbox's own address and strict policy (the app window never allows eval).
+        .register_asynchronous_uri_scheme_protocol(sandbox_scheme::SCHEME, sandbox_scheme::handle)
+        .on_page_load(sandbox_scheme::on_page_load)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // P18: app updates from GitHub releases (see updates.rs).
@@ -61,8 +115,8 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
-        .setup(|app| {
-            let hidden = std::env::args().any(|a| a == "--hidden");
+        .setup(move |app| {
+            let hidden = std::env::args().any(|a| a == "--hidden") || server_args.server;
             let handle = app.handle().clone();
             let locations = default_locations()?;
             // P27: keep the uninstaller's list of folders current (also for installs from before it existed).
@@ -71,6 +125,24 @@ pub fn run() {
             }
             let bus = EventBus::default();
             app.manage(bus.clone());
+            // P40: the one host for this data folder. The app takes the lock too (without it, because a
+            // server-mode host already has it, this app doesn't start sharing or the control channel).
+            let host_lock = match server_lock.lock().unwrap().take() {
+                Some(l) => Some(l),
+                None => onyx_core::servermode::InstanceLock::acquire(&locations.app).ok(),
+            };
+            let is_host = host_lock.is_some();
+            if !is_host {
+                // Server mode already hosts this data folder: this window says so on the Devices page
+                // (`get_host_elsewhere`) and refuses sharing and device changes there.
+                onyx_core::servermode::log_line(
+                    &locations.app,
+                    "The app opened while server mode hosts this PC; sharing stays with server mode",
+                );
+            }
+            app.manage(state::HostLock(host_lock));
+            app.manage(state::ControlHandle(Mutex::new(None)));
+            let control_bus = bus.clone();
             let downloads = DownloadManager::new(
                 locations.app.clone(),
                 Arc::new(KeyringStore),
@@ -90,6 +162,7 @@ pub fn run() {
                     )
                 }),
             ));
+            chats.sandbox().set_asker(events::sandbox_asker(handle.clone()));
             let hours_dir = locations.app.clone();
             let hours_ok = Arc::new(move || {
                 onyx_core::power::load_power(&hours_dir)
@@ -114,7 +187,33 @@ pub fn run() {
             let share_dir = locations.app.clone();
             let share_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                if remote::get_sharing(&share_dir).unwrap_or(false)
+                if is_host {
+                    // The `onyx` command's local channel (127.0.0.1 only, secret token in the data folder).
+                    match onyx_core::control::ControlServer::start(
+                        &share_dir,
+                        Arc::new(commands::OwnerDispatcher::new(share_handle.clone())),
+                        control_bus,
+                    )
+                    .await
+                    {
+                        Ok(c) => {
+                            *share_handle.state::<state::ControlHandle>().0.lock().unwrap() = Some(c)
+                        }
+                        Err(e) => onyx_core::servermode::log_line(
+                            &share_dir,
+                            &format!("The onyx command's channel didn't start: {e}"),
+                        ),
+                    }
+                }
+                if server_args.server {
+                    if let Err(e) = server_mode::start_hosting(&share_dir, &remote_host, server_args).await {
+                        server_mode::print_out(&format!("Onyx Studio couldn't start sharing: {e}"));
+                        onyx_core::servermode::log_line(&share_dir, &format!("Sharing didn't start: {e}"));
+                        share_handle.exit(1);
+                        return;
+                    }
+                } else if is_host
+                    && remote::get_sharing(&share_dir).unwrap_or(false)
                     && remote_host.start(remote::PORT).await.is_err()
                 {
                     let _ = remote::save_sharing(&share_dir, false);
@@ -150,7 +249,12 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
                 }
             });
-            power_os::setup(app, hidden)?;
+            if server_args.server {
+                power_os::setup_headless(app);
+                server_mode::exit_on_signals(app.handle().clone());
+            } else {
+                power_os::setup(app, hidden)?;
+            }
             if hidden {
                 // Started by the computer: get the AI ready, loading the model only when it is first used.
                 let handle = app.handle().clone();
@@ -271,6 +375,10 @@ pub fn run() {
             commands::stop_generation,
             commands::answer_tool_call,
             commands::pending_tool_calls,
+            commands::sandbox_result,
+            commands::sandbox_input_files,
+            commands::get_sandbox_folder,
+            commands::set_sandbox_folder,
             commands::get_tool_settings,
             commands::get_mcp_summary,
             commands::list_mcp_servers,
@@ -315,6 +423,12 @@ pub fn run() {
             commands::forget_host,
             commands::list_devices,
             commands::remove_device,
+            commands::set_device_manage,
+            commands::get_host_elsewhere,
+            commands::get_server_autostart,
+            commands::set_server_autostart,
+            commands::get_onyx_command,
+            commands::set_onyx_command,
             commands::find_hosts,
             commands::remote_call,
             commands::remote_events,
@@ -326,11 +440,25 @@ pub fn run() {
             updates::get_update_settings,
             updates::save_update_settings,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Onyx Studio");
 
-    app.run(|handle, event| {
+    app.run(move |handle, event| {
+        // Server mode has no window, so nothing closing should end it; only `exit` (a signal) does.
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = &event
+        {
+            if server_args.server {
+                api.prevent_exit();
+            }
+        }
         if let RunEvent::Exit = event {
+            if let Some(c) = handle.try_state::<state::ControlHandle>() {
+                if let Some(server) = c.0.lock().unwrap().take() {
+                    server.stop();
+                }
+            }
             // Stop the AI we started when the app quits.
             if let Some(state) = handle.try_state::<AppState>() {
                 let _ = tauri::async_runtime::block_on(state.server.stop_server());

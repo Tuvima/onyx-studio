@@ -154,6 +154,13 @@ jobs:
         with:
           shared-key: android-store
       - run: pnpm install --frozen-lockfile
+      - name: Cache the bundled Python (Pyodide)
+        uses: actions/cache@v4
+        with:
+          path: public/pyodide
+          key: pyodide-${{ hashFiles('scripts/fetch-pyodide.mjs') }}
+      - name: Fetch the pinned Python for the code sandbox (SHA-256 checked)
+        run: node scripts/fetch-pyodide.mjs
       - name: Unpack the upload key (kept in the runner's temporary folder, deleted at the end)
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -204,6 +211,13 @@ jobs:
         with:
           shared-key: ios-store
       - run: pnpm install --frozen-lockfile
+      - name: Cache the bundled Python (Pyodide)
+        uses: actions/cache@v4
+        with:
+          path: public/pyodide
+          key: pyodide-${{ hashFiles('scripts/fetch-pyodide.mjs') }}
+      - name: Fetch the pinned Python for the code sandbox (SHA-256 checked)
+        run: node scripts/fetch-pyodide.mjs
       # The Xcode project is made here (it needs macOS), as in the pull-request check in mobile.yml.
       - name: Create the Xcode project
         run: pnpm tauri ios init --ci

@@ -22,6 +22,7 @@ import {
 } from "./advanced";
 import { AnswerFormatRow } from "./AnswerFormatRow";
 import { BasaltUpdateAdvanced } from "./BasaltUpdateAdvanced";
+import { ServerModeAdvanced } from "./ServerModeAdvanced";
 import { KeepReady } from "./KeepReady";
 import { MemorySplitBar } from "./MemorySplitBar";
 import { MoreSpeed } from "./MoreSpeed";
@@ -262,6 +263,7 @@ export function GeneralTab() {
               {getTransportMode() === "local" && !isMobile() ? <MoreSpeed settings={current} onChange={update} /> : null}
               {getTransportMode() === "local" && !isMobile() ? <KeepReady /> : null}
               <AnswerFormatRow />
+              {getTransportMode() === "local" && !isMobile() ? <ServerModeAdvanced /> : null}
               <div className="flex flex-wrap items-center gap-4 border-b border-stone-850 px-5 py-3.5">
                 <div className="flex min-w-[220px] flex-[1_1_260px] flex-col gap-0.5">
                   <span className="font-semibold text-stone-50">Sharing on your network</span>

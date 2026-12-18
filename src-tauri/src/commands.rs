@@ -1024,6 +1024,13 @@ pub fn get_power_settings() -> Result<PowerSettings, ApiError> {
 /// Saves the power settings and turns start-with-the-computer on or off.
 #[tauri::command]
 pub fn save_power_settings(app: AppHandle, settings: PowerSettings) -> Result<(), ApiError> {
+    // "Start with the computer" (tray) and "start at sign-in without a window" exclude each other.
+    if power::tray_start_replaces_windowless(
+        &settings,
+        onyx_core::oshooks::server_autostart_status().enabled,
+    ) {
+        onyx_core::oshooks::set_server_autostart(false, &this_program()?)?;
+    }
     power::save_power(&current_locations()?.app, &settings)?;
     crate::power_os::apply_autostart(&app, settings.start_with_os);
     Ok(())
@@ -1074,11 +1081,15 @@ fn app_dir() -> Result<PathBuf, ApiError> {
 }
 
 #[cfg(not(client_only))]
-/// Passes commands from other devices to the same functions the screens use. A paired device can: manage
-/// chats and projects (including deleting them), send messages and stop answers, start/stop the AI, read
-/// status, settings, hardware, catalog and metrics, and download, pause or cancel model downloads. Cloud
-/// models (paid, with this PC's keys) only if the owner turned that on. It cannot install Basalt, delete
-/// downloaded models, move folders, change settings, power or sharing, or touch keys.
+/// Passes commands from other devices to the same functions the screens use. Any paired device can: manage
+/// chats and projects (including deleting them), send messages and stop answers, read status, settings,
+/// hardware, catalog and metrics, start/stop the AI and start, pause or cancel model downloads (what phones could
+/// already do before 0.6). Cloud models (paid, with this PC's keys) only if the owner turned that on.
+/// **Manage this PC (P40):** settings, deleting models, updating or rolling back Basalt, the device list and
+/// speed measurements are for devices the owner marked "Can manage this PC" (off by default). That rule is enforced in `onyx_core::manage` and `RemoteHost` before a command gets here (the lists
+/// there are the one source of truth, and a test below keeps this file in step with them). Never from another
+/// device, even a managing one: install Basalt, move folders, power or sharing, pairing, keys, or the
+/// "Can manage" marks themselves (`manage::HOST_ONLY_COMMANDS`).
 pub struct TauriDispatcher {
     app: AppHandle,
 }
@@ -1094,7 +1105,42 @@ impl TauriDispatcher {
 #[async_trait::async_trait]
 impl Dispatcher for TauriDispatcher {
     async fn call(&self, command: &str, args: Value) -> Result<Value, ApiError> {
-        dispatch(&self.app, command, args).await
+        dispatch(&self.app, remote::Caller::Device, command, args).await
+    }
+}
+
+#[cfg(not(client_only))]
+/// What the owner's own `onyx` command may ask (through the local control channel): everything a managing
+/// device can, plus the things that only work on this PC: marking a device "Can manage this PC" and showing a
+/// pairing code. A paired device never reaches this type; it only goes through `TauriDispatcher`.
+pub struct OwnerDispatcher {
+    app: AppHandle,
+}
+
+#[cfg(not(client_only))]
+impl OwnerDispatcher {
+    pub fn new(app: AppHandle) -> Self {
+        OwnerDispatcher { app }
+    }
+}
+
+#[cfg(not(client_only))]
+#[async_trait::async_trait]
+impl Dispatcher for OwnerDispatcher {
+    async fn call(&self, command: &str, args: Value) -> Result<Value, ApiError> {
+        let services = self.app.state::<Services>();
+        match command {
+            "set_device_manage" => out(services.remote_host.set_device_manage(
+                &arg::<String>(&args, "id")?,
+                arg(&args, "canManage")?,
+            )?),
+            "start_pairing" => out(start_pairing(
+                services,
+                self.app.state::<crate::state::HostLock>(),
+            )?),
+            // The owner, not a device: "Let paired devices use my cloud models" doesn't apply here.
+            _ => dispatch(&self.app, remote::Caller::Owner, command, args).await,
+        }
     }
 }
 
@@ -1115,7 +1161,12 @@ fn out<T: serde::Serialize>(v: T) -> Result<Value, ApiError> {
 
 #[cfg(not(client_only))]
 /// Runs one command for another device. Arguments use the same camelCase names the screens send.
-pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Value, ApiError> {
+pub async fn dispatch(
+    app: &AppHandle,
+    caller: remote::Caller,
+    command: &str,
+    args: Value,
+) -> Result<Value, ApiError> {
     let state = app.state::<AppState>();
     let services = app.state::<Services>();
     let dir = app_dir()?;
@@ -1140,7 +1191,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "delete_chat" => out(services.chats.delete_chat(&arg::<String>(&args, "id")?)?),
         "send_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
-            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            remote::check_send(&dir, &arg::<String>(&args, "chatId")?, caller)?;
             onyx_core::update::check_not_updating()?;
             let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
@@ -1162,7 +1213,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         // P31/P32: branches, search, export and saved instructions (the same functions the screens use).
         "edit_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
-            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            remote::check_send(&dir, &arg::<String>(&args, "chatId")?, caller)?;
             onyx_core::update::check_not_updating()?;
             let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
@@ -1178,7 +1229,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         }
         "regenerate_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
-            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            remote::check_send(&dir, &arg::<String>(&args, "chatId")?, caller)?;
             onyx_core::update::check_not_updating()?;
             let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
@@ -1220,10 +1271,12 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         // P33: a paired phone answers the approval card for a tool call that runs on this PC. It can read the
         // tool settings but never change them (folders are chosen only on this PC).
         "answer_tool_call" => {
-            services.chats.answer_tool_call(
+            // `runner`: the secret of the screen that will run Python if this is "Allow once" on a Python card.
+            services.chats.answer_tool_call_from(
                 &arg::<String>(&args, "chatId")?,
                 &arg::<String>(&args, "callId")?,
                 arg(&args, "decision")?,
+                arg::<Option<String>>(&args, "runner")?.as_deref(),
             )?;
             Ok(Value::Null)
         }
@@ -1232,6 +1285,27 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
             .chats
             .pending_tool_calls(&arg::<String>(&args, "chatId")?)),
         "get_tool_settings" => out(onyx_core::tools::load_tool_settings(&dir)?),
+        // P42: the screen that approved a Python card runs the code (a paired phone runs it on the phone) and
+        // sends back the result; the files of the picked folder are read here, read-only, for that call only.
+        // Both need the secret of the screen that allowed the card: any other device gets "not found".
+        "sandbox_result" => {
+            services.chats.sandbox().complete(
+                &arg::<String>(&args, "chatId")?,
+                &arg::<String>(&args, "callId")?,
+                &arg::<String>(&args, "runner")?,
+                arg(&args, "result")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "sandbox_input_files" => {
+            let (chat_id, call_id) = (arg::<String>(&args, "chatId")?, arg::<String>(&args, "callId")?);
+            let runner = arg::<String>(&args, "runner")?;
+            let sandbox = services.chats.sandbox().clone();
+            out(tokio::task::spawn_blocking(move || sandbox.input_files(&chat_id, &call_id, &runner))
+                .await
+                .map_err(|_| OnyxError::Invalid("Reading the folder stopped unexpectedly.".into()))??)
+        }
+        "get_sandbox_folder" => out(services.chats.sandbox().folder(&arg::<String>(&args, "chatId")?)?),
         // P34/P36: a paired device may read what is on offer and compare models; it cannot manage connections
         // or change the answer format.
         "get_mcp_summary" => out(services.chats.mcp().summary()),
@@ -1240,7 +1314,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
             let options: Option<ChatOptions> = arg(&args, "options")?;
             let other: onyx_core::chats::ModelRef = arg(&args, "other")?;
             // Both models follow the paired-device rule: no cloud model unless the owner allowed it.
-            remote::check_device_compare(&dir, &arg::<String>(&args, "chatId")?, &other)?;
+            remote::check_device_compare(&dir, &arg::<String>(&args, "chatId")?, &other, caller)?;
             onyx_core::update::check_not_updating()?;
             let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
@@ -1254,12 +1328,13 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
                 )
                 .await?)
         }
-        "list_providers" => out(remote::devices_list_or_empty(
+        "list_providers" => out(remote::cloud_list_for(
             &dir,
+            caller,
             services.providers.list_providers()?,
         )?),
         "list_cloud_models" => {
-            if !remote::get_devices_cloud(&dir)? {
+            if !remote::cloud_allowed_for(&dir, caller)? {
                 return out(Vec::<CloudModel>::new());
             }
             out(services
@@ -1267,6 +1342,25 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
                 .list_cloud_models(&arg::<String>(&args, "providerId")?)
                 .await?)
         }
+        // P40 "Manage this PC": reached only by a device the owner marked (the host checks before this point).
+        "save_settings" => out(save_settings(arg(&args, "settings")?)?),
+        "delete_model" => out(delete_model(arg(&args, "id")?, arg(&args, "confirmed")?).await?),
+        "check_basalt_update" => out(check_basalt_update(app.clone()).await?),
+        "update_basalt" => out(update_basalt(app.clone(), arg(&args, "allowUntested")?).await?),
+        "rollback_basalt" => out(rollback_basalt(app.clone()).await?),
+        "list_devices" => out(services.remote_host.list_devices()),
+        "remove_device" => out(services
+            .remote_host
+            .remove_device(&arg::<String>(&args, "id")?)?),
+        "start_bench" => out(start_bench(
+            app.clone(),
+            app.state::<AppState>(),
+            app.state::<Services>(),
+            arg(&args, "submitter")?,
+            arg(&args, "modelId")?,
+        )
+        .await?),
+        "cancel_bench" => out(cancel_bench()?),
         "get_server_status" => out(state.server.status()),
         "get_server_log" => out(state
             .server
@@ -1434,8 +1528,11 @@ pub fn answer_tool_call(
     chat_id: String,
     call_id: String,
     decision: onyx_core::tools::Decision,
+    runner: Option<String>,
 ) -> Result<(), ApiError> {
-    Ok(services.chats.answer_tool_call(&chat_id, &call_id, decision)?)
+    Ok(services
+        .chats
+        .answer_tool_call_from(&chat_id, &call_id, decision, runner.as_deref())?)
 }
 
 #[cfg(not(client_only))]
@@ -1446,6 +1543,56 @@ pub fn pending_tool_calls(
     chat_id: String,
 ) -> Vec<onyx_core::tools::ToolEvent> {
     services.chats.pending_tool_calls(&chat_id)
+}
+
+#[cfg(not(client_only))]
+/// The screen's result for Python code it was asked to run (`onyx://sandbox-run`).
+#[tauri::command]
+pub fn sandbox_result(
+    services: State<'_, Services>,
+    chat_id: String,
+    call_id: String,
+    runner: String,
+    result: onyx_core::sandbox::SandboxResult,
+) -> Result<(), ApiError> {
+    Ok(services.chats.sandbox().complete(&chat_id, &call_id, &runner, result)?)
+}
+
+#[cfg(not(client_only))]
+/// The files of the folder picked for this chat, for a Python run that is waiting (read-only, links skipped).
+#[tauri::command]
+pub async fn sandbox_input_files(
+    services: State<'_, Services>,
+    chat_id: String,
+    call_id: String,
+    runner: String,
+) -> Result<Vec<onyx_core::sandbox::SandboxFile>, ApiError> {
+    let sandbox = services.chats.sandbox().clone();
+    tokio::task::spawn_blocking(move || sandbox.input_files(&chat_id, &call_id, &runner))
+        .await
+        .map_err(|_| OnyxError::Invalid("Reading the folder stopped unexpectedly.".into()))?
+        .map_err(Into::into)
+}
+
+#[cfg(not(client_only))]
+/// The folder Python may read in this chat, if one was picked.
+#[tauri::command]
+pub fn get_sandbox_folder(
+    services: State<'_, Services>,
+    chat_id: String,
+) -> Result<Option<onyx_core::sandbox::SandboxFolderInfo>, ApiError> {
+    Ok(services.chats.sandbox().folder(&chat_id)?)
+}
+
+#[cfg(not(client_only))]
+/// Picks (or with null, clears) the folder Python may read in this chat. PC only.
+#[tauri::command]
+pub fn set_sandbox_folder(
+    services: State<'_, Services>,
+    chat_id: String,
+    path: Option<String>,
+) -> Result<Option<onyx_core::sandbox::SandboxFolderInfo>, ApiError> {
+    Ok(services.chats.sandbox().set_folder(&chat_id, path.as_deref())?)
 }
 
 #[cfg(not(client_only))]
@@ -1846,6 +1993,7 @@ pub fn get_sharing(app: AppHandle) -> Result<SharingStatus, ApiError> {
 /// Turns "Let other devices use this PC" on or off.
 #[tauri::command]
 pub async fn set_sharing(app: AppHandle, enabled: bool) -> Result<SharingStatus, ApiError> {
+    host_guard(app.state::<crate::state::HostLock>().0.is_some())?;
     let services = app.state::<Services>();
     let dir = app_dir()?;
     let was = remote::get_sharing(&dir)?;
@@ -1874,7 +2022,11 @@ pub fn set_devices_cloud(app: AppHandle, allowed: bool) -> Result<SharingStatus,
 #[cfg(not(client_only))]
 /// Starts the 6-digit pairing code (valid 5 minutes) and shows the certificate fingerprint.
 #[tauri::command]
-pub fn start_pairing(services: State<'_, Services>) -> Result<PairingInfo, ApiError> {
+pub fn start_pairing(
+    services: State<'_, Services>,
+    lock: State<'_, crate::state::HostLock>,
+) -> Result<PairingInfo, ApiError> {
+    host_guard(lock.0.is_some())?;
     if services.remote_host.address().is_none() {
         return Err(
             OnyxError::Remote("Turn on \"Let other devices use this PC\" first.".into()).into(),
@@ -1934,8 +2086,128 @@ pub fn list_devices(services: State<'_, Services>) -> Result<Vec<DeviceInfo>, Ap
 #[cfg(not(client_only))]
 /// On the host: unpairs a device at once.
 #[tauri::command]
-pub fn remove_device(services: State<'_, Services>, id: String) -> Result<(), ApiError> {
+pub fn remove_device(
+    services: State<'_, Services>,
+    lock: State<'_, crate::state::HostLock>,
+    id: String,
+) -> Result<(), ApiError> {
+    host_guard(lock.0.is_some())?;
     Ok(services.remote_host.remove_device(&id)?)
+}
+
+#[cfg(not(client_only))]
+/// The plain answer in a window that opened while server mode (`onyx-studio --server`) hosts this PC.
+pub fn server_mode_elsewhere() -> ApiError {
+    ApiError {
+        code: "server-mode-running".into(),
+        message: "Onyx Studio is already running in server mode on this PC (with no window). Sharing and paired devices are managed by that copy, not by this window.".into(),
+        fix: Some("Use the onyx command in a terminal (for example onyx devices list, or onyx pair), or stop server mode and open Onyx Studio again.".into()),
+    }
+}
+
+#[cfg(not(client_only))]
+/// Sharing and the device list belong to the one host of this data folder. A window that isn't it (server mode
+/// holds the lock) must not change them: its copy of the list is not the one in use, so a removed device would
+/// still get in and could even be written back.
+fn host_guard(is_host: bool) -> Result<(), ApiError> {
+    if is_host {
+        Ok(())
+    } else {
+        Err(server_mode_elsewhere())
+    }
+}
+
+#[cfg(not(client_only))]
+/// Whether server mode, not this window, is the host for this PC (the Devices page shows a notice).
+#[tauri::command]
+pub fn get_host_elsewhere(lock: State<'_, crate::state::HostLock>) -> bool {
+    lock.0.is_none()
+}
+
+#[cfg(not(client_only))]
+/// On the host: lets a paired device manage this PC ("Can manage this PC"), or takes that away. Only this PC
+/// can do this; no command a device can send reaches it.
+#[tauri::command]
+pub fn set_device_manage(
+    services: State<'_, Services>,
+    lock: State<'_, crate::state::HostLock>,
+    id: String,
+    can_manage: bool,
+) -> Result<(), ApiError> {
+    host_guard(lock.0.is_some())?;
+    Ok(services.remote_host.set_device_manage(&id, can_manage)?)
+}
+
+#[cfg(not(client_only))]
+fn this_program() -> Result<PathBuf, ApiError> {
+    Ok(std::env::current_exe().map_err(OnyxError::from)?)
+}
+
+#[cfg(not(client_only))]
+/// Settings > Advanced: start with no window when this person signs in (Windows and Linux).
+#[tauri::command]
+pub fn get_server_autostart() -> onyx_core::oshooks::OsSwitch {
+    onyx_core::oshooks::server_autostart_status()
+}
+
+#[cfg(not(client_only))]
+/// Turns "start at sign-in without a window" on or off, for this person only (no administrator rights).
+#[tauri::command]
+pub fn set_server_autostart(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
+    let switch = onyx_core::oshooks::set_server_autostart(enabled, &this_program()?)?;
+    // "Start with the computer" (tray) and this exclude each other: turning this on turns that off.
+    if enabled && switch.enabled {
+        let dir = current_locations()?.app;
+        let (next, changed) = power::for_windowless_start(&power::load_power(&dir)?);
+        if changed {
+            power::save_power(&dir, &next)?;
+            crate::power_os::apply_autostart(&app, false);
+        }
+    }
+    Ok(switch)
+}
+
+#[cfg(not(client_only))]
+/// Settings > Advanced: whether the `onyx` command is on this person's PATH.
+#[tauri::command]
+pub fn get_onyx_command() -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
+    Ok(onyx_core::oshooks::onyx_command_status(&this_program()?))
+}
+
+#[cfg(not(client_only))]
+/// Adds the `onyx` command to this person's PATH (or removes it). No administrator rights.
+#[tauri::command]
+pub fn set_onyx_command(enabled: bool) -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
+    let switch = onyx_core::oshooks::set_onyx_command(enabled, &this_program()?)?;
+    #[cfg(windows)]
+    std::thread::spawn(announce_path_change);
+    Ok(switch)
+}
+
+#[cfg(all(windows, not(client_only)))]
+/// Tells Windows the user's PATH changed, so a terminal opened from now on finds `onyx` without signing out.
+/// Runs on its own thread: a program that doesn't answer can hold the broadcast up for a couple of seconds.
+fn announce_path_change() {
+    use windows::core::w;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    // SAFETY: a broadcast that passes a static, NUL-terminated name; nothing is written back.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(w!("Environment").as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            2000,
+            None,
+        );
+    }
 }
 
 /// Looks for hosts on the local network (3 seconds).
@@ -3009,4 +3281,138 @@ pub async fn save_router(
     }
     onyx_core::router::save_router(&loc.app, &s)?;
     Ok(s)
+}
+
+#[cfg(all(test, not(client_only)))]
+mod manage_tests {
+    use onyx_core::manage::{ADMIN_COMMANDS, DEVICE_COMMANDS, HOST_ONLY_COMMANDS};
+
+    /// The command names a `match command { ... }` answers, read from source text. Handles `"a" | "b" =>` and
+    /// patterns split over lines; panics on any other kind of arm (a binding or a guard before the final `_`),
+    /// which could pass commands no list names.
+    fn arms_in(body: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for line in body.lines() {
+            let Some(t) = line.strip_prefix("        ") else {
+                continue;
+            };
+            if t.starts_with(' ') {
+                continue; // deeper: inside an arm
+            }
+            let pattern = t.split("=>").next().unwrap_or(t).trim();
+            let pattern = pattern.strip_prefix('|').unwrap_or(pattern).trim_start();
+            if pattern.starts_with('"') {
+                // every "..." before the `=>` is a command name
+                let mut rest = pattern;
+                while let Some(open) = rest.find('"') {
+                    let after = &rest[open + 1..];
+                    let close = after.find('"').expect("closing quote");
+                    names.push(after[..close].to_string());
+                    rest = &after[close + 1..];
+                }
+            } else if t.contains("=>") && !t.starts_with('_') && !t.starts_with('/') {
+                let head = t.split("=>").next().unwrap_or_default();
+                assert!(
+                    head.contains('(') || head.contains('.') || head.contains('{'),
+                    "an arm that isn't a plain command name: {t}"
+                );
+            }
+        }
+        names
+    }
+
+    /// The command names `dispatch` answers, read from this file's own source.
+    fn dispatch_arms() -> Vec<String> {
+        let src = include_str!("commands.rs");
+        let start = src.find("pub async fn dispatch(").expect("dispatch");
+        let body = &src[start..];
+        let end = body.find("_ => Err(ApiError {").expect("end of dispatch");
+        arms_in(&body[..end])
+    }
+
+    #[test]
+    fn the_arm_reader_sees_every_name() {
+        let src = "        \"a\" => out(x),\n        \"b\" | \"c\" => {\n            \"inner\" => no,\n        }\n        \"d\"\n        | \"e\" => out(y),\n";
+        assert_eq!(arms_in(src), ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "isn't a plain command name")]
+    fn a_catch_all_arm_is_refused() {
+        arms_in("        \"a\" => out(x),\n        other => out(other),\n");
+    }
+
+    /// A command that another device can reach must be listed as something a device may do or as a "manage"
+    /// command. A new command that is in neither list fails here, so it can never be reachable by accident.
+    #[test]
+    fn every_command_a_device_can_reach_has_a_permission() {
+        let arms = dispatch_arms();
+        assert!(arms.len() > 40, "found {} arms", arms.len());
+        for a in &arms {
+            assert!(
+                DEVICE_COMMANDS.contains(&a.as_str()) || ADMIN_COMMANDS.contains(&a.as_str()),
+                "{a} is in dispatch but not in onyx_core::manage"
+            );
+            assert!(!HOST_ONLY_COMMANDS.contains(&a.as_str()), "{a} must not be reachable by a device");
+        }
+        for c in ADMIN_COMMANDS {
+            assert!(arms.iter().any(|a| a == c), "{c} is listed as manage but dispatch doesn't answer it");
+        }
+    }
+
+    #[test]
+    fn the_owner_only_commands_are_not_in_the_device_dispatch() {
+        let arms = dispatch_arms();
+        for c in ["set_device_manage", "start_pairing", "set_sharing", "set_role"] {
+            assert!(!arms.iter().any(|a| a == c), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_isnt_the_host_says_so_and_changes_nothing() {
+        assert!(super::host_guard(true).is_ok());
+        let e = super::host_guard(false).unwrap_err();
+        assert_eq!(e.code, "server-mode-running");
+        assert!(e.message.contains("server mode"));
+        // every command that changes sharing or the device list checks first
+        let src = include_str!("commands.rs");
+        for f in [
+            "pub async fn set_sharing(",
+            "pub fn start_pairing(",
+            "pub fn remove_device(",
+            "pub fn set_device_manage(",
+        ] {
+            let at = src.find(f).unwrap_or_else(|| panic!("{f}"));
+            let body = &src[at..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            assert!(body.contains("host_guard("), "{f} must check host_guard");
+        }
+    }
+
+    /// The text of `impl Dispatcher for <name>`.
+    fn impl_of(name: &str) -> &'static str {
+        let src = include_str!("commands.rs");
+        let start = src
+            .find(&format!("impl Dispatcher for {name} {{"))
+            .expect("impl");
+        let body = &src[start..];
+        &body[..body.find("\n}\n").expect("end of impl")]
+    }
+
+    /// Paired devices are `Caller::Device` (the cloud-models switch applies); the owner's own `onyx` command is
+    /// `Caller::Owner` (it doesn't). `dispatch` checks the switch only through the caller.
+    #[test]
+    fn devices_and_the_owner_are_told_apart() {
+        let device = impl_of("TauriDispatcher");
+        assert!(device.contains("Caller::Device") && !device.contains("Caller::Owner"));
+        let owner = impl_of("OwnerDispatcher");
+        assert!(owner.contains("Caller::Owner") && !owner.contains("Caller::Device"));
+        let src = include_str!("commands.rs");
+        let start = src.find("pub async fn dispatch(").expect("dispatch");
+        let body = &src[start..];
+        let body = &body[..body.find("_ => Err(ApiError {").expect("end")];
+        assert!(!body.contains("get_devices_cloud("), "check the switch through the caller");
+        assert_eq!(body.matches("remote::check_send(").count(), 3);
+        assert_eq!(body.matches("remote::check_device_compare(").count(), 1);
+    }
 }

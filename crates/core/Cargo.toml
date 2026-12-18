@@ -14,7 +14,7 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "process", "fs", "io-util", "time", "sync"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "process", "fs", "io-util", "time", "sync", "net"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
 sha2 = "0.11.3"
 hex = "0.4.3"
@@ -48,8 +48,10 @@ tokio = { version = "1.54.2", features = ["test-util"] }
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
 
+# The user's own PATH, read and written through the registry (no text round trip that could lose letters).
 # A Job Object keeps the programs of an MCP connection from outliving it (mcp.rs).
 [target."cfg(windows)".dependencies]
+windows-registry = "0.6.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 # Secure store: the OS's own on desktop and iOS (Keychain), the Android Keystore on Android.

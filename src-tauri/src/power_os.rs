@@ -94,6 +94,11 @@ pub fn setup(app: &tauri::App, started_hidden: bool) -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// Server mode: no window and no tray, only the watcher (games, keep-awake while devices are paired).
+pub fn setup_headless(app: &tauri::App) {
+    spawn_watcher(app.handle().clone());
+}
+
 fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "open", "Open Onyx Studio", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Start or stop the AI", true, None::<&str>)?;

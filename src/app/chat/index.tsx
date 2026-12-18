@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
+import { approveHere, forgetApproval, pythonCodeOf } from "../../lib/sandbox/service";
 import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, CompareOutcome, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
@@ -76,7 +77,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   // P33: tools are offered only when something is turned on in Settings > Tools (on the PC that runs the AI).
   const toolSettings = useQuery({ queryKey: ["tool-settings"], queryFn: getToolSettings });
   const ts = toolSettings.data;
-  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)));
+  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || ts.runPython || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)));
   const toolsOnMap = usePrefs((s) => s.toolsOn);
   const setToolsOn = usePrefs((s) => s.setToolsOn);
   const toolsOn = toolsAvailable && !!toolsOnMap[chatId ?? "new"];
@@ -582,8 +583,17 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             onSelectBranch={(id) => void showVersion(id)}
             busy={generating}
             focusId={focusId}
+            chatId={chatId}
             onToolAnswer={(callId, decision) => {
-              if (chatId) void answerToolCall(chatId, callId, decision).catch((e) => setSwitchError(toShownError(e)));
+              if (!chatId) return;
+              // P42: the screen that allows a Python card runs it (a phone runs it on the phone), and only the
+              // code it showed. Its secret goes with the answer, so no other screen runs it instead.
+              const card = stream?.tools.find((t) => t.callId === callId);
+              const runner = card?.name === "run_python" && decision === "once" ? approveHere(chatId, callId, pythonCodeOf(card.arguments)) : undefined;
+              void answerToolCall(chatId, callId, decision, runner).catch((e) => {
+                if (runner) forgetApproval(chatId, callId);
+                setSwitchError(toShownError(e));
+              });
             }}
           />
           {compareColumns ? (

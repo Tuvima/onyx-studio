@@ -1,0 +1,26 @@
+[package]
+name = "onyx-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The onyx command: manage Onyx Studio from a terminal"
+
+[lib]
+name = "onyx_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "onyx"
+path = "src/main.rs"
+
+[dependencies]
+onyx-core = { path = "../core" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+async-trait = "0.1.92"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time"] }
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json"] }
+
+[dev-dependencies]
+tempfile = "3"

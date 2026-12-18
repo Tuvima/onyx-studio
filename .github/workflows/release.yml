@@ -175,6 +175,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Fetch the pinned uv tool for this platform
         run: node scripts/fetch-uv.mjs ${{ matrix.target }}
+      - name: Cache the bundled Python (Pyodide)
+        uses: actions/cache@v4
+        with:
+          path: public/pyodide
+          key: pyodide-${{ hashFiles('scripts/fetch-pyodide.mjs') }}
+      - name: Fetch the pinned Python for the code sandbox (SHA-256 checked)
+        run: node scripts/fetch-pyodide.mjs
+      - name: Build the onyx command-line tool (bundled next to the app)
+        run: node scripts/build-cli.mjs ${{ matrix.target }}
       - name: Check the app-update signing key is set
         # The updater needs the private key to sign each installer; without it the build cannot be updated.
         # bash on every runner: on Windows the default shell is PowerShell, where "$KEY" is not the env var.
@@ -226,7 +235,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create.outputs.id }}
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.cli.conf.json
       - name: Check the Mac app is signed and notarised
         if: ${{ startsWith(matrix.os, 'macos') && env.MAC_SIGNED == 'true' }}
         run: |
@@ -251,7 +260,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          args: --target ${{ matrix.target }} --bundles nsis
+          args: --target ${{ matrix.target }} --bundles nsis --config src-tauri/tauri.cli.conf.json
       - name: Keep the unsigned installer for SignPath
         if: ${{ startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true' }}
         id: unsigned

@@ -32,6 +32,8 @@ export interface MessageListProps {
   focusId?: string | null;
   /** The person's choice on a tool card that is waiting. */
   onToolAnswer?: (callId: string, decision: ToolDecision) => void;
+  /** The open chat (the Python card needs it for its folder choice). */
+  chatId?: string;
 }
 
 type ResultPart = Extract<Part, { kind: "tool-result" }>;
@@ -188,7 +190,7 @@ function AssistantMessage({ message, actions, results, live }: { message: Messag
 }
 
 /** The conversation: messages, the "Switched to …" dividers, and the answer being written. */
-export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer }: MessageListProps) {
+export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer, chatId }: MessageListProps) {
   const { before, trailing } = findSwitchPoints(messages, model);
   const results = toolResults(messages);
   // Cards the live reply already shows (for example ones that are waiting) aren't shown a second time from the saved message.
@@ -286,7 +288,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
               {stream.reasoning ? <Reasoning text={stream.reasoning} secs={stream.thoughtSecs} live={stream.text === "" && !stream.error} /> : null}
               {stream.text ? <Markdown text={stream.text} streaming={!stream.done} /> : null}
               {stream.tools.map((t) => (
-                <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
+                <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} callId={t.callId} chatId={chatId} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
               ))}
               {!stream.error && !stream.text && !stream.reasoning && stream.tools.length === 0 ? <span className="text-text-secondary">Getting started…</span> : null}
               {stream.error ? (
