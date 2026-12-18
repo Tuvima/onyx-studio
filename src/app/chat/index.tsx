@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { answerToolCall, compareMessage, deleteChat, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import { getRouter, answerToolCall, compareMessage, deleteChat, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, CompareOutcome, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -11,6 +11,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { Menu } from "../../components/Menu";
 import { ModelPicker } from "../../components/ModelPicker";
+import { routerAliases } from "../../components/routerModels";
 import { Progress } from "../../components/Progress";
 import { toShownError, type ShownError } from "../../components/toError";
 import { useModelDirectory } from "../../components/useModelDirectory";
@@ -47,6 +48,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
   const localModels = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
+  const router = useQuery({ queryKey: ["router"], queryFn: getRouter, staleTime: 10_000 });
   const providerList = useQuery({ queryKey: ["providers"], queryFn: listProviders });
   const engine = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus, enabled: getTransportMode() === "local" });
 
@@ -359,7 +361,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   async function switchModel(ref: ModelRef) {
     setSwitchError(null);
     let next = ref;
-    if (ref.provider === "local" && ref.model !== "") {
+    // P39: a model the PC keeps ready answers by its name, so switching to it needs no restart.
+    const keptAlias = ref.provider === "local" && routerAliases(router.data).includes(ref.model);
+    if (ref.provider === "local" && ref.model !== "" && !keptAlias) {
       setLoadingModel(directory.describe(ref).name);
       try {
         const status = await startServer(ref.model);

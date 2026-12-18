@@ -3,8 +3,15 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Link2, Search } from "lucide-react";
 import {
+  acceptCommunityWarning,
   cancelDownload,
+  checkModelUpdates,
   deleteModel,
+  getCommunityWarning,
+  getModelUpdates,
+  getTransportMode,
+  onModelUpdates,
+  updateModel,
   getCatalog,
   getFit,
   getHardwareReport,
@@ -24,11 +31,12 @@ import {
 import type { Ability } from "../../lib/api";
 import { Badge, Button, Dialog, EmptyState, ErrorState, cx, formatBytes, toShownError, useDownloads } from "../../components";
 import type { ShownError } from "../../components";
-import { ABILITY_HELP, ABILITY_LABELS, buildRows, matchesSearch, passesQuick, sortRows } from "./modelRows";
+import { ABILITY_HELP, ABILITY_LABELS, buildRows, matchesSearch, passesQuick, sortRows, updateDownloadId } from "./modelRows";
 import type { ModelRow, QuickFilter } from "./modelRows";
 import { ModelDetail, Monogram } from "./ModelDetail";
 import { parentFolder } from "./openFolder";
 import { FoundModels } from "./FoundModels";
+import { COMMUNITY_LABEL, HfSearch } from "./HfSearch";
 
 /** Short fit wording for list rows. */
 const FIT_SHORT = { "fits-gpu": "Full speed", "ram-help": "RAM help", "wont-run": "Won't run" } as const;
@@ -51,6 +59,24 @@ export function ModelsPage() {
   const drives = useQuery({ queryKey: ["drives"], queryFn: listDrives, staleTime: 60_000 });
   const report = useQuery({ queryKey: ["hardware-report"], queryFn: () => getHardwareReport(), staleTime: 60_000 });
   const downloads = useDownloads();
+  // P37: newer versions of downloaded models (checked once a day, and on "Check for new versions").
+  const updates = useQuery({ queryKey: ["model-updates"], queryFn: getModelUpdates, staleTime: 60_000 });
+  const warning = useQuery({ queryKey: ["community-warning"], queryFn: getCommunityWarning });
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let cancelled = false;
+    void onModelUpdates((u) => {
+      qc.setQueryData(["model-updates"], u);
+      void qc.invalidateQueries({ queryKey: ["local-models"] });
+    }).then((unsub) => {
+      if (cancelled) unsub();
+      else off = unsub;
+    });
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, [qc]);
   // The engine's own pick for this PC (no goals): "Best fit for this PC", and the version each model starts on.
   const best = useQuery({ queryKey: ["recommend", []], queryFn: () => recommend([]), staleTime: 60_000 });
   const fitQueries = useQueries({
@@ -77,8 +103,9 @@ export function ModelsPage() {
         sources: sources.data ?? { onyxPicks: true, basaltOfficial: true, community: true, addedByMe: true },
         status: status.data,
         bestId: best.data?.[0]?.modelId ?? null,
+        updates: updates.data?.updates ?? [],
       }),
-    [catalog.data, local.data, downloads, fits, sources.data, status.data, best.data],
+    [catalog.data, local.data, downloads, fits, sources.data, status.data, best.data, updates.data],
   );
 
   const [tab, setTab] = useState<Tab>("discover");
@@ -92,6 +119,8 @@ export function ModelsPage() {
   const [packs, setPacks] = useState<Record<string, string>>({});
   const [error, setError] = useState<ShownError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ModelRow | null>(null);
+  // P37: the first download of a community upload asks once.
+  const [askCommunity, setAskCommunity] = useState<ModelRow | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const mine = (r: ModelRow) => r.local !== null || r.state === "downloading" || r.state === "paused";
@@ -122,6 +151,33 @@ export function ModelsPage() {
 
   const packFor = (r: ModelRow) => packs[r.id] ?? best.data?.find((b) => b.modelId === r.id)?.pack.file ?? r.packFile ?? "";
   const download = useMutation({ mutationFn: (r: ModelRow) => startDownload(r.id, packFor(r)), onSuccess: refresh, onError: fail });
+  const askOrDownload = (r: ModelRow) => (r.source === "community" && warning.data === false ? setAskCommunity(r) : download.mutate(r));
+  const accept = useMutation({
+    mutationFn: async (r: ModelRow) => {
+      await acceptCommunityWarning();
+      await qc.invalidateQueries({ queryKey: ["community-warning"] });
+      await startDownload(r.id, packFor(r));
+    },
+    onSuccess: () => {
+      setAskCommunity(null);
+      refresh();
+    },
+    onError: (e) => {
+      setAskCommunity(null);
+      fail(e);
+    },
+  });
+  const update = useMutation({
+    mutationFn: (r: ModelRow) => updateModel(r.id),
+    onSuccess: (u) => {
+      qc.setQueryData(["model-updates"], u);
+      refresh();
+    },
+    onError: fail,
+  });
+  const recheck = useMutation({ mutationFn: checkModelUpdates, onSuccess: (u) => qc.setQueryData(["model-updates"], u), onError: fail });
+  // Searching Hugging Face, updates and clean-up belong to the PC that holds the models.
+  const hostHere = !phone && getTransportMode() === "local";
   const pause = useMutation({ mutationFn: (r: ModelRow) => pauseDownload(r.download?.id ?? ""), onSuccess: refresh, onError: fail });
   const cancel = useMutation({ mutationFn: (r: ModelRow) => cancelDownload(r.download?.id ?? ""), onSuccess: refresh, onError: fail });
   const startChat = useMutation({
@@ -164,7 +220,9 @@ export function ModelsPage() {
       packFile={packFor(selected)}
       onPack={(file) => setPacks({ ...packs, [selected.id]: file })}
       busy={busy}
-      onDownload={() => download.mutate(selected)}
+      onDownload={() => askOrDownload(selected)}
+      onUpdate={() => update.mutate(selected)}
+      updateDownload={selected.update ? (downloads.find((d) => d.id === updateDownloadId(selected.update as NonNullable<typeof selected.update>)) ?? null) : null}
       onPause={() => pause.mutate(selected)}
       onCancel={() => cancel.mutate(selected)}
       onStartChat={() => startChat.mutate(selected)}
@@ -262,6 +320,20 @@ export function ModelsPage() {
           </div>
         ) : null}
         <FoundModels />
+        {hostHere && tab === "discover" ? <HfSearch query={query} onOpen={(id) => { setPicked(id); setDetailOpen(true); }} /> : null}
+        {hostHere && tab === "mine" ? (
+          <div className="flex items-center gap-3 px-4 pb-2">
+            <Button size="sm" variant="ghost" disabled={recheck.isPending} onClick={() => recheck.mutate()}>
+              {recheck.isPending ? "Checking Hugging Face…" : "Check for new versions"}
+            </Button>
+            {updates.data?.checkedAt ? <span className="text-xs text-text-secondary">Last checked {new Date(updates.data.checkedAt * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" })}. Checked once a day.</span> : null}
+          </div>
+        ) : null}
+        {hostHere && (updates.data?.updates.length ?? 0) > 0 ? (
+          <p role="status" className="mx-4 mb-2 rounded-lg bg-stone-900 p-3 text-stone-50">
+            {updates.data?.updates.length === 1 ? "A new version of 1 model is out." : `New versions of ${updates.data?.updates.length} models are out.`} Open the model and press Update.
+          </p>
+        ) : null}
         {note ? (
           <p role="status" className="mx-4 mb-2 rounded-lg bg-stone-900 p-3 text-text-secondary">
             {note}
@@ -318,6 +390,8 @@ export function ModelsPage() {
                         <span className="truncate font-semibold text-stone-50">{r.name}</span>
                         {r.best ? <Badge tone="ember">Best fit</Badge> : null}
                         {r.local?.adopted ? <Badge tone="neutral">Yours</Badge> : null}
+                        {r.update ? <Badge tone="ember">Update</Badge> : null}
+                        {r.source === "community" ? <Badge tone="warn">Community</Badge> : null}
                       </span>
                       <span className="truncate text-xs text-text-secondary">{r.catalog?.description || r.maker}</span>
                       <span className="flex flex-wrap items-center gap-x-2 text-xs text-text-secondary">
@@ -357,6 +431,24 @@ export function ModelsPage() {
         {detail}
       </div>
 
+      <Dialog
+        open={askCommunity !== null}
+        onClose={() => setAskCommunity(null)}
+        title="This is a community upload"
+        description="This model was shared by someone else on Hugging Face. Onyx Studio hasn't checked it. It will still check that the files arrive complete and match what Hugging Face lists, but it can't tell you what the model does or whether its maker is trustworthy. Only download models from people you trust. You'll only be asked this once."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setAskCommunity(null)}>
+              Not now
+            </Button>
+            <Button variant="primary" disabled={accept.isPending} onClick={() => askCommunity && accept.mutate(askCommunity)}>
+              I understand · Download
+            </Button>
+          </>
+        }
+      >
+        <p className="m-0 text-text-secondary">{askCommunity ? `${askCommunity.name} · ${COMMUNITY_LABEL}` : null}</p>
+      </Dialog>
       <Dialog
         open={confirmDelete !== null}
         onClose={() => setConfirmDelete(null)}

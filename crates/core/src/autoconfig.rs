@@ -438,13 +438,27 @@ pub fn build_config(
     ctx: &ServerContext,
 ) -> Result<Value> {
     validate_advanced(&settings.advanced)?;
+    let entry = build_entry(model, hardware, plan, settings, power, "0");
+    let server = build_server(settings, ctx);
+    Ok(json!({ "version": 2, "models": [Value::Object(entry)], "server": Value::Object(server) }))
+}
+
+/// One model entry of the config, on graphics card `gpu`. P39 writes several of these for the router.
+pub(crate) fn build_entry(
+    model: &ConfigModel,
+    hardware: &HardwareReport,
+    plan: &Plan,
+    settings: &Settings,
+    power: &PowerSettings,
+    gpu: &str,
+) -> Map<String, Value> {
     let simple = &settings.simple;
     let kv = kv_for(simple);
 
     let mut entry = Map::new();
     entry.insert("model".into(), json!(model.path));
     entry.insert("alias".into(), json!(short_alias(&model.id)));
-    entry.insert("gpu".into(), json!("0"));
+    entry.insert("gpu".into(), json!(gpu));
     entry.insert("kv".into(), json!(kv));
     entry.insert(
         "max-context".into(),
@@ -482,7 +496,17 @@ pub fn build_config(
             entry.insert("idle-unload".into(), json!(secs));
         }
     }
+    let mk = model_keys();
+    for (k, v) in &settings.advanced {
+        if mk.contains(k) {
+            entry.insert(k.clone(), v.clone());
+        }
+    }
+    entry
+}
 
+/// The `server` block: where Basalt listens, plus the advanced settings that belong to the server.
+pub(crate) fn build_server(settings: &Settings, ctx: &ServerContext) -> Map<String, Value> {
     let mut server = Map::new();
     server.insert(
         "host".into(),
@@ -496,17 +520,13 @@ pub fn build_config(
     if ctx.started_by_os {
         server.insert("lazy".into(), json!(true));
     }
-
     let (mk, sk) = (model_keys(), server_keys());
     for (k, v) in &settings.advanced {
-        if mk.contains(k) {
-            entry.insert(k.clone(), v.clone());
-        } else if sk.contains(k) {
+        if !mk.contains(k) && sk.contains(k) {
             server.insert(k.clone(), v.clone());
         }
     }
-
-    Ok(json!({ "version": 2, "models": [Value::Object(entry)], "server": Value::Object(server) }))
+    server
 }
 
 /// Everything needed to plan and build.
@@ -530,6 +550,11 @@ pub fn user_mmap_choice(settings: &Settings) -> Option<bool> {
 }
 
 pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
+    plan_for_settings_on(req, "0").await
+}
+
+/// [`plan_for_settings`] for graphics card `gpu` (the router plans each model on its own card).
+pub async fn plan_for_settings_on(req: &ConfigRequest<'_>, gpu: &str) -> Result<(Plan, u64)> {
     let simple = &req.settings.simple;
     let kv = kv_for(simple);
     let first_ctx = requested_context(simple, req.model.max_context);
@@ -539,7 +564,7 @@ pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
         Path::new(&req.model.path),
         kv,
         first_ctx,
-        "0",
+        gpu,
         user_mmap,
         req.env,
     )
@@ -553,7 +578,7 @@ pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
         Path::new(&req.model.path),
         kv,
         ctx,
-        "0",
+        gpu,
         user_mmap,
         req.env,
     )

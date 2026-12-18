@@ -856,3 +856,88 @@ export interface CompareOutcome {
   sequential: boolean;
   note: string | null;
 }
+
+// ---- P37: find and tidy models ----
+
+/** One repository found by "Search Hugging Face" (it holds Basalt model files). */
+export interface HfSearchResult {
+  /** The id the model gets in the Models list. */
+  modelId: string;
+  repo: string;
+  uploader: string;
+  downloads: number | null;
+  likes: number | null;
+  lastModified: string | null;
+  packs: Pack[];
+  /** Not one of Basalt's own or an Onyx pick: "Community upload · not checked by Onyx Studio". */
+  community: boolean;
+}
+
+export type ModelUpdateStatus = "available" | "downloading" | "testing" | "failed";
+
+/** A downloaded model with a newer version on Hugging Face. */
+export interface ModelUpdate {
+  modelId: string;
+  repo: string;
+  firstFile: string;
+  newPack: Pack;
+  detectedAt: number;
+  status: ModelUpdateStatus;
+  message: string | null;
+}
+
+export interface ModelUpdates {
+  checkedAt: number | null;
+  updates: ModelUpdate[];
+}
+
+export type CleanupKind = "unused-model" | "old-basalt" | "partial-download" | "cache";
+
+/** One row of Settings › This computer › Free up space. */
+export interface CleanupItem {
+  id: string;
+  kind: CleanupKind;
+  title: string;
+  detail: string;
+  size: number;
+  /** Unix seconds (models only). */
+  lastUsed: number | null;
+  /** The sentence the confirm shows: exactly what will be deleted. */
+  confirm: string;
+}
+
+// ---- P39: several models at once ----
+
+export interface RouterMember {
+  id: string;
+  name: string;
+  /** The name Basalt reports for it; chats ask for the model by this name. */
+  alias: string;
+  gpu: number;
+}
+
+export interface RouterSleeper {
+  id: string;
+  name: string;
+  alias: string;
+  why: string;
+  parkedInRam: boolean;
+  canRun: boolean;
+}
+
+/** What the memory planner says about the chosen models together. */
+export interface RouterPlan {
+  fitsTogether: boolean;
+  ready: RouterMember[];
+  sleeping: RouterSleeper[];
+  maxLoaded: number;
+  parkMib: number;
+  message: string;
+}
+
+export interface RouterSettings {
+  enabled: boolean;
+  /** Model ids as in the Models list, first = the one the AI starts with. */
+  models: string[];
+  plan: RouterPlan | null;
+}

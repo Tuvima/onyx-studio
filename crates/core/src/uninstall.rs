@@ -63,7 +63,7 @@ pub fn read_ini(file: &Path) -> Result<Folders> {
 }
 
 /// Whether the path itself is a link (symbolic link, or a junction on Windows).
-fn is_link(path: &Path) -> bool {
+pub(crate) fn is_link(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -80,7 +80,7 @@ fn is_link(path: &Path) -> bool {
 
 /// A folder this clean-up is willing to work in: absolute, real (not a link), deep enough not to be a
 /// drive root, and not the user's home folder or one that holds it.
-fn usable_root(dir: &Path) -> bool {
+pub(crate) fn usable_root(dir: &Path) -> bool {
     if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir)) {
         return false;
     }
@@ -100,7 +100,7 @@ fn usable_root(dir: &Path) -> bool {
 }
 
 /// A path from the list that stays inside `root`: plain names only, no folder on the way is a link.
-fn listed_target(root: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn listed_target(root: &Path, rel: &str) -> Option<PathBuf> {
     let r = Path::new(rel);
     if rel.is_empty() || rel.contains('\\') || r.is_absolute() {
         return None;

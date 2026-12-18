@@ -40,6 +40,10 @@ import type {
   BasaltCandidate,
   FoundModel,
   ScanResult,
+  CleanupItem,
+  HfSearchResult,
+  ModelUpdates,
+  RouterSettings,
   LinkInspection,
   LocalModel,
   Metrics,
@@ -112,6 +116,16 @@ const LOCAL_ONLY = new Set([
   "scan_models_folder",
   "adopt_models",
   "check_official_model",
+  // P37/P39: finding, updating and tidying models and choosing which ones stay ready happen on this PC.
+  "search_hf_models",
+  "get_community_warning",
+  "accept_community_warning",
+  "get_model_updates",
+  "check_model_updates",
+  "update_model",
+  "list_cleanup",
+  "remove_cleanup",
+  "save_router",
   // P28: links open on this device; the speed share runs on the PC that owns the graphics card.
   "open_external_url",
   "start_bench",
@@ -2187,4 +2201,130 @@ export async function prepareBenchShare(entry: BenchEntry, notes: string): Promi
     };
   }
   return invoke<BenchShare>("prepare_bench_share", { entry, notes });
+}
+
+// ---- P37: find and tidy models ----
+
+const browserCommunity: HfSearchResult = {
+  modelId: "Tiny-Chat-Basalt",
+  repo: "sample-uploader/Tiny-Chat-Basalt",
+  uploader: "sample-uploader",
+  downloads: 1204,
+  likes: 18,
+  lastModified: "2026-12-01T10:00:00.000Z",
+  packs: [{ file: "Tiny-Chat-NVFP4.basalt", parts: [{ name: "Tiny-Chat-NVFP4.basalt", size: 4_200_000_000, sha256: "a".repeat(64) }], totalSize: 4_200_000_000, quant: "NVFP4" }],
+  community: true,
+};
+let browserWarningAccepted = false;
+
+/** Searches Hugging Face for repositories that hold Basalt model files. Maps to `search_hf_models`. */
+export async function searchHfModels(query: string): Promise<HfSearchResult[]> {
+  if (!isTauri()) {
+    const q = query.trim().toLowerCase();
+    return q === "" || browserCommunity.modelId.toLowerCase().includes(q) ? [browserCommunity] : [];
+  }
+  return invoke<HfSearchResult[]>("search_hf_models", { query });
+}
+
+/** Whether the one-time community warning was accepted. Maps to `get_community_warning`. */
+export async function getCommunityWarning(): Promise<boolean> {
+  if (!isTauri()) return browserWarningAccepted;
+  return invoke<boolean>("get_community_warning");
+}
+
+/** Remembers that the community warning was accepted. Maps to `accept_community_warning`. */
+export async function acceptCommunityWarning(): Promise<void> {
+  if (!isTauri()) {
+    browserWarningAccepted = true;
+    return;
+  }
+  return invoke<void>("accept_community_warning");
+}
+
+let browserUpdates: ModelUpdates = { checkedAt: null, updates: [] };
+
+/** What is known about newer versions of downloaded models (no network). Maps to `get_model_updates`. */
+export async function getModelUpdates(): Promise<ModelUpdates> {
+  if (!isTauri()) return browserUpdates;
+  return invoke<ModelUpdates>("get_model_updates");
+}
+
+/** Looks on Hugging Face now. Maps to `check_model_updates`. */
+export async function checkModelUpdates(): Promise<ModelUpdates> {
+  if (!isTauri()) {
+    browserUpdates = { ...browserUpdates, checkedAt: Math.floor(Date.now() / 1000) };
+    return browserUpdates;
+  }
+  return invoke<ModelUpdates>("check_model_updates");
+}
+
+/** Downloads a model's new version beside the old one; it swaps in by itself once verified and started once. Maps to `update_model`. */
+export async function updateModel(modelId: string): Promise<ModelUpdates> {
+  if (!isTauri()) {
+    browserUpdates = { ...browserUpdates, updates: browserUpdates.updates.map((u) => (u.modelId === modelId ? { ...u, status: "downloading", message: null } : u)) };
+    return browserUpdates;
+  }
+  return invoke<ModelUpdates>("update_model", { modelId });
+}
+
+/** Subscribes to model update changes (`onyx://model-updates`). */
+export async function onModelUpdates(handler: (u: ModelUpdates) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<ModelUpdates>("onyx://model-updates", (event) => handler(event.payload));
+}
+
+let browserCleanup: CleanupItem[] = [
+  { id: "model:Old-Basalt/Old.basalt", kind: "unused-model", title: "Old model", detail: "Not used for 41 days · 6.1 GB", size: 6_100_000_000, lastUsed: 1_760_000_000, confirm: "This permanently deletes Old model (6.1 GB) from E:\\Onyx Models\\Old-Basalt\\Old.basalt. You can download it again later." },
+  { id: "basalt:0.7.0", kind: "old-basalt", title: "Basalt 0.7.0", detail: "An older version of the engine · 2.3 GB", size: 2_300_000_000, lastUsed: null, confirm: "This deletes the old Basalt 0.7.0 folder (2.3 GB). The version you use and the one kept for “Go back” stay." },
+];
+
+/** What "Free up space" can remove. Maps to `list_cleanup`. */
+export async function listCleanup(): Promise<CleanupItem[]> {
+  if (!isTauri()) return [...browserCleanup];
+  return invoke<CleanupItem[]>("list_cleanup");
+}
+
+/** Removes one row after the person confirmed it; returns the bytes freed. Maps to `remove_cleanup`. */
+export async function removeCleanup(id: string, confirmed: boolean): Promise<number> {
+  if (!isTauri()) {
+    const item = browserCleanup.find((i) => i.id === id);
+    if (!confirmed || !item) throw new Error("Confirm what will be deleted first.");
+    browserCleanup = browserCleanup.filter((i) => i.id !== id);
+    return item.size;
+  }
+  return invoke<number>("remove_cleanup", { id, confirmed });
+}
+
+// ---- P39: several models at once ----
+
+let browserRouter: RouterSettings = { enabled: false, models: [], plan: null };
+
+/** The "Keep more than one model ready" choice and the planner's last verdict. Maps to `get_router`. */
+export async function getRouter(): Promise<RouterSettings> {
+  if (!isTauri()) return browserRouter;
+  return invoke<RouterSettings>("get_router");
+}
+
+/** Saves the choice (it applies the next time the AI starts) and asks the memory planner. Maps to `save_router`. */
+export async function saveRouter(enabled: boolean, models: string[]): Promise<RouterSettings> {
+  if (!isTauri()) {
+    const [a, b] = models;
+    browserRouter = {
+      enabled,
+      models,
+      plan:
+        models.length >= 2
+          ? {
+              fitsTogether: false,
+              ready: [{ id: a, name: a, alias: a.toLowerCase(), gpu: 0 }],
+              sleeping: [{ id: b, name: b, alias: b.toLowerCase(), why: `${b} sleeps on the drive and loads when you pick it (a little longer); another model then goes to sleep.`, parkedInRam: false, canRun: true }],
+              maxLoaded: 1,
+              parkMib: 0,
+              message: `Only 1 can stay loaded together (${a}). Two loaded models never share a graphics card, so ${b} sleeps until you pick it.`,
+            }
+          : null,
+    };
+    return browserRouter;
+  }
+  return invoke<RouterSettings>("save_router", { enabled, models });
 }

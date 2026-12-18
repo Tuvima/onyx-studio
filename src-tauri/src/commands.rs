@@ -598,6 +598,8 @@ pub async fn start_download(
         .iter()
         .find(|m| m.id == model_id)
         .ok_or_else(|| OnyxError::NotFound("That model isn't in the list any more.".into()))?;
+    // P37: a community upload needs the one-time warning accepted first (the screen shows it before this call).
+    onyx_core::modelcare::require_community_ack(&loc.app, model.source)?;
     let req = DownloadRequest::from_catalog(model, &pack_file, &loc.models)?;
     Ok(state.downloads.start_download(req).await?)
 }
@@ -774,10 +776,43 @@ pub(crate) async fn start_server_impl(
     started_by_os: bool,
 ) -> Result<ServerStatus, ApiError> {
     let loc = current_locations()?;
+    // P39: with "Keep more than one model ready" on, the AI starts with the chosen models together. Asking for
+    // one specific model that is not among them starts just that one (the default stays one model).
+    let router = onyx_core::router::load_router(&loc.app);
+    let model_id = match (&model_id, router.enabled && router.models.len() >= 2) {
+        (None, true) => router.models.first().cloned(),
+        _ => model_id,
+    };
     let model = resolve_model(&loc, model_id).await?;
+    let (mut extra_models, mut model_name) = (Vec::new(), model.id.clone());
+    if router.enabled && router.models.len() >= 2 {
+        let local = local_models(&loc).await?;
+        let catalog = load_catalog(&loc).await.unwrap_or_default();
+        let members: Vec<(ConfigModel, String)> = router
+            .models
+            .iter()
+            .filter_map(|id| router_member(&local, &catalog, id).ok())
+            .collect();
+        if let Some((_, name)) = members.iter().find(|(m, _)| m.path == model.path) {
+            model_name = name.clone();
+            extra_models = members
+                .into_iter()
+                .filter(|(m, _)| m.path != model.path)
+                .collect();
+        }
+    }
     let hw = hardware_now().await?;
     let settings = autoconfig::load_settings(&loc.app)?;
     let power = power::load_power(&loc.app)?;
+    // The clean-up page offers models that were not started for a month.
+    for path in std::iter::once(&model.path).chain(extra_models.iter().map(|(m, _)| &m.path)) {
+        let p = std::path::Path::new(path);
+        let id = p
+            .strip_prefix(&loc.models)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.clone());
+        onyx_core::modelcare::note_used(&loc.app, &id);
+    }
     let _ = onyx_core::store::save_json(
         &last_model_file(&loc),
         &serde_json::json!({ "id": model.id }),
@@ -801,6 +836,8 @@ pub(crate) async fn start_server_impl(
         started_by_os,
         api_key,
         first_port: 8080,
+        extra_models,
+        model_name,
     };
     let status = server::start_server(&state.server, params).await?;
     watch_first_start(state, &loc.app);
@@ -1235,6 +1272,8 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "get_metrics" => out(get_metrics_impl(&state).await?),
         "list_local_models" => out(local_models(&current_locations()?).await?),
         "get_catalog" => out(load_catalog(&current_locations()?).await?),
+        // P39: a paired device's model picker reads which models the PC keeps ready (it never changes them).
+        "get_router" => out(onyx_core::router::load_router(&dir)),
         "get_settings" => out(autoconfig::load_settings(&dir)?),
         "get_power_settings" => out(power::load_power(&dir)?),
         "get_hardware_report" => out(hardware_now().await?),
@@ -2347,4 +2386,348 @@ pub fn prepare_bench_share(
     notes: String,
 ) -> Result<onyx_core::bench::BenchShare, ApiError> {
     Ok(onyx_core::bench::build_share(&entry, &notes)?)
+}
+
+// ---------- P37: find and tidy models ----------
+
+#[cfg(not(client_only))]
+/// "Search Hugging Face": repositories that hold Basalt model files. Results stay in the list as community uploads.
+#[tauri::command]
+pub async fn search_hf_models(query: String) -> Result<Vec<catalog::HfSearchResult>, ApiError> {
+    Ok(catalog_service(&current_locations()?)?.search_hf(&query).await?)
+}
+
+#[cfg(not(client_only))]
+/// Whether the one-time community warning was already accepted.
+#[tauri::command]
+pub fn get_community_warning() -> Result<bool, ApiError> {
+    Ok(onyx_core::modelcare::community_warning_accepted(
+        &current_locations()?.app,
+    ))
+}
+
+#[cfg(not(client_only))]
+/// Remembers that the community warning was accepted.
+#[tauri::command]
+pub fn accept_community_warning() -> Result<(), ApiError> {
+    Ok(onyx_core::modelcare::accept_community_warning(
+        &current_locations()?.app,
+    )?)
+}
+
+#[cfg(not(client_only))]
+fn emit_model_updates(app: &AppHandle, updates: &onyx_core::modelcare::ModelUpdates) {
+    use tauri::Emitter;
+    let _ = app.emit("onyx://model-updates", updates.clone());
+}
+
+#[cfg(not(client_only))]
+/// What is known about newer versions of the downloaded models (no network).
+#[tauri::command]
+pub fn get_model_updates() -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    Ok(onyx_core::modelcare::load_updates(&current_locations()?.app))
+}
+
+#[cfg(not(client_only))]
+async fn check_models_now(app: &AppHandle) -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    let loc = current_locations()?;
+    let svc = std::sync::Arc::new(catalog_service(&loc)?);
+    let found = onyx_core::modelcare::check_for_updates(&loc.app, &loc.models, |repo| {
+        let svc = svc.clone();
+        async move { svc.fetch_listing(&repo).await.ok() }
+    })
+    .await;
+    emit_model_updates(app, &found);
+    Ok(found)
+}
+
+#[cfg(not(client_only))]
+/// Looks at Hugging Face now for newer versions of the downloaded models (file lists only).
+#[tauri::command]
+pub async fn check_model_updates(
+    app: AppHandle,
+) -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    check_models_now(&app).await
+}
+
+#[cfg(not(client_only))]
+/// The daily check, run beside the Basalt update check (same switch, same once-a-day rhythm).
+pub(crate) async fn daily_model_check(app: &AppHandle) {
+    let Ok(loc) = current_locations() else { return };
+    let state = onyx_core::update::get_update_state(&loc);
+    if state.auto_check && onyx_core::modelcare::check_due(&loc.app, onyx_core::update::now_secs())
+    {
+        let _ = check_models_now(app).await;
+    }
+    finish_ready_updates(app).await;
+}
+
+#[cfg(not(client_only))]
+static FINISHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(client_only))]
+/// Whether the AI is running this model (or keeps it ready), so its files can't be replaced right now.
+async fn model_in_use(state: &AppState, loc: &Locations, model_id: &str) -> bool {
+    use onyx_core::server::ServerState::*;
+    let status = state.server.status();
+    if !matches!(status.state, Starting | Running | Asleep | External) {
+        return false;
+    }
+    let router = onyx_core::router::load_router(&loc.app);
+    if router.enabled {
+        let local = local_models(loc).await.unwrap_or_default();
+        if router.models.iter().any(|m| {
+            local
+                .iter()
+                .any(|l| l.id == *m && l.catalog_id.as_deref() == Some(model_id))
+        }) {
+            return true;
+        }
+    }
+    let alias = status.model.unwrap_or_default().to_lowercase();
+    alias.is_empty() || model_id.to_lowercase().starts_with(&alias)
+}
+
+#[cfg(not(client_only))]
+/// Finishes the updates whose files have arrived beside the old copies: checks them, starts them once, swaps.
+pub(crate) async fn finish_ready_updates(app: &AppHandle) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if FINISHING.swap(true, SeqCst) {
+        return;
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            FINISHING.store(false, SeqCst);
+        }
+    }
+    let _release = Release;
+    let Ok(loc) = current_locations() else { return };
+    let state = app.state::<AppState>();
+    let waiting: Vec<_> = onyx_core::modelcare::load_updates(&loc.app)
+        .updates
+        .into_iter()
+        .filter(|u| {
+            matches!(
+                u.status,
+                onyx_core::modelcare::UpdateStatus::Downloading
+                    | onyx_core::modelcare::UpdateStatus::Testing
+            )
+        })
+        .collect();
+    for u in waiting {
+        let id = onyx_core::download::update_download_id(&u.repo, &u.new_pack.parts[0].name);
+        let done = state
+            .downloads
+            .list_downloads()
+            .iter()
+            .any(|d| d.id == id && d.state == onyx_core::download::DownloadState::Done);
+        if !done {
+            continue;
+        }
+        let in_use = model_in_use(&state, &loc, &u.model_id).await;
+        let Some(basalt_dir) = runtime::get_install_status(&loc.basalt).path else {
+            continue;
+        };
+        let env = runtime::runtime_env(&basalt_dir);
+        let simple = autoconfig::load_settings(&loc.app)
+            .map(|s| s.simple)
+            .unwrap_or_default();
+        let kv = autoconfig::kv_for(&simple);
+        // The start test: Basalt opens the new file and plans its memory for this PC (the AI you are using is
+        // never stopped for it).
+        let test = async |file: &std::path::Path| -> onyx_core::Result<()> {
+            let plan = onyx_core::plan::run_plan_auto(&basalt_dir, file, kv, 8192, "0", None, &env)
+                .await?;
+            if plan.verdict == onyx_core::plan::Verdict::No {
+                return Err(OnyxError::Server(
+                    "It doesn't fit on this PC.".into(),
+                ));
+            }
+            Ok(())
+        };
+        let result =
+            onyx_core::modelcare::finish_update(&loc.app, &loc.models, &u.model_id, in_use, test)
+                .await;
+        if let Err(e) = result {
+            onyx_core::modelcare::mark_failed(&loc.app, &u.model_id, &e.message());
+        }
+        emit_model_updates(app, &onyx_core::modelcare::load_updates(&loc.app));
+    }
+}
+
+#[cfg(not(client_only))]
+/// "Update" on a model: downloads the new version beside the old one. It is swapped in by itself once it was
+/// verified and passed its start test; until then the old copy stays in use.
+#[tauri::command]
+pub async fn update_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    let loc = current_locations()?;
+    let req = onyx_core::modelcare::update_request(&loc.app, &loc.models, &model_id)?;
+    state.downloads.start_download(req).await?;
+    onyx_core::modelcare::mark_downloading(&loc.app, &model_id);
+    let updates = onyx_core::modelcare::load_updates(&loc.app);
+    emit_model_updates(&app, &updates);
+    // Watch it: when the files have arrived, finish. (A restart is covered by the daily loop.)
+    let watcher = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = watcher.state::<AppState>();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let active = st.downloads.list_downloads().into_iter().any(|d| {
+                d.id.starts_with("update:")
+                    && matches!(
+                        d.state,
+                        onyx_core::download::DownloadState::Queued
+                            | onyx_core::download::DownloadState::Downloading
+                            | onyx_core::download::DownloadState::Verifying
+                    )
+            });
+            if !active {
+                break;
+            }
+        }
+        finish_ready_updates(&watcher).await;
+    });
+    Ok(updates)
+}
+
+#[cfg(not(client_only))]
+async fn in_use_ids(state: &AppState, loc: &Locations, local: &[LocalModel]) -> Vec<String> {
+    use onyx_core::server::ServerState::*;
+    let status = state.server.status();
+    let up = matches!(status.state, Starting | Running | Asleep | External);
+    let mut ids = Vec::new();
+    if !up {
+        return ids;
+    }
+    let alias = status.model.unwrap_or_default().to_lowercase();
+    for l in local {
+        let by_alias = alias.is_empty()
+            || l.catalog_id
+                .as_deref()
+                .is_some_and(|c| c.to_lowercase().starts_with(&alias))
+            || l.file.to_lowercase().starts_with(&alias);
+        if by_alias {
+            ids.push(l.id.clone());
+        }
+    }
+    let router = onyx_core::router::load_router(&loc.app);
+    if router.enabled {
+        ids.extend(router.models);
+    }
+    ids
+}
+
+#[cfg(not(client_only))]
+/// Settings › This computer › Free up space: what can be removed, with sizes and last-used dates.
+#[tauri::command]
+pub async fn list_cleanup(
+    state: State<'_, AppState>,
+) -> Result<Vec<onyx_core::modelcare::CleanupItem>, ApiError> {
+    let loc = current_locations()?;
+    let local = local_models(&loc).await?;
+    let catalog = load_catalog(&loc).await.unwrap_or_default();
+    let in_use = in_use_ids(&state, &loc, &local).await;
+    let names = |m: &LocalModel| {
+        m.catalog_id
+            .as_deref()
+            .and_then(|c| catalog.iter().find(|x| x.id == c))
+            .map(|x| x.name.clone())
+            .or_else(|| m.name.clone())
+            .unwrap_or_else(|| m.file.trim_end_matches(".basalt").to_string())
+    };
+    Ok(onyx_core::modelcare::list_cleanup(
+        &loc,
+        &local,
+        &names,
+        &in_use,
+        onyx_core::update::now_secs(),
+    ))
+}
+
+#[cfg(not(client_only))]
+/// Removes one "Free up space" row after the person confirmed it. Returns the bytes freed.
+#[tauri::command]
+pub async fn remove_cleanup(
+    state: State<'_, AppState>,
+    id: String,
+    confirmed: bool,
+) -> Result<u64, ApiError> {
+    let loc = current_locations()?;
+    let local = local_models(&loc).await?;
+    let in_use = in_use_ids(&state, &loc, &local).await;
+    let now = onyx_core::update::now_secs();
+    blocking(move || onyx_core::modelcare::remove_cleanup(&loc, &local, &in_use, &id, confirmed, now))
+        .await?
+        .map_err(Into::into)
+}
+
+// ---------- P39: several models at once ----------
+
+#[cfg(not(client_only))]
+/// The saved "Keep more than one model ready" choice and what the memory planner said about it. Read-only
+/// copies are also available to paired devices (the model picker uses it).
+#[tauri::command]
+pub fn get_router() -> Result<onyx_core::router::RouterSettings, ApiError> {
+    Ok(onyx_core::router::load_router(&current_locations()?.app))
+}
+
+#[cfg(not(client_only))]
+fn router_member(
+    local: &[LocalModel],
+    catalog: &[CatalogModel],
+    id: &str,
+) -> Result<(ConfigModel, String), ApiError> {
+    let l = local.iter().find(|l| l.id == id).ok_or_else(|| {
+        OnyxError::NotFound("One of those models isn't on this PC any more.".into())
+    })?;
+    let entry = l
+        .catalog_id
+        .as_deref()
+        .and_then(|c| catalog.iter().find(|m| m.id == c));
+    let name = entry
+        .map(|e| e.name.clone())
+        .or_else(|| l.name.clone())
+        .unwrap_or_else(|| l.file.trim_end_matches(".basalt").to_string());
+    Ok((ConfigModel::from_local(l, entry), name))
+}
+
+#[cfg(not(client_only))]
+/// Saves the choice of models to keep ready (it takes effect the next time the AI starts) and runs Basalt's
+/// memory planner on them, so the screen can say which fit together and which sleeps.
+#[tauri::command]
+pub async fn save_router(
+    enabled: bool,
+    models: Vec<String>,
+) -> Result<onyx_core::router::RouterSettings, ApiError> {
+    let loc = current_locations()?;
+    let mut s = onyx_core::router::RouterSettings {
+        enabled,
+        models,
+        plan: None,
+    };
+    onyx_core::router::validate_choice(&s)?;
+    if s.models.len() >= 2 {
+        let local = local_models(&loc).await?;
+        let catalog = load_catalog(&loc).await.unwrap_or_default();
+        let members = s
+            .models
+            .iter()
+            .map(|id| router_member(&local, &catalog, id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let settings = autoconfig::load_settings(&loc.app)?;
+        let inputs = ConfigInputs::load(&loc, Some(s.models[0].clone())).await?;
+        let req = ConfigRequest {
+            model: &members[0].0,
+            settings: &settings,
+            ..inputs.request(&settings)
+        };
+        s.plan = Some(onyx_core::router::plan_for_models(&req, &members).await?.0);
+    }
+    onyx_core::router::save_router(&loc.app, &s)?;
+    Ok(s)
 }

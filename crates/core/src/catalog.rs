@@ -267,6 +267,25 @@ pub struct LinkInspection {
     pub message: String,
 }
 
+/// P37: one repository found by "Search Hugging Face": a repository that holds `.basalt` files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfSearchResult {
+    /// The catalog id the model gets once it is in the list (the repository name).
+    pub model_id: String,
+    pub repo: String,
+    pub uploader: String,
+    pub downloads: Option<u64>,
+    pub likes: Option<u64>,
+    pub last_modified: Option<String>,
+    pub packs: Vec<Pack>,
+    /// True when it is not one of Basalt's own or an Onyx pick: "Community upload · not checked by Onyx Studio".
+    pub community: bool,
+}
+
+/// How many repositories a search looks into (each costs one file listing).
+pub const SEARCH_LOOKUPS: usize = 20;
+
 // ---------- pure helpers ----------
 
 /// Maps Basalt's `input` list and context size to abilities. Text is always there.
@@ -816,6 +835,23 @@ pub fn add_model(app_dir: &Path, added: AddedModel) -> Result<()> {
     save_json(&config_dir(app_dir).join("added-models.json"), &all)
 }
 
+/// Repositories that "Search Hugging Face" found (newest first); they stay in the list as community uploads.
+pub fn load_found(app_dir: &Path) -> Vec<String> {
+    load_json(&config_dir(app_dir).join("found-community.json")).unwrap_or_default()
+}
+
+/// Remembers repositories a search found (at most 50, newest first, no repeats).
+pub fn remember_found(app_dir: &Path, repos: &[String]) -> Result<()> {
+    let mut all: Vec<String> = repos.to_vec();
+    for old in load_found(app_dir) {
+        if !all.contains(&old) {
+            all.push(old);
+        }
+    }
+    all.truncate(50);
+    save_json(&config_dir(app_dir).join("found-community.json"), &all)
+}
+
 /// Forgets a model added by link.
 pub fn remove_added(app_dir: &Path, repo: &str) -> Result<()> {
     let mut all = load_added(app_dir)?;
@@ -884,6 +920,72 @@ impl CatalogService {
         let url = format!("{}/api/models?search=Basalt&limit=50", self.hf_base);
         let hits: Vec<Hit> = serde_json::from_slice(&self.hf_get(&url).await?.bytes().await?)?;
         Ok(hits.into_iter().map(|h| h.id).collect())
+    }
+
+    /// P37: searches Hugging Face for repositories that hold `.basalt` files (Hub search, then each hit's file
+    /// listing; only repositories with at least one Basalt pack are returned). Results are remembered, so they
+    /// can be downloaded from the Models list like any other model.
+    pub async fn search_hf(&self, query: &str) -> Result<Vec<HfSearchResult>> {
+        let query = query.trim();
+        if query.chars().count() > 100 || query.chars().any(|c| c.is_control()) {
+            return Err(OnyxError::Invalid("That search is too long.".into()));
+        }
+        // "Basalt" is always part of the search: that is how model makers name Basalt packs.
+        let terms = if query.to_ascii_lowercase().contains("basalt") {
+            query.to_string()
+        } else {
+            format!("{query} basalt").trim().to_string()
+        };
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/api/models", self.hf_base),
+            &[
+                ("search", terms.as_str()),
+                ("limit", "40"),
+                ("sort", "downloads"),
+                ("direction", "-1"),
+            ],
+        )
+        .map_err(|_| OnyxError::Invalid("That search can't be used.".into()))?;
+        let bytes = self.hf_get(url.as_str()).await?.bytes().await?;
+        let hits = crate::hf::parse_search_results(&bytes)?;
+
+        let official: Vec<String> = self
+            .basalt_models()
+            .iter()
+            .filter_map(|m| m.pack.as_deref().and_then(repo_of_pack_url))
+            .collect();
+        let cache_path = config_dir(&self.app_dir).join("hf-cache.json");
+        let mut cache: HfCache = load_json(&cache_path).unwrap_or_default();
+        let mut out = Vec::new();
+        for hit in hits.into_iter().take(SEARCH_LOOKUPS) {
+            let Some(files) = self.listing_cached(&mut cache, &hit.repo).await else {
+                continue;
+            };
+            let packs = group_packs(&basalt_files(&files));
+            if packs.is_empty() {
+                continue;
+            }
+            out.push(HfSearchResult {
+                model_id: hit.repo.rsplit('/').next().unwrap_or(&hit.repo).to_string(),
+                community: !official.contains(&hit.repo),
+                repo: hit.repo,
+                uploader: hit.uploader,
+                downloads: hit.downloads,
+                likes: hit.likes,
+                last_modified: hit.last_modified,
+                packs,
+            });
+        }
+        let _ = save_json(&cache_path, &cache);
+        let found: Vec<String> = out
+            .iter()
+            .filter(|r| r.community)
+            .map(|r| r.repo.clone())
+            .collect();
+        if !found.is_empty() {
+            remember_found(&self.app_dir, &found)?;
+        }
+        Ok(out)
     }
 
     /// The Basalt model list: the installed copy, else the embedded one.
@@ -996,6 +1098,26 @@ impl CatalogService {
                         listings.insert(repo.clone(), b);
                         community_repos.push(repo);
                     }
+                }
+            }
+        }
+        // P37: repositories the person found with "Search Hugging Face" stay in the list as community uploads,
+        // even when the Community source is switched off (they asked for them by name).
+        let mut sources = sources;
+        let official: Vec<String> = basalt
+            .iter()
+            .filter_map(|m| m.pack.as_deref().and_then(repo_of_pack_url))
+            .collect();
+        for repo in load_found(&self.app_dir) {
+            if official.contains(&repo) || community_repos.contains(&repo) {
+                continue;
+            }
+            if let Some(files) = self.listing_cached(&mut cache, &repo).await {
+                let b = basalt_files(&files);
+                if !b.is_empty() {
+                    listings.insert(repo.clone(), b);
+                    community_repos.push(repo);
+                    sources.community = true;
                 }
             }
         }
@@ -1502,5 +1624,61 @@ mod tests {
         // Second call: the Qwen4 listing is cached (expect(1) above would fail otherwise).
         let second = svc.get_catalog().await.unwrap();
         assert_eq!(first.len(), second.len());
+    }
+    #[tokio::test]
+    async fn p37_search_keeps_only_repositories_with_basalt_files_and_shows_them_as_community() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/models"))
+            .and(query_param("search", "tiny basalt"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"[{"id":"alice/Tiny-Basalt","downloads":5,"likes":1},
+                    {"id":"bob/Only-GGUF","downloads":9},
+                    {"id":"carol/Locked","gated":"auto"}]"#,
+            ))
+            .mount(&server)
+            .await;
+        let basalt_tree = r#"[{"type":"file","path":"Tiny-NVFP4.basalt","size":1000,
+            "lfs":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]"#;
+        let gguf_tree = r#"[{"type":"file","path":"x.gguf","size":10}]"#;
+        Mock::given(method("GET"))
+            .and(path("/api/models/alice/Tiny-Basalt/tree/main"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(basalt_tree))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/models/bob/Only-GGUF/tree/main"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(gguf_tree))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&server, dir.path()).await;
+        let found = svc.search_hf("tiny").await.unwrap();
+        assert_eq!(found.len(), 1);
+        let r = &found[0];
+        assert_eq!((r.repo.as_str(), r.uploader.as_str()), ("alice/Tiny-Basalt", "alice"));
+        assert!(r.community);
+        assert_eq!(r.packs[0].parts[0].size, 1000);
+        // It is remembered, so the Models list can download it like any other model.
+        assert_eq!(load_found(dir.path()), vec!["alice/Tiny-Basalt"]);
+        let hidden = Sources {
+            community: false,
+            ..Sources::default()
+        };
+        set_sources(dir.path(), &hidden).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/catalog.json"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/models/jesdga/Qwen4-35B-A3B-Basalt/tree/main"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(TREE))
+            .mount(&server)
+            .await;
+        let cat = svc.get_catalog().await.unwrap();
+        let m = cat.iter().find(|m| m.repo == "alice/Tiny-Basalt").unwrap();
+        assert_eq!(m.source, Source::Community);
+        assert!(svc.search_hf(&"x".repeat(101)).await.is_err());
     }
 }

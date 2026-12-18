@@ -6,6 +6,7 @@ import {
   addModelLink,
   getFit,
   getHardwareReport,
+  getRouter,
   inspectLink,
   listCloudModels,
   listDownloads,
@@ -24,6 +25,7 @@ import { ErrorState } from "./ErrorState";
 import { cx } from "./cx";
 import { formatBytes } from "./format";
 import { providerName, useModelDirectory } from "./useModelDirectory";
+import { routerStatusOf } from "./routerModels";
 import { toShownError } from "./toError";
 
 type Tab = "pc" | "get" | "cloud";
@@ -199,6 +201,7 @@ function Row({ name, note, selected, tag, action, onClick }: { name: string; not
 function OnThisPc({ value, onPick }: { value: ModelRef | null; onPick: (r: ModelRef) => void }) {
   const local = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
+  const router = useQuery({ queryKey: ["router"], queryFn: getRouter, staleTime: 10_000 });
   const { catalog } = useModelDirectory();
 
   if (local.isError) return <ErrorState message={toShownError(local.error).message} fixLabel="Try again" onFix={() => void local.refetch()} />;
@@ -213,6 +216,22 @@ function OnThisPc({ value, onPick }: { value: ModelRef | null; onPick: (r: Model
           const entry = catalog.find((c) => c.id === m.catalogId);
           const name = entry?.name ?? m.file;
           const loaded = alias !== "" && !!entry && entry.id.toLowerCase().startsWith(alias);
+          // P39: with several models kept ready, picking one switches at once (no restart): Basalt's router answers
+          // for the model by name and wakes it if it sleeps.
+          const kept = routerStatusOf(router.data, m, server.data?.state === "running" || server.data?.state === "asleep");
+          if (kept) {
+            const here = !!value && value.provider === "local" && (value.model === kept.alias || (kept.ready && value.model === "" && loaded));
+            return (
+              <Row
+                key={m.id}
+                name={name}
+                note={kept.ready ? "Ready now · switches at once" : "Sleeping · wakes when you pick it"}
+                selected={here}
+                tag={<span className={cx("text-xs font-semibold", kept.ready ? "text-ember-400" : "text-text-secondary")}>{kept.ready ? "Ready" : "Wakes when picked"}</span>}
+                onClick={() => onPick(localModel(kept.alias))}
+              />
+            );
+          }
           const selected = !!value && value.provider === "local" && (value.model === m.id || value.model === m.catalogId || (loaded && (value.model === "" || value.model.toLowerCase() === alias)));
           return (
             <Row
@@ -263,6 +282,7 @@ function GetModels() {
     };
   }, [queryClient]);
 
+  const navigate = useNavigate();
   const have = new Set((local.data ?? []).map((m) => m.catalogId).filter(Boolean));
   const q = search.trim().toLowerCase();
   const isLink = HF_LINK.test(search.trim());
@@ -336,7 +356,12 @@ function GetModels() {
                   ) : null
                 }
                 action={
-                  dl ? null : (
+                  dl ? null : m.source === "community" ? (
+                    // Community uploads are reviewed (and the one-time warning is shown) on the Models screen.
+                    <Button variant="ghost" size="sm" aria-label={`Review ${m.name} in Models`} onClick={() => void navigate("/models")}>
+                      Review
+                    </Button>
+                  ) : (
                     <Button variant="primary" iconOnly className="size-[34px] min-h-0 px-0" aria-label={`Download ${m.name}`} disabled={fit?.badge === "wont-run" || start.isPending} onClick={() => start.mutate(m)}>
                       <Download size={16} aria-hidden="true" />
                     </Button>
