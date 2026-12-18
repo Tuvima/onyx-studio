@@ -31,6 +31,35 @@ import {
   listDrives,
   onProgress,
   runDoctor,
+  addProjectFile,
+  connectProvider,
+  deleteChat,
+  deleteProject,
+  disconnectProvider,
+  findHosts,
+  forgetHost,
+  getChat,
+  getPairedHost,
+  getRole,
+  getSharing,
+  listChats,
+  listCloudModels,
+  listDevices,
+  listProjects,
+  listProviders,
+  localModel,
+  onChat,
+  pairWithHost,
+  removeProjectFile,
+  saveChat,
+  saveProject,
+  sendMessage,
+  setRole,
+  setSharing,
+  startPairing,
+  stopGeneration,
+  titleFromMessage,
+  type ChatEvent,
 } from "./index";
 
 describe("Onyx API browser mocks (reference machine)", () => {
@@ -141,3 +170,63 @@ describe("Onyx API browser mocks: models, downloads, server (reference values)",
     expect(m.expertsSpilled).toBe(4897);
   });
 });
+
+describe("Onyx API chats, providers and devices (browser preview)", () => {
+  it("keeps projects with files and removes them cleanly", async () => {
+    const p = await saveProject({ id: "", name: "Taxes", instructions: "Be formal", files: [], defaultModel: null, createdAt: "" });
+    expect(p.id).not.toBe("");
+    expect((await addProjectFile(p.id, "notes.txt", "aGk=")).files[0].name).toBe("notes.txt");
+    expect((await removeProjectFile(p.id, "notes.txt")).files).toHaveLength(0);
+    expect(await listProjects()).toHaveLength(1);
+    await deleteProject(p.id);
+    expect(await listProjects()).toHaveLength(0);
+  });
+
+  it("streams an answer, titles the chat from the first six words and lists newest first", async () => {
+    const chat = await saveChat({ id: "", title: "", projectId: null, createdAt: "", updatedAt: "", model: localModel("qwen4"), messages: [] });
+    const events: ChatEvent[] = [];
+    const off = await onChat((e) => events.push(e));
+    const answer = await sendMessage(chat.id, [{ kind: "text", text: "Tell me a story about a brave little toaster" }], { reasoningEffort: "high" });
+    off();
+    expect(events.at(-1)?.done).toBe(true);
+    expect(events.map((e) => e.delta).join("")).toBe(answer.parts[0].kind === "text" ? answer.parts[0].text.replace(/ $/, "") + " " : "");
+    const saved = await getChat(chat.id);
+    expect(saved.title).toBe("Tell me a story about a");
+    expect(saved.messages).toHaveLength(2);
+    expect((await listChats())[0].id).toBe(chat.id);
+    await stopGeneration(chat.id);
+    await deleteChat(chat.id);
+    await expect(getChat(chat.id)).rejects.toThrow();
+    expect(titleFromMessage("   ")).toBe("New chat");
+  });
+
+  it("connects a cloud provider without ever showing the key, and labels models paid", async () => {
+    await expect(connectProvider("openai", "  ")).rejects.toThrow();
+    const conn = await connectProvider("openai", "sk-test");
+    expect(JSON.stringify(conn)).not.toContain("sk-test");
+    expect((await listProviders())[0].id).toBe("openai");
+    const models = await listCloudModels("openai");
+    expect(models[0].paid).toBe(true);
+    await disconnectProvider("openai");
+    expect(await listProviders()).toHaveLength(0);
+  });
+
+  it("walks through sharing, pairing and the client's host", async () => {
+    expect(await getRole()).toBe("host");
+    await setRole("client");
+    expect(await getRole()).toBe("client");
+    await expect(startPairing()).rejects.toThrow();
+    expect((await setSharing(true)).port).toBe(47600);
+    expect((await getSharing()).enabled).toBe(true);
+    expect((await startPairing()).code).toHaveLength(6);
+    expect(await listDevices()).toHaveLength(0);
+    await expect(pairWithHost("192.168.1.20", "12", "Phone")).rejects.toThrow();
+    const host = await pairWithHost("192.168.1.20", "482913", "Phone");
+    expect(host.address).toBe("192.168.1.20:47600");
+    expect((await getPairedHost())?.hostName).toBe("Desktop PC");
+    await forgetHost();
+    expect(await getPairedHost()).toBeNull();
+    expect((await findHosts())[0].address).toContain(":47600");
+  });
+});
+

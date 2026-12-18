@@ -312,3 +312,155 @@ export interface Metrics {
   contextCapacity: number;
   state: string;
 }
+
+// ---- P10: chats and projects ----
+
+/** Where a model runs: `local`, `openai`, `anthropic`, `gemini`, `openrouter` or `compat:<id>`. */
+export interface ModelRef {
+  provider: string;
+  model: string;
+}
+
+export type MessageRole = "user" | "assistant" | "system";
+
+export type Part =
+  | { kind: "text"; text: string }
+  | { kind: "image"; file: string; mime: string }
+  | { kind: "document"; file: string; name: string; mime: string };
+
+/** A part the screen sends; pictures and documents carry their bytes as base64. */
+export type IncomingPart =
+  | { kind: "text"; text: string }
+  | { kind: "image"; name: string; mime: string; data: string }
+  | { kind: "document"; name: string; mime: string; data: string };
+
+export interface MessageStats {
+  tokens: number;
+  tokS: number;
+  ttftS: number;
+}
+
+export interface Message {
+  id: string;
+  role: MessageRole;
+  parts: Part[];
+  model: ModelRef | null;
+  stats: MessageStats | null;
+  reasoning: string | null;
+  createdAt: string;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  projectId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  model: ModelRef;
+  messages: Message[];
+}
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  projectId: string | null;
+  updatedAt: string;
+  model: ModelRef;
+}
+
+export interface ProjectFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  instructions: string;
+  files: ProjectFile[];
+  defaultModel: ModelRef | null;
+  createdAt: string;
+}
+
+export interface ChatOptions {
+  reasoningEffort?: string | null;
+  temperature?: number | null;
+}
+
+/** Sent as `onyx://chat` while an answer is written (batched, at most every 50 ms). */
+export interface ChatEvent {
+  chatId: string;
+  messageId: string;
+  delta: string;
+  reasoningDelta: string;
+  done: boolean;
+  stats: MessageStats | null;
+  error: ApiErrorShape | null;
+}
+
+export interface ApiErrorShape {
+  code: string;
+  message: string;
+  fix: string | null;
+}
+
+// ---- P15: cloud providers ----
+
+export type ProviderKind = "openai" | "anthropic" | "gemini" | "openrouter" | "compat";
+
+export interface ProviderConnection {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  baseUrl: string | null;
+  connected: boolean;
+}
+
+/** Always paid and always sends data off this PC. */
+export interface CloudModel {
+  id: string;
+  name: string;
+  readsImages: boolean;
+  paid: boolean;
+  provider: string;
+}
+
+// ---- P14: this PC and other devices ----
+
+export interface SharingStatus {
+  enabled: boolean;
+  port: number | null;
+  devices: number;
+  /** The AI was running when sharing changed: restart it so it picks up the sharing key. */
+  restartAi: boolean;
+}
+
+export interface PairingInfo {
+  code: string;
+  expiresInSecs: number;
+  fingerprint: string;
+}
+
+export interface PairedHost {
+  address: string;
+  fingerprint: string;
+  hostName: string;
+  deviceName: string;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  /** Seconds since 1970. */
+  createdAt: number;
+  lastSeen: number;
+}
+
+export interface FoundHost {
+  name: string;
+  /** `ip:port`, ready for `pairWithHost`. */
+  address: string;
+}
+
+export type TransportMode = "local" | "remote";

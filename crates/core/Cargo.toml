@@ -27,12 +27,22 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 regex = "1.13.2"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+tokio-util = "0.7.20"
+async-trait = "0.1.92"
+base64 = "0.23.1"
+rand = "0.10.5"
+axum = "0.8.9"
+axum-server = { version = "0.9.2", features = ["tls-rustls"] }
+rcgen = "0.14.12"
+mdns-sd = "0.23.0"
+rustls = "0.23.49"
 
 [dev-dependencies]
 jsonschema = { version = "0.66.1", default-features = false }
 minisign = "0.11.0"
 tempfile = "3"
 wiremock = "0.6.5"
+tokio = { version = "1.54.2", features = ["test-util"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

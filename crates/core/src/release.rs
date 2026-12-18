@@ -15,7 +15,8 @@ pub const BASALT_PUBLIC_KEY: &str = "RWRhA2IaIZdjqpYwsI09d0kn79OedZqql6BE0BIpxuM
 /// GitHub API address of Basalt's latest release.
 pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/jesdga95/basalt/releases/latest";
 /// Direct download base for the latest release (no API rate limit).
-pub const LATEST_DOWNLOAD_BASE: &str = "https://github.com/jesdga95/basalt/releases/latest/download";
+pub const LATEST_DOWNLOAD_BASE: &str =
+    "https://github.com/jesdga95/basalt/releases/latest/download";
 /// Download base for a tagged release; asset names are appended.
 pub const TAG_DOWNLOAD_BASE: &str = "https://github.com/jesdga95/basalt/releases/download";
 
@@ -58,7 +59,13 @@ pub struct Release {
 
 /// `windows-x64`, `linux-x64`, `linux-arm64` or `windows-arm64`.
 pub fn platform_key() -> String {
-    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
@@ -73,14 +80,24 @@ pub fn verify_manifest(json_bytes: &[u8], sig_text: &str) -> Result<Manifest> {
 }
 
 /// Same as [`verify_manifest`] with an explicit public key (used by tests).
-pub fn verify_manifest_with_key(json_bytes: &[u8], sig_text: &str, public_key: &str) -> Result<Manifest> {
+pub fn verify_manifest_with_key(
+    json_bytes: &[u8],
+    sig_text: &str,
+    public_key: &str,
+) -> Result<Manifest> {
     let bad = |m: &str| OnyxError::BadRelease(m.to_string());
-    let key = minisign_verify::PublicKey::from_base64(public_key).map_err(|_| bad("the built-in signing key is invalid"))?;
-    let sig = minisign_verify::Signature::decode(sig_text).map_err(|_| bad("the signature file is unreadable"))?;
-    key.verify(json_bytes, &sig, false).map_err(|_| bad("the signature does not match"))?;
-    let manifest: Manifest = serde_json::from_slice(json_bytes).map_err(|_| bad("the release list is unreadable"))?;
+    let key = minisign_verify::PublicKey::from_base64(public_key)
+        .map_err(|_| bad("the built-in signing key is invalid"))?;
+    let sig = minisign_verify::Signature::decode(sig_text)
+        .map_err(|_| bad("the signature file is unreadable"))?;
+    key.verify(json_bytes, &sig, false)
+        .map_err(|_| bad("the signature does not match"))?;
+    let manifest: Manifest =
+        serde_json::from_slice(json_bytes).map_err(|_| bad("the release list is unreadable"))?;
     if manifest.schema != 1 {
-        return Err(bad("this release uses a newer format than this Onyx Studio understands"));
+        return Err(bad(
+            "this release uses a newer format than this Onyx Studio understands",
+        ));
     }
     Ok(manifest)
 }
@@ -107,7 +124,14 @@ pub(crate) fn http_client() -> Result<reqwest::Client> {
 /// and falls back to the GitHub API.
 pub async fn fetch_latest_release() -> Result<Release> {
     let client = http_client()?;
-    match fetch_release_direct(&client, LATEST_DOWNLOAD_BASE, TAG_DOWNLOAD_BASE, BASALT_PUBLIC_KEY).await {
+    match fetch_release_direct(
+        &client,
+        LATEST_DOWNLOAD_BASE,
+        TAG_DOWNLOAD_BASE,
+        BASALT_PUBLIC_KEY,
+    )
+    .await
+    {
         Ok(r) => Ok(r),
         Err(OnyxError::BadRelease(e)) => Err(OnyxError::BadRelease(e)),
         Err(_) => fetch_release_from(&client, LATEST_RELEASE_URL, BASALT_PUBLIC_KEY).await,
@@ -122,26 +146,71 @@ pub async fn fetch_release_direct(
     tag_base: &str,
     public_key: &str,
 ) -> Result<Release> {
-    let json = client.get(format!("{latest_base}/release.json")).send().await?.error_for_status()?.bytes().await?;
-    let sig = client.get(format!("{latest_base}/release.json.minisig")).send().await?.error_for_status()?.text().await?;
+    let json = client
+        .get(format!("{latest_base}/release.json"))
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let sig = client
+        .get(format!("{latest_base}/release.json.minisig"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let manifest = verify_manifest_with_key(&json, &sig, public_key)?;
     let urls = manifest
         .assets
         .iter()
-        .map(|a| (a.name.clone(), format!("{tag_base}/{}/{}", manifest.tag, a.name)))
+        .map(|a| {
+            (
+                a.name.clone(),
+                format!("{tag_base}/{}/{}", manifest.tag, a.name),
+            )
+        })
         .collect();
     Ok(Release { manifest, urls })
 }
 
 /// Reads a GitHub-style release document at `api_url` and verifies it with `public_key`.
-pub async fn fetch_release_from(client: &reqwest::Client, api_url: &str, public_key: &str) -> Result<Release> {
-    let gh: GhRelease = client.get(api_url).send().await?.error_for_status()?.json().await?;
-    let urls: HashMap<String, String> = gh.assets.into_iter().map(|a| (a.name, a.browser_download_url)).collect();
+pub async fn fetch_release_from(
+    client: &reqwest::Client,
+    api_url: &str,
+    public_key: &str,
+) -> Result<Release> {
+    let gh: GhRelease = client
+        .get(api_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let urls: HashMap<String, String> = gh
+        .assets
+        .into_iter()
+        .map(|a| (a.name, a.browser_download_url))
+        .collect();
     let find = |name: &str| {
-        urls.get(name).cloned().ok_or_else(|| OnyxError::BadRelease(format!("the release has no {name}")))
+        urls.get(name)
+            .cloned()
+            .ok_or_else(|| OnyxError::BadRelease(format!("the release has no {name}")))
     };
-    let json = client.get(find("release.json")?).send().await?.error_for_status()?.bytes().await?;
-    let sig = client.get(find("release.json.minisig")?).send().await?.error_for_status()?.text().await?;
+    let json = client
+        .get(find("release.json")?)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let sig = client
+        .get(find("release.json.minisig")?)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let manifest = verify_manifest_with_key(&json, &sig, public_key)?;
     Ok(Release { manifest, urls })
 }
@@ -155,7 +224,17 @@ pub async fn download_asset(
     expected_sha256: &str,
     progress: ProgressFn<'_>,
 ) -> Result<()> {
-    download_with(&http_client()?, url, dest, expected_size, expected_sha256, progress, "download", "Downloading").await
+    download_with(
+        &http_client()?,
+        url,
+        dest,
+        expected_size,
+        expected_sha256,
+        progress,
+        "download",
+        "Downloading",
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,7 +288,17 @@ pub(crate) async fn download_with(
         if have > 0 && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             // The partial file is unusable: start again.
             let _ = tokio::fs::remove_file(&part).await;
-            return Box::pin(download_with(client, url, dest, expected_size, expected_sha256, progress, stage, label)).await;
+            return Box::pin(download_with(
+                client,
+                url,
+                dest,
+                expected_size,
+                expected_sha256,
+                progress,
+                stage,
+                label,
+            ))
+            .await;
         }
         let resp = resp.error_for_status()?;
         let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
@@ -289,7 +378,12 @@ fn safe_relative(name: &str) -> Result<PathBuf> {
             _ => return Err(unsafe_entry(name)),
         }
     }
-    if normalized.contains(':') && normalized.split('/').next().is_some_and(|s| s.len() == 2 && s.ends_with(':')) {
+    if normalized.contains(':')
+        && normalized
+            .split('/')
+            .next()
+            .is_some_and(|s| s.len() == 2 && s.ends_with(':'))
+    {
         return Err(unsafe_entry(name));
     }
     Ok(out)
@@ -320,7 +414,11 @@ struct Entry {
 /// Unpacks a `.zip` or `.tar.gz` into `dest_dir`, refusing any entry that would land outside it.
 /// A single wrapping top-level folder is removed, so `bin/basalt` ends up at `dest_dir/bin/basalt`.
 pub fn unpack(archive: &Path, dest_dir: &Path) -> Result<()> {
-    let name = archive.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let name = archive
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
     std::fs::create_dir_all(dest_dir)?;
     if name.ends_with(".zip") {
         unpack_zip(archive, dest_dir)
@@ -345,9 +443,18 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<()> {
     let mut entries = Vec::new();
     for i in 0..zip.len() {
         let f = zip.by_index(i).map_err(bad)?;
-        entries.push(Entry { rel: safe_relative(&f.name().map_err(bad)?)?, is_dir: f.is_dir() });
+        entries.push(Entry {
+            rel: safe_relative(&f.name().map_err(bad)?)?,
+            is_dir: f.is_dir(),
+        });
     }
-    let top = common_top_folder(&entries.iter().filter(|e| !e.rel.as_os_str().is_empty()).map(|e| e.rel.clone()).collect::<Vec<_>>());
+    let top = common_top_folder(
+        &entries
+            .iter()
+            .filter(|e| !e.rel.as_os_str().is_empty())
+            .map(|e| e.rel.clone())
+            .collect::<Vec<_>>(),
+    );
     for (i, e) in entries.iter().enumerate() {
         let rel = strip(&e.rel, &top);
         if rel.as_os_str().is_empty() {
@@ -375,19 +482,38 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<()> {
 
 fn unpack_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
     let open = || -> Result<tar::Archive<flate2::read::GzDecoder<std::fs::File>>> {
-        Ok(tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(archive)?)))
+        Ok(tar::Archive::new(flate2::read::GzDecoder::new(
+            std::fs::File::open(archive)?,
+        )))
     };
     let mut names = Vec::new();
-    for entry in open()?.entries().map_err(|e| OnyxError::Unpack(e.to_string()))? {
+    for entry in open()?
+        .entries()
+        .map_err(|e| OnyxError::Unpack(e.to_string()))?
+    {
         let entry = entry.map_err(|e| OnyxError::Unpack(e.to_string()))?;
-        let raw = entry.path().map_err(|e| OnyxError::Unpack(e.to_string()))?.to_string_lossy().to_string();
+        let raw = entry
+            .path()
+            .map_err(|e| OnyxError::Unpack(e.to_string()))?
+            .to_string_lossy()
+            .to_string();
         names.push(safe_relative(&raw)?);
     }
-    let top = common_top_folder(&names.iter().filter(|p| !p.as_os_str().is_empty()).cloned().collect::<Vec<_>>());
+    let top = common_top_folder(
+        &names
+            .iter()
+            .filter(|p| !p.as_os_str().is_empty())
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     let mut ar = open()?;
     for entry in ar.entries().map_err(|e| OnyxError::Unpack(e.to_string()))? {
         let mut entry = entry.map_err(|e| OnyxError::Unpack(e.to_string()))?;
-        let raw = entry.path().map_err(|e| OnyxError::Unpack(e.to_string()))?.to_string_lossy().to_string();
+        let raw = entry
+            .path()
+            .map_err(|e| OnyxError::Unpack(e.to_string()))?
+            .to_string_lossy()
+            .to_string();
         let rel = strip(&safe_relative(&raw)?, &top);
         if rel.as_os_str().is_empty() {
             continue;
@@ -427,12 +553,19 @@ pub struct CurrentInstall {
 
 /// Name of the Basalt program for this OS.
 pub fn basalt_exe() -> &'static str {
-    if cfg!(windows) { "basalt.exe" } else { "basalt" }
+    if cfg!(windows) {
+        "basalt.exe"
+    } else {
+        "basalt"
+    }
 }
 
 /// UTC time as `2026-12-17T23:05:09Z`.
 pub fn utc_now_iso() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     format_unix_utc(secs)
 }
 
@@ -451,13 +584,20 @@ pub fn format_unix_utc(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }
 
 /// Unpacks `archive` into `<basalt_root>/<version>/` (via a temporary folder) and writes `current.json`.
 pub fn install_archive(archive: &Path, basalt_root: &Path, version: &str) -> Result<PathBuf> {
     if version.is_empty() || version.contains(['/', '\\']) || version.contains("..") {
-        return Err(OnyxError::BadRelease("the version name is not safe to use as a folder".into()));
+        return Err(OnyxError::BadRelease(
+            "the version name is not safe to use as a folder".into(),
+        ));
     }
     let target = basalt_root.join(version);
     let tmp = basalt_root.join(format!("{version}.unpacking"));
@@ -475,7 +615,11 @@ pub fn install_archive(archive: &Path, basalt_root: &Path, version: &str) -> Res
 
 /// Writes `<basalt_root>/current.json`.
 pub fn write_current(basalt_root: &Path, version: &str, path: &Path) -> Result<()> {
-    let cur = CurrentInstall { version: version.into(), path: path.to_path_buf(), installed_at: utc_now_iso() };
+    let cur = CurrentInstall {
+        version: version.into(),
+        path: path.to_path_buf(),
+        installed_at: utc_now_iso(),
+    };
     let tmp = basalt_root.join("current.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&cur)?)?;
     std::fs::rename(tmp, basalt_root.join("current.json"))?;
@@ -498,12 +642,22 @@ mod tests {
     fn noop(_: Progress) {}
 
     fn keypair() -> (String, minisign::SecretKey) {
-        let minisign::KeyPair { pk, sk } = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
+        let minisign::KeyPair { pk, sk } =
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .unwrap();
         (pk.to_base64(), sk)
     }
 
     fn sign(sk: &minisign::SecretKey, data: &[u8]) -> String {
-        minisign::sign(None, sk, Cursor::new(data), Some("trusted"), Some("untrusted")).unwrap().to_string()
+        minisign::sign(
+            None,
+            sk,
+            Cursor::new(data),
+            Some("trusted"),
+            Some("untrusted"),
+        )
+        .unwrap()
+        .to_string()
     }
 
     fn fixture_manifest() -> Vec<u8> {
@@ -521,7 +675,10 @@ mod tests {
         let m = verify_manifest_with_key(&json, &sign(&sk, &json), &pk).unwrap();
         assert_eq!(m.version, "0.8.0");
         assert_eq!(m.min_driver, 580);
-        assert_eq!(m.asset_for("linux-x64").unwrap().cuda_version.as_deref(), Some("13.0.2"));
+        assert_eq!(
+            m.asset_for("linux-x64").unwrap().cuda_version.as_deref(),
+            Some("13.0.2")
+        );
         assert!(m.asset_for("windows-x64").is_none());
     }
 
@@ -532,7 +689,10 @@ mod tests {
         let sig = sign(&sk, &json);
         let mut bad = json.clone();
         bad[10] ^= 1;
-        assert!(matches!(verify_manifest_with_key(&bad, &sig, &pk), Err(OnyxError::BadRelease(_))));
+        assert!(matches!(
+            verify_manifest_with_key(&bad, &sig, &pk),
+            Err(OnyxError::BadRelease(_))
+        ));
     }
 
     #[test]
@@ -551,7 +711,10 @@ mod tests {
     fn unknown_schema_refused() {
         let (pk, sk) = keypair();
         let json = serde_json::to_vec(&serde_json::json!({"schema": 2, "version": "1", "tag": "v1", "commit": "x", "min_driver": 580, "assets": []})).unwrap();
-        assert!(matches!(verify_manifest_with_key(&json, &sign(&sk, &json), &pk), Err(OnyxError::BadRelease(_))));
+        assert!(matches!(
+            verify_manifest_with_key(&json, &sign(&sk, &json), &pk),
+            Err(OnyxError::BadRelease(_))
+        ));
     }
 
     #[test]
@@ -571,7 +734,13 @@ mod tests {
     impl Respond for RangeResponder {
         fn respond(&self, req: &Request) -> ResponseTemplate {
             if let Some(r) = req.headers.get("range") {
-                let start: usize = r.to_str().unwrap().trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
+                let start: usize = r
+                    .to_str()
+                    .unwrap()
+                    .trim_start_matches("bytes=")
+                    .trim_end_matches('-')
+                    .parse()
+                    .unwrap();
                 ResponseTemplate::new(206).set_body_bytes(self.0[start..].to_vec())
             } else {
                 ResponseTemplate::new(200).set_body_bytes(self.0.clone())
@@ -587,10 +756,22 @@ mod tests {
     async fn download_verifies_and_renames() {
         let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         let server = MockServer::start().await;
-        Mock::given(method("GET")).and(path("/a.bin")).respond_with(RangeResponder(data.clone())).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/a.bin"))
+            .respond_with(RangeResponder(data.clone()))
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("a.bin");
-        download_asset(&format!("{}/a.bin", server.uri()), &dest, Some(data.len() as u64), &sha(&data), &noop).await.unwrap();
+        download_asset(
+            &format!("{}/a.bin", server.uri()),
+            &dest,
+            Some(data.len() as u64),
+            &sha(&data),
+            &noop,
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), data);
         assert!(!dir.path().join("a.bin.part").exists());
     }
@@ -599,26 +780,53 @@ mod tests {
     async fn download_resumes_from_part_file() {
         let data: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
         let server = MockServer::start().await;
-        Mock::given(method("GET")).and(path("/b.bin")).respond_with(RangeResponder(data.clone())).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/b.bin"))
+            .respond_with(RangeResponder(data.clone()))
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("b.bin");
         std::fs::write(dir.path().join("b.bin.part"), &data[..70_000]).unwrap();
-        download_asset(&format!("{}/b.bin", server.uri()), &dest, Some(data.len() as u64), &sha(&data), &noop).await.unwrap();
+        download_asset(
+            &format!("{}/b.bin", server.uri()),
+            &dest,
+            Some(data.len() as u64),
+            &sha(&data),
+            &noop,
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), data);
         let reqs = server.received_requests().await.unwrap();
         assert_eq!(reqs.len(), 1);
-        assert_eq!(reqs[0].headers.get("range").unwrap().to_str().unwrap(), "bytes=70000-");
+        assert_eq!(
+            reqs[0].headers.get("range").unwrap().to_str().unwrap(),
+            "bytes=70000-"
+        );
     }
 
     #[tokio::test]
     async fn download_restarts_when_server_ignores_range() {
         let data = vec![7u8; 5000];
         let server = MockServer::start().await;
-        Mock::given(method("GET")).and(path("/c.bin")).respond_with(ResponseTemplate::new(200).set_body_bytes(data.clone())).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/c.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(data.clone()))
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("c.bin");
         std::fs::write(dir.path().join("c.bin.part"), &data[..1000]).unwrap();
-        download_asset(&format!("{}/c.bin", server.uri()), &dest, Some(5000), &sha(&data), &noop).await.unwrap();
+        download_asset(
+            &format!("{}/c.bin", server.uri()),
+            &dest,
+            Some(5000),
+            &sha(&data),
+            &noop,
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), data);
     }
 
@@ -626,12 +834,27 @@ mod tests {
     async fn sha_mismatch_is_refused_and_cleaned_up() {
         let data = vec![1u8; 4000];
         let server = MockServer::start().await;
-        Mock::given(method("GET")).and(path("/d.bin")).respond_with(ResponseTemplate::new(200).set_body_bytes(data.clone())).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/d.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(data.clone()))
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("d.bin");
-        let err = download_asset(&format!("{}/d.bin", server.uri()), &dest, Some(4000), &"0".repeat(64), &noop).await.unwrap_err();
+        let err = download_asset(
+            &format!("{}/d.bin", server.uri()),
+            &dest,
+            Some(4000),
+            &"0".repeat(64),
+            &noop,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, OnyxError::Damaged));
-        assert_eq!(err.message(), "The download was damaged or changed, so we didn't use it. Try again.");
+        assert_eq!(
+            err.message(),
+            "The download was damaged or changed, so we didn't use it. Try again."
+        );
         assert!(!dest.exists());
         assert!(!dir.path().join("d.bin.part").exists());
     }
@@ -649,12 +872,28 @@ mod tests {
                 {"name": "release.json.minisig", "browser_download_url": format!("{base}/release.json.minisig")}
             ]
         }))).mount(&server).await;
-        Mock::given(method("GET")).and(path("/release.json")).respond_with(ResponseTemplate::new(200).set_body_bytes(json)).mount(&server).await;
-        Mock::given(method("GET")).and(path("/release.json.minisig")).respond_with(ResponseTemplate::new(200).set_body_string(sig)).mount(&server).await;
-        let rel = fetch_release_from(&http_client().unwrap(), &format!("{base}/latest"), &pk).await.unwrap();
+        Mock::given(method("GET"))
+            .and(path("/release.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(json))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/release.json.minisig"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sig))
+            .mount(&server)
+            .await;
+        let rel = fetch_release_from(&http_client().unwrap(), &format!("{base}/latest"), &pk)
+            .await
+            .unwrap();
         assert_eq!(rel.manifest.tag, "v0.8.0");
         // with the real pinned key the same release is refused
-        assert!(fetch_release_from(&http_client().unwrap(), &format!("{base}/latest"), BASALT_PUBLIC_KEY).await.is_err());
+        assert!(fetch_release_from(
+            &http_client().unwrap(),
+            &format!("{base}/latest"),
+            BASALT_PUBLIC_KEY
+        )
+        .await
+        .is_err());
     }
 
     fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
@@ -668,7 +907,10 @@ mod tests {
     }
 
     fn make_tar_gz(path: &Path, entries: &[(&str, &[u8])]) {
-        let gz = flate2::write::GzEncoder::new(std::fs::File::create(path).unwrap(), flate2::Compression::fast());
+        let gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(path).unwrap(),
+            flate2::Compression::fast(),
+        );
         let mut tar = tar::Builder::new(gz);
         for (name, data) in entries {
             let mut h = tar::Header::new_gnu();
@@ -684,7 +926,13 @@ mod tests {
     fn zip_unpacks_and_strips_single_top_folder() {
         let dir = tempfile::tempdir().unwrap();
         let z = dir.path().join("basalt.zip");
-        make_zip(&z, &[("basalt-v1/bin/basalt.exe", b"EXE"), ("basalt-v1/pyproject.toml", b"x")]);
+        make_zip(
+            &z,
+            &[
+                ("basalt-v1/bin/basalt.exe", b"EXE"),
+                ("basalt-v1/pyproject.toml", b"x"),
+            ],
+        );
         let out = dir.path().join("out");
         unpack(&z, &out).unwrap();
         assert_eq!(std::fs::read(out.join("bin/basalt.exe")).unwrap(), b"EXE");
@@ -723,14 +971,27 @@ mod tests {
     fn tar_gz_unpacks_strips_and_keeps_exec_bit() {
         let dir = tempfile::tempdir().unwrap();
         let t = dir.path().join("basalt.tar.gz");
-        make_tar_gz(&t, &[("basalt-v1-linux-x64/bin/basalt", b"ELF"), ("basalt-v1-linux-x64/uv.lock", b"l")]);
+        make_tar_gz(
+            &t,
+            &[
+                ("basalt-v1-linux-x64/bin/basalt", b"ELF"),
+                ("basalt-v1-linux-x64/uv.lock", b"l"),
+            ],
+        );
         let out = dir.path().join("out");
         unpack(&t, &out).unwrap();
         assert_eq!(std::fs::read(out.join("bin/basalt")).unwrap(), b"ELF");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(out.join("bin/basalt")).unwrap().permissions().mode() & 0o111, 0o111);
+            assert_eq!(
+                std::fs::metadata(out.join("bin/basalt"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o111,
+                0o111
+            );
         }
     }
 
@@ -739,7 +1000,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let t = dir.path().join("evil.tar.gz");
         // `append_data` refuses `..` itself, so write the raw name into the header
-        let gz = flate2::write::GzEncoder::new(std::fs::File::create(&t).unwrap(), flate2::Compression::fast());
+        let gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(&t).unwrap(),
+            flate2::Compression::fast(),
+        );
         let mut tar = tar::Builder::new(gz);
         let mut h = tar::Header::new_gnu();
         h.set_size(3);
@@ -749,7 +1013,10 @@ mod tests {
         h.set_cksum();
         tar.append(&h, &b"pwn"[..]).unwrap();
         tar.into_inner().unwrap().finish().unwrap();
-        assert!(matches!(unpack(&t, &dir.path().join("out")), Err(OnyxError::Unpack(_))));
+        assert!(matches!(
+            unpack(&t, &dir.path().join("out")),
+            Err(OnyxError::Unpack(_))
+        ));
         assert!(!dir.path().join("escape.txt").exists());
     }
 

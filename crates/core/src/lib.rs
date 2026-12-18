@@ -3,6 +3,8 @@
 pub mod app;
 pub mod autoconfig;
 pub mod catalog;
+pub mod chat_stream;
+pub mod chats;
 pub mod doctor;
 pub mod download;
 pub mod error;
@@ -12,8 +14,10 @@ pub mod metrics;
 pub mod paths;
 pub mod plan;
 pub mod power;
+pub mod providers;
 pub mod recommend;
 pub mod release;
+pub mod remote;
 pub mod runtime;
 pub mod secrets;
 pub mod server;
@@ -37,7 +41,13 @@ pub struct Progress {
 impl Progress {
     /// Builds a progress update.
     pub fn new(job: &str, stage: &str, done: u64, total: u64, message: impl Into<String>) -> Self {
-        Progress { job: job.into(), stage: stage.into(), done, total, message: message.into() }
+        Progress {
+            job: job.into(),
+            stage: stage.into(),
+            done,
+            total,
+            message: message.into(),
+        }
     }
 }
 

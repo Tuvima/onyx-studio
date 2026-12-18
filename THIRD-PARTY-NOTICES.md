@@ -47,3 +47,13 @@ Added with the model library, downloads and server control:
 | --- | --- | --- | --- |
 | keyring (with linux-keyutils on Linux, and the native Windows and macOS stores), regex, chrono, libc | Their respective authors | MIT or Apache-2.0 | Built into the app; keyring keeps the Hugging Face token and cloud keys in the operating system's secure store |
 | jsonschema (tests only; without its network features) | Their respective authors | MIT | Used only while testing, to check generated Basalt configs against Basalt's schema; not shipped |
+
+Added with chats, cloud providers and other devices:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| tokio-util, async-trait, base64, rand | Their respective authors | MIT or Apache-2.0 | Built into the app; stops answers on request, encodes pictures and files for models, makes pairing codes and device keys |
+| axum, axum-server, rustls (with aws-lc-rs), rustls-pki-types | Their respective authors | MIT, Apache-2.0 or ISC | Built into the app; the secure HTTPS server other devices connect to, and the client check that pins the host's certificate |
+| rcgen | Their respective authors | MIT or Apache-2.0 | Built into the app; makes the sharing certificate on this PC |
+| mdns-sd | Their respective authors | MIT or Apache-2.0 | Built into the app; lets devices find this PC on the home network (`_onyxstudio._tcp`) |
+| tokio `test-util` feature (tests only) | The Tokio authors | MIT | Used only while testing; not shipped |

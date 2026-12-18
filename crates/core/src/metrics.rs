@@ -32,7 +32,9 @@ fn f(v: &Value) -> Option<f64> {
 }
 
 fn u(v: &Value) -> u64 {
-    v.as_u64().or_else(|| v.as_f64().map(|x| x as u64)).unwrap_or(0)
+    v.as_u64()
+        .or_else(|| v.as_f64().map(|x| x as u64))
+        .unwrap_or(0)
 }
 
 /// Reads Basalt's `/metrics` JSON. `vram_total_mib` (from the hardware report) wins over Basalt's own figure.
@@ -46,10 +48,15 @@ pub fn parse_metrics(json: &[u8], vram_total_mib: Option<u64>) -> Result<Metrics
     let tok_s_last = live_speed.or_else(|| last.and_then(|r| f(&r["decode_tok_s"])));
     let ttft_s = last.and_then(|r| f(&r["ttft_s"]));
 
-    let (offered, accepted) = requests.iter().fold((0u64, 0u64), |(o, a), r| (o + u(&r["drafts_offered"]), a + u(&r["drafts_accepted"])));
+    let (offered, accepted) = requests.iter().fold((0u64, 0u64), |(o, a), r| {
+        (o + u(&r["drafts_offered"]), a + u(&r["drafts_accepted"]))
+    });
     let drafts_accept_rate = (offered > 0).then(|| accepted as f64 / offered as f64);
 
-    let gpus = v["hardware"]["gpus"].as_array().cloned().unwrap_or_default();
+    let gpus = v["hardware"]["gpus"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let used: f64 = gpus.iter().map(|g| f(&g["mem_used"]).unwrap_or(0.0)).sum();
     let total: f64 = gpus.iter().map(|g| f(&g["mem_total"]).unwrap_or(0.0)).sum();
 
@@ -70,13 +77,21 @@ pub fn parse_metrics(json: &[u8], vram_total_mib: Option<u64>) -> Result<Metrics
 }
 
 /// Fetches `/metrics` from the running server.
-pub async fn get_metrics(base_url: &str, api_key: Option<&str>, vram_total_mib: Option<u64>) -> Result<Metrics> {
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build()?;
+pub async fn get_metrics(
+    base_url: &str,
+    api_key: Option<&str>,
+    vram_total_mib: Option<u64>,
+) -> Result<Metrics> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
     let mut req = client.get(format!("{base_url}/metrics"));
     if let Some(k) = api_key {
         req = req.bearer_auth(k);
     }
-    let resp = req.send().await.map_err(|_| OnyxError::Server("The AI isn't running, so there are no numbers to show yet.".into()))?;
+    let resp = req.send().await.map_err(|_| {
+        OnyxError::Server("The AI isn't running, so there are no numbers to show yet.".into())
+    })?;
     let bytes = resp.error_for_status()?.bytes().await?;
     parse_metrics(&bytes, vram_total_mib)
 }
@@ -124,8 +139,14 @@ mod tests {
     #[tokio::test]
     async fn fetches_from_the_server() {
         let server = MockServer::start().await;
-        Mock::given(method("GET")).and(path("/metrics")).respond_with(ResponseTemplate::new(200).set_body_string(FIXTURE)).mount(&server).await;
-        let m = get_metrics(&server.uri(), None, Some(16_303)).await.unwrap();
+        Mock::given(method("GET"))
+            .and(path("/metrics"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(FIXTURE))
+            .mount(&server)
+            .await;
+        let m = get_metrics(&server.uri(), None, Some(16_303))
+            .await
+            .unwrap();
         assert_eq!(m.experts_total, 10_240);
         assert!(get_metrics("http://127.0.0.1:1", None, None).await.is_err());
     }

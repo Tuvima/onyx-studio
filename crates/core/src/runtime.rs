@@ -4,7 +4,8 @@ use crate::doctor::{run_doctor, DoctorReport};
 use crate::error::{OnyxError, Result};
 use crate::paths::Locations;
 use crate::release::{
-    basalt_exe, download_with, fetch_latest_release, http_client, install_archive, platform_key, read_current, unpack,
+    basalt_exe, download_with, fetch_latest_release, http_client, install_archive, platform_key,
+    read_current, unpack,
 };
 use crate::{Progress, ProgressFn};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,11 @@ use std::path::{Path, PathBuf};
 pub const UV_VERSION: &str = "0.13.17";
 
 fn uv_exe_name() -> &'static str {
-    if cfg!(windows) { "uv.exe" } else { "uv" }
+    if cfg!(windows) {
+        "uv.exe"
+    } else {
+        "uv"
+    }
 }
 
 // ---------- setup log ----------
@@ -30,12 +35,18 @@ impl SetupLog {
     pub fn open(app_dir: &Path) -> Result<Self> {
         let dir = app_dir.join("logs");
         std::fs::create_dir_all(&dir)?;
-        Ok(SetupLog { path: dir.join("setup.log") })
+        Ok(SetupLog {
+            path: dir.join("setup.log"),
+        })
     }
 
     /// Adds a line (best effort).
     pub fn line(&self, text: &str) {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
             let _ = writeln!(f, "[{}] {}", crate::release::utc_now_iso(), text);
         }
     }
@@ -60,7 +71,9 @@ pub fn find_uv(sidecar: Option<&Path>, app_dir: &Path) -> Option<PathBuf> {
         return Some(tools);
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(uv_exe_name())).find(|p| p.is_file())
+    std::env::split_paths(&path)
+        .map(|d| d.join(uv_exe_name()))
+        .find(|p| p.is_file())
 }
 
 /// uv's download target name for a platform key, and whether it is a zip.
@@ -78,7 +91,8 @@ pub fn uv_target(platform: &str) -> Option<(&'static str, bool)> {
 pub fn uv_urls(version: &str, platform: &str) -> Option<(String, String)> {
     let (target, zip) = uv_target(platform)?;
     let ext = if zip { "zip" } else { "tar.gz" };
-    let archive = format!("https://github.com/astral-sh/uv/releases/download/{version}/uv-{target}.{ext}");
+    let archive =
+        format!("https://github.com/astral-sh/uv/releases/download/{version}/uv-{target}.{ext}");
     let sha = format!("{archive}.sha256");
     Some((archive, sha))
 }
@@ -102,22 +116,46 @@ pub fn parse_sha256_file(text: &str, file_name: Option<&str>) -> Option<String> 
 /// Downloads the pinned uv into `<app data>/tools/`, checking the published SHA-256. No install scripts.
 pub async fn install_uv(app_dir: &Path, progress: ProgressFn<'_>) -> Result<PathBuf> {
     let platform = platform_key();
-    let (archive_url, sha_url) = uv_urls(UV_VERSION, &platform)
-        .ok_or_else(|| OnyxError::Unsupported("This computer can't run uv, which Onyx Studio needs for the Basalt host.".into()))?;
+    let (archive_url, sha_url) = uv_urls(UV_VERSION, &platform).ok_or_else(|| {
+        OnyxError::Unsupported(
+            "This computer can't run uv, which Onyx Studio needs for the Basalt host.".into(),
+        )
+    })?;
     let client = http_client()?;
-    let sha_text = client.get(&sha_url).send().await?.error_for_status()?.text().await?;
+    let sha_text = client
+        .get(&sha_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let hash = parse_sha256_file(&sha_text, None).ok_or(OnyxError::Damaged)?;
     let tools = app_dir.join("tools");
     std::fs::create_dir_all(&tools)?;
-    let file_name = archive_url.rsplit('/').next().unwrap_or("uv-archive").to_string();
+    let file_name = archive_url
+        .rsplit('/')
+        .next()
+        .unwrap_or("uv-archive")
+        .to_string();
     let archive = tools.join(&file_name);
-    download_with(&client, &archive_url, &archive, None, &hash, progress, "uv", "Downloading the Python tool (uv)").await?;
+    download_with(
+        &client,
+        &archive_url,
+        &archive,
+        None,
+        &hash,
+        progress,
+        "uv",
+        "Downloading the Python tool (uv)",
+    )
+    .await?;
     let tmp = tools.join("uv-unpack");
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
     unpack(&archive, &tmp)?;
-    let found = find_file(&tmp, uv_exe_name(), 3).ok_or_else(|| OnyxError::Unpack("uv was not in its download".into()))?;
+    let found = find_file(&tmp, uv_exe_name(), 3)
+        .ok_or_else(|| OnyxError::Unpack("uv was not in its download".into()))?;
     let dest = tools.join(uv_exe_name());
     std::fs::copy(&found, &dest)?;
     #[cfg(unix)]
@@ -150,13 +188,21 @@ fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
 async fn run_logged(cmd: &mut tokio::process::Command, log: &SetupLog, what: &str) -> Result<()> {
     log.line(&format!("run: {what}"));
     cmd.stdin(std::process::Stdio::null());
-    let out = cmd.output().await.map_err(|e| OnyxError::Tool(format!("{what} could not start ({e})")))?;
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| OnyxError::Tool(format!("{what} could not start ({e})")))?;
     log.line(&String::from_utf8_lossy(&out.stdout));
     log.line(&String::from_utf8_lossy(&out.stderr));
     if out.status.success() {
         Ok(())
     } else {
-        let tail: Vec<String> = String::from_utf8_lossy(&out.stderr).lines().rev().take(3).map(String::from).collect();
+        let tail: Vec<String> = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .rev()
+            .take(3)
+            .map(String::from)
+            .collect();
         Err(OnyxError::Tool(format!(
             "{what} did not finish. {}",
             tail.into_iter().rev().collect::<Vec<_>>().join(" ")
@@ -172,15 +218,28 @@ fn emit(progress: ProgressFn<'_>, stage: &str, done: u64, total: u64, message: &
 
 /// Runs `uv sync` in the Basalt folder (copies packages instead of linking, so the install stays self-contained).
 /// Skipped when an earlier run finished.
-pub async fn setup_python(basalt_dir: &Path, uv: &Path, log: &SetupLog, progress: ProgressFn<'_>) -> Result<()> {
+pub async fn setup_python(
+    basalt_dir: &Path,
+    uv: &Path,
+    log: &SetupLog,
+    progress: ProgressFn<'_>,
+) -> Result<()> {
     let marker = basalt_dir.join(".onyx-python-ok");
     if marker.is_file() && basalt_dir.join(".venv").is_dir() {
         log.line("python: already set up, skipping");
         return Ok(());
     }
-    emit(progress, "python", 0, 1, "Setting up Python (this downloads a few hundred MB the first time)");
+    emit(
+        progress,
+        "python",
+        0,
+        1,
+        "Setting up Python (this downloads a few hundred MB the first time)",
+    );
     let mut cmd = tokio::process::Command::new(uv);
-    cmd.arg("sync").current_dir(basalt_dir).env("UV_LINK_MODE", "copy");
+    cmd.arg("sync")
+        .current_dir(basalt_dir)
+        .env("UV_LINK_MODE", "copy");
     run_logged(&mut cmd, log, "uv sync").await?;
     std::fs::write(&marker, b"ok")?;
     emit(progress, "python", 1, 1, "Python is ready");
@@ -207,7 +266,12 @@ pub enum CublasLocation {
 /// Finds the cuBLAS files under a `site-packages` folder.
 pub fn locate_cublas(site_packages: &Path, windows: bool) -> Option<CublasLocation> {
     if windows {
-        let cands = ["nvidia/cu13/bin/x86_64", "nvidia/cu13/bin/arm64", "nvidia/cu13/bin", "nvidia/cublas/bin"];
+        let cands = [
+            "nvidia/cu13/bin/x86_64",
+            "nvidia/cu13/bin/arm64",
+            "nvidia/cu13/bin",
+            "nvidia/cublas/bin",
+        ];
         cands
             .iter()
             .map(|c| site_packages.join(c))
@@ -253,41 +317,72 @@ pub fn place_cublas(basalt_dir: &Path, site_packages: &Path, windows: bool) -> R
             Ok(())
         }
         Some(CublasLocation::LinuxLib(dir)) => {
-            let rt = RuntimeFile { ld_library_path: dir.to_string_lossy().to_string() };
-            std::fs::write(basalt_dir.join("onyx-runtime.json"), serde_json::to_vec_pretty(&rt)?)?;
+            let rt = RuntimeFile {
+                ld_library_path: dir.to_string_lossy().to_string(),
+            };
+            std::fs::write(
+                basalt_dir.join("onyx-runtime.json"),
+                serde_json::to_vec_pretty(&rt)?,
+            )?;
             Ok(())
         }
-        None => Err(OnyxError::Tool("the cuBLAS download did not contain the files Basalt needs".into())),
+        None => Err(OnyxError::Tool(
+            "the cuBLAS download did not contain the files Basalt needs".into(),
+        )),
     }
 }
 
 fn cublas_done(basalt_dir: &Path, windows: bool) -> bool {
     if windows {
-        basalt_dir.join("bin/cublas64_13.dll").is_file() && basalt_dir.join("bin/cublasLt64_13.dll").is_file()
+        basalt_dir.join("bin/cublas64_13.dll").is_file()
+            && basalt_dir.join("bin/cublasLt64_13.dll").is_file()
     } else {
         basalt_dir.join("onyx-runtime.json").is_file()
     }
 }
 
 /// Installs cuBLAS 13 from the `nvidia-cublas` wheel into a side environment (no CUDA toolkit needed).
-pub async fn setup_cublas(basalt_dir: &Path, uv: &Path, log: &SetupLog, progress: ProgressFn<'_>) -> Result<()> {
+pub async fn setup_cublas(
+    basalt_dir: &Path,
+    uv: &Path,
+    log: &SetupLog,
+    progress: ProgressFn<'_>,
+) -> Result<()> {
     let windows = cfg!(windows);
     if cublas_done(basalt_dir, windows) {
         log.line("cublas: already set up, skipping");
         return Ok(());
     }
-    emit(progress, "cublas", 0, 1, "Getting the graphics math library (cuBLAS)");
+    emit(
+        progress,
+        "cublas",
+        0,
+        1,
+        "Getting the graphics math library (cuBLAS)",
+    );
     let venv = basalt_dir.join(".cublas-venv");
     if !venv.is_dir() {
         let mut cmd = tokio::process::Command::new(uv);
-        cmd.arg("venv").arg(&venv).current_dir(basalt_dir).env("UV_LINK_MODE", "copy");
+        cmd.arg("venv")
+            .arg(&venv)
+            .current_dir(basalt_dir)
+            .env("UV_LINK_MODE", "copy");
         run_logged(&mut cmd, log, "uv venv").await?;
     }
-    let python = if windows { venv.join("Scripts").join("python.exe") } else { venv.join("bin").join("python") };
+    let python = if windows {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    };
     let mut cmd = tokio::process::Command::new(uv);
-    cmd.args(["pip", "install", "--python"]).arg(&python).arg("nvidia-cublas>=13,<14").current_dir(basalt_dir).env("UV_LINK_MODE", "copy");
+    cmd.args(["pip", "install", "--python"])
+        .arg(&python)
+        .arg("nvidia-cublas>=13,<14")
+        .current_dir(basalt_dir)
+        .env("UV_LINK_MODE", "copy");
     run_logged(&mut cmd, log, "uv pip install nvidia-cublas").await?;
-    let site = venv_site_packages(&venv, windows).ok_or_else(|| OnyxError::Tool("the cuBLAS environment has no packages folder".into()))?;
+    let site = venv_site_packages(&venv, windows)
+        .ok_or_else(|| OnyxError::Tool("the cuBLAS environment has no packages folder".into()))?;
     place_cublas(basalt_dir, &site, windows)?;
     emit(progress, "cublas", 1, 1, "cuBLAS is ready");
     Ok(())
@@ -330,20 +425,37 @@ pub fn get_install_status(basalt_root: &Path) -> InstallStatus {
                 .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
                 .and_then(|v| v.get("ok").and_then(|o| o.as_bool()))
                 .unwrap_or(false);
-            InstallStatus { installed: true, version: Some(cur.version), path: Some(cur.path), doctor_ok }
+            InstallStatus {
+                installed: true,
+                version: Some(cur.version),
+                path: Some(cur.path),
+                doctor_ok,
+            }
         }
-        _ => InstallStatus { installed: false, version: None, path: None, doctor_ok: false },
+        _ => InstallStatus {
+            installed: false,
+            version: None,
+            path: None,
+            doctor_ok: false,
+        },
     }
 }
 
 /// The guided install: release, download, unpack, uv, Python, cuBLAS, health check.
 /// Every stage skips itself when already done, so a failed install can simply be run again.
-pub async fn install_basalt(locations: &Locations, progress: ProgressFn<'_>) -> Result<DoctorReport> {
+pub async fn install_basalt(
+    locations: &Locations,
+    progress: ProgressFn<'_>,
+) -> Result<DoctorReport> {
     install_basalt_with(locations, None, progress).await
 }
 
 /// [`install_basalt`] with a bundled uv path (the Tauri sidecar, from P11).
-pub async fn install_basalt_with(locations: &Locations, uv_sidecar: Option<&Path>, progress: ProgressFn<'_>) -> Result<DoctorReport> {
+pub async fn install_basalt_with(
+    locations: &Locations,
+    uv_sidecar: Option<&Path>,
+    progress: ProgressFn<'_>,
+) -> Result<DoctorReport> {
     let log = SetupLog::open(&locations.app)?;
     log.line("install started");
     let result = install_inner(locations, uv_sidecar, &log, progress).await;
@@ -354,28 +466,63 @@ pub async fn install_basalt_with(locations: &Locations, uv_sidecar: Option<&Path
     result
 }
 
-async fn install_inner(locations: &Locations, uv_sidecar: Option<&Path>, log: &SetupLog, progress: ProgressFn<'_>) -> Result<DoctorReport> {
+async fn install_inner(
+    locations: &Locations,
+    uv_sidecar: Option<&Path>,
+    log: &SetupLog,
+    progress: ProgressFn<'_>,
+) -> Result<DoctorReport> {
     std::fs::create_dir_all(&locations.basalt)?;
     std::fs::create_dir_all(&locations.models)?;
 
     // 1-3: release, download, unpack
     let status = get_install_status(&locations.basalt);
     let basalt_dir = if let (true, Some(path)) = (status.installed, status.path.clone()) {
-        log.line(&format!("basalt {} already unpacked, skipping download", status.version.unwrap_or_default()));
+        log.line(&format!(
+            "basalt {} already unpacked, skipping download",
+            status.version.unwrap_or_default()
+        ));
         path
     } else {
-        emit(progress, "release", 0, 1, "Finding the latest Basalt release");
+        emit(
+            progress,
+            "release",
+            0,
+            1,
+            "Finding the latest Basalt release",
+        );
         let release = fetch_latest_release().await?;
         let manifest = &release.manifest;
         let platform = platform_key();
         let asset = manifest.asset_for(&platform).ok_or_else(|| {
             OnyxError::Unsupported(format!("Basalt has no download for this computer ({platform}). You can use a host PC or cloud AI instead."))
         })?;
-        let url = release.urls.get(&asset.name).ok_or_else(|| OnyxError::BadRelease(format!("the release has no file named {}", asset.name)))?;
-        emit(progress, "release", 1, 1, &format!("Basalt {} found and verified", manifest.version));
+        let url = release.urls.get(&asset.name).ok_or_else(|| {
+            OnyxError::BadRelease(format!("the release has no file named {}", asset.name))
+        })?;
+        emit(
+            progress,
+            "release",
+            1,
+            1,
+            &format!("Basalt {} found and verified", manifest.version),
+        );
         let archive = locations.app.join("downloads").join(&asset.name);
-        log.line(&format!("downloading {} ({} bytes)", asset.name, asset.size));
-        download_with(&http_client()?, url, &archive, Some(asset.size), &asset.sha256, progress, "download", "Downloading Basalt").await?;
+        log.line(&format!(
+            "downloading {} ({} bytes)",
+            asset.name, asset.size
+        ));
+        download_with(
+            &http_client()?,
+            url,
+            &archive,
+            Some(asset.size),
+            &asset.sha256,
+            progress,
+            "download",
+            "Downloading Basalt",
+        )
+        .await?;
         emit(progress, "unpack", 0, 1, "Unpacking Basalt");
         let dir = install_archive(&archive, &locations.basalt, &manifest.version)?;
         let _ = std::fs::remove_file(&archive);
@@ -397,7 +544,17 @@ async fn install_inner(locations: &Locations, uv_sidecar: Option<&Path>, log: &S
     // 7: health check
     emit(progress, "doctor", 0, 1, "Checking that everything works");
     let report = run_doctor(&basalt_dir, &locations.models, &runtime_env(&basalt_dir)).await?;
-    emit(progress, "doctor", 1, 1, if report.ok { "Everything checks out" } else { "Basalt found a problem" });
+    emit(
+        progress,
+        "doctor",
+        1,
+        1,
+        if report.ok {
+            "Everything checks out"
+        } else {
+            "Basalt found a problem"
+        },
+    );
     Ok(report)
 }
 
@@ -421,7 +578,10 @@ mod tests {
         touch(&sidecar);
         assert_eq!(find_uv(Some(&sidecar), &app).unwrap(), sidecar);
         // a sidecar path that does not exist falls through
-        assert_eq!(find_uv(Some(&dir.path().join("nope")), &app).unwrap(), tools);
+        assert_eq!(
+            find_uv(Some(&dir.path().join("nope")), &app).unwrap(),
+            tools
+        );
     }
 
     #[test]
@@ -431,7 +591,10 @@ mod tests {
         assert_eq!(s, format!("{a}.sha256"));
         let (a, _) = uv_urls("0.13.17", "linux-x64").unwrap();
         assert!(a.ends_with("uv-x86_64-unknown-linux-gnu.tar.gz"));
-        assert!(uv_urls("0.13.17", "linux-arm64").unwrap().0.contains("aarch64-unknown-linux-gnu"));
+        assert!(uv_urls("0.13.17", "linux-arm64")
+            .unwrap()
+            .0
+            .contains("aarch64-unknown-linux-gnu"));
         assert!(uv_urls("0.13.17", "macos-arm64").is_none());
         assert_eq!(UV_VERSION, "0.13.17");
     }
@@ -439,8 +602,14 @@ mod tests {
     #[test]
     fn sha256_file_parsing() {
         let h = "ab".repeat(32);
-        assert_eq!(parse_sha256_file(&format!("{h}  uv-x.zip\n"), None).unwrap(), h);
-        assert_eq!(parse_sha256_file(&format!("{h} *uv-x.zip"), Some("uv-x.zip")).unwrap(), h);
+        assert_eq!(
+            parse_sha256_file(&format!("{h}  uv-x.zip\n"), None).unwrap(),
+            h
+        );
+        assert_eq!(
+            parse_sha256_file(&format!("{h} *uv-x.zip"), Some("uv-x.zip")).unwrap(),
+            h
+        );
         assert!(parse_sha256_file(&format!("{h}  other.zip"), Some("uv-x.zip")).is_none());
         assert_eq!(parse_sha256_file(&h, None).unwrap(), h);
         assert!(parse_sha256_file("nothing here", None).is_none());
@@ -453,11 +622,19 @@ mod tests {
         assert!(locate_cublas(&site, true).is_none());
         touch(&site.join("nvidia/cublas/bin/cublas64_13.dll"));
         touch(&site.join("nvidia/cublas/bin/cublasLt64_13.dll"));
-        assert_eq!(locate_cublas(&site, true), Some(CublasLocation::WindowsBin(site.join("nvidia/cublas/bin"))));
+        assert_eq!(
+            locate_cublas(&site, true),
+            Some(CublasLocation::WindowsBin(site.join("nvidia/cublas/bin")))
+        );
         // the preferred layout wins when present
         touch(&site.join("nvidia/cu13/bin/x86_64/cublas64_13.dll"));
         touch(&site.join("nvidia/cu13/bin/x86_64/cublasLt64_13.dll"));
-        assert_eq!(locate_cublas(&site, true), Some(CublasLocation::WindowsBin(site.join("nvidia/cu13/bin/x86_64"))));
+        assert_eq!(
+            locate_cublas(&site, true),
+            Some(CublasLocation::WindowsBin(
+                site.join("nvidia/cu13/bin/x86_64")
+            ))
+        );
     }
 
     #[test]
@@ -468,7 +645,10 @@ mod tests {
         touch(&site.join("nvidia/cu13/bin/x86_64/cublasLt64_13.dll"));
         let basalt = dir.path().join("basalt");
         place_cublas(&basalt, &site, true).unwrap();
-        assert!(basalt.join("bin/cublas64_13.dll").is_file() && basalt.join("bin/cublasLt64_13.dll").is_file());
+        assert!(
+            basalt.join("bin/cublas64_13.dll").is_file()
+                && basalt.join("bin/cublasLt64_13.dll").is_file()
+        );
         assert!(cublas_done(&basalt, true));
     }
 
@@ -482,8 +662,12 @@ mod tests {
         place_cublas(&basalt, &site, false).unwrap();
         let env = runtime_env(&basalt);
         assert_eq!(env[0].0, "LD_LIBRARY_PATH");
-        assert!(env[0].1.starts_with(site.join("nvidia/cu13/lib").to_str().unwrap()));
-        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(basalt.join("onyx-runtime.json")).unwrap()).unwrap();
+        assert!(env[0]
+            .1
+            .starts_with(site.join("nvidia/cu13/lib").to_str().unwrap()));
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(basalt.join("onyx-runtime.json")).unwrap())
+                .unwrap();
         assert!(raw.get("ld_library_path").is_some());
         assert!(runtime_env(dir.path()).is_empty());
     }
@@ -549,8 +733,13 @@ exit 0
         let before = calls.lines().count();
         setup_python(&basalt, &uv, &log, &noop).await.unwrap();
         setup_cublas(&basalt, &uv, &log, &noop).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&log_file).unwrap().lines().count(), before);
-        assert!(std::fs::read_to_string(log.path()).unwrap().contains("already set up"));
+        assert_eq!(
+            std::fs::read_to_string(&log_file).unwrap().lines().count(),
+            before
+        );
+        assert!(std::fs::read_to_string(log.path())
+            .unwrap()
+            .contains("already set up"));
     }
 
     #[cfg(unix)]

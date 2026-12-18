@@ -77,7 +77,15 @@ impl Default for DeviceHours {
             enabled: false,
             start: "07:00".into(),
             end: "23:30".into(),
-            days: vec![Day::Mon, Day::Tue, Day::Wed, Day::Thu, Day::Fri, Day::Sat, Day::Sun],
+            days: vec![
+                Day::Mon,
+                Day::Tue,
+                Day::Wed,
+                Day::Thu,
+                Day::Fri,
+                Day::Sat,
+                Day::Sun,
+            ],
         }
     }
 }
@@ -132,7 +140,8 @@ pub fn within_device_hours(hours: &DeviceHours, day: Day, minutes: u32) -> bool 
     if start < end {
         hours.days.contains(&day) && minutes >= start && minutes < end
     } else {
-        (hours.days.contains(&day) && minutes >= start) || (hours.days.contains(&day.yesterday()) && minutes < end)
+        (hours.days.contains(&day) && minutes >= start)
+            || (hours.days.contains(&day.yesterday()) && minutes < end)
     }
 }
 
@@ -151,7 +160,9 @@ pub fn within_device_hours_now(hours: &DeviceHours) -> bool {
 
 /// Whether the computer should be kept awake: only while devices are paired, sharing is allowed now, and the switch is on.
 pub fn should_keep_awake(p: &PowerSettings, devices_paired: bool, day: Day, minutes: u32) -> bool {
-    p.keep_awake_while_sharing && devices_paired && within_device_hours(&p.device_hours, day, minutes)
+    p.keep_awake_while_sharing
+        && devices_paired
+        && within_device_hours(&p.device_hours, day, minutes)
 }
 
 /// What to do about a game, after one more look.
@@ -175,7 +186,11 @@ pub struct GameWatch {
 impl GameWatch {
     /// `interval_secs` is how often [`GameWatch::observe`] is called; `hold_secs` how long a program must stay full-screen.
     pub fn new(interval_secs: u32, hold_secs: u32) -> Self {
-        GameWatch { looks_needed: hold_secs.div_ceil(interval_secs.max(1)).max(1), streak: 0, unloaded: false }
+        GameWatch {
+            looks_needed: hold_secs.div_ceil(interval_secs.max(1)).max(1),
+            streak: 0,
+            unloaded: false,
+        }
     }
 
     /// Records one look at the screen.
@@ -221,13 +236,23 @@ mod tests {
     use super::*;
 
     fn hours(start: &str, end: &str, days: &[Day]) -> DeviceHours {
-        DeviceHours { enabled: true, start: start.into(), end: end.into(), days: days.to_vec() }
+        DeviceHours {
+            enabled: true,
+            start: start.into(),
+            end: end.into(),
+            days: days.to_vec(),
+        }
     }
 
     #[test]
     fn defaults_match_the_spec() {
         let p = PowerSettings::default();
-        assert!(p.start_with_os && !p.open_window_at_start && p.free_gpu_for_games && p.keep_awake_while_sharing);
+        assert!(
+            p.start_with_os
+                && !p.open_window_at_start
+                && p.free_gpu_for_games
+                && p.keep_awake_while_sharing
+        );
         assert_eq!(p.idle_mode, IdleMode::Idle);
         assert_eq!(p.idle_minutes, 15);
         assert_eq!(p.device_hours.start, "07:00");
@@ -246,7 +271,11 @@ mod tests {
 
     #[test]
     fn disabled_hours_always_allow() {
-        assert!(within_device_hours(&DeviceHours::default(), Day::Sun, 3 * 60));
+        assert!(within_device_hours(
+            &DeviceHours::default(),
+            Day::Sun,
+            3 * 60
+        ));
     }
 
     #[test]
@@ -303,7 +332,10 @@ mod tests {
         assert_eq!(load_power(dir.path()).unwrap(), PowerSettings::default());
         let p = PowerSettings {
             idle_mode: IdleMode::WhileOpen,
-            device_hours: DeviceHours { enabled: true, ..DeviceHours::default() },
+            device_hours: DeviceHours {
+                enabled: true,
+                ..DeviceHours::default()
+            },
             ..PowerSettings::default()
         };
         save_power(dir.path(), &p).unwrap();

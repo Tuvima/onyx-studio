@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The public FFmpeg build releases Onyx Studio reads (BtbN's LGPL shared builds).
-pub const FFMPEG_RELEASE_API: &str = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest";
+pub const FFMPEG_RELEASE_API: &str =
+    "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest";
 
 /// Where the libraries were found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,17 +55,28 @@ pub fn detect_in_ldconfig(output: &str) -> Option<String> {
 pub fn detect_in_file_names<I: IntoIterator<Item = String>>(names: I) -> Option<String> {
     best_release(names.into_iter().filter_map(|n| {
         let n = n.to_ascii_lowercase();
-        n.strip_prefix("avformat-")?.strip_suffix(".dll")?.parse::<u32>().ok()
+        n.strip_prefix("avformat-")?
+            .strip_suffix(".dll")?
+            .parse::<u32>()
+            .ok()
     }))
 }
 
 fn best_release(majors: impl Iterator<Item = u32>) -> Option<String> {
-    majors.filter(|m| release_for_avformat(*m).is_some()).max().and_then(release_for_avformat).map(String::from)
+    majors
+        .filter(|m| release_for_avformat(*m).is_some())
+        .max()
+        .and_then(release_for_avformat)
+        .map(String::from)
 }
 
 fn dll_names(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -82,7 +94,11 @@ pub fn linux_fix_command(os_release: &str) -> String {
     let version = field("VERSION_ID");
     let is = |name: &str| id == name || like.split_whitespace().any(|l| l == name);
     if is("ubuntu") {
-        let major: u32 = version.split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let major: u32 = version
+            .split('.')
+            .next()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         return if major >= 26 {
             "sudo apt install libavformat62 libavcodec62 libavutil60 libswscale9".into()
         } else {
@@ -90,7 +106,11 @@ pub fn linux_fix_command(os_release: &str) -> String {
         };
     }
     if is("debian") {
-        let major: u32 = version.split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let major: u32 = version
+            .split('.')
+            .next()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         return if major >= 13 {
             "sudo apt install libavformat61 libavcodec61 libavutil59 libswscale8".into()
         } else {
@@ -110,14 +130,33 @@ pub fn linux_fix_command(os_release: &str) -> String {
 }
 
 /// Decides the status from what was found. Pure, so it is tested with fake listings.
-pub fn decide_status(onyx_found: Option<String>, system_found: Option<String>, fix_if_missing: String) -> FfmpegStatus {
+pub fn decide_status(
+    onyx_found: Option<String>,
+    system_found: Option<String>,
+    fix_if_missing: String,
+) -> FfmpegStatus {
     if let Some(v) = onyx_found {
-        return FfmpegStatus { available: true, version: Some(v), source: FfmpegSource::Onyx, fix: None };
+        return FfmpegStatus {
+            available: true,
+            version: Some(v),
+            source: FfmpegSource::Onyx,
+            fix: None,
+        };
     }
     if let Some(v) = system_found {
-        return FfmpegStatus { available: true, version: Some(v), source: FfmpegSource::System, fix: None };
+        return FfmpegStatus {
+            available: true,
+            version: Some(v),
+            source: FfmpegSource::System,
+            fix: None,
+        };
     }
-    FfmpegStatus { available: false, version: None, source: FfmpegSource::None, fix: Some(fix_if_missing) }
+    FfmpegStatus {
+        available: false,
+        version: None,
+        source: FfmpegSource::None,
+        fix: Some(fix_if_missing),
+    }
 }
 
 /// Checks whether FFmpeg is available to Basalt.
@@ -128,14 +167,27 @@ pub fn get_ffmpeg_status(basalt_dir: &Path) -> FfmpegStatus {
         let system = std::env::var_os("PATH").and_then(|p| {
             std::env::split_paths(&p).find_map(|d| detect_in_file_names(dll_names(&d)))
         });
-        decide_status(onyx, system, "Turn on video in setup and Onyx Studio will download FFmpeg for you.".into())
+        decide_status(
+            onyx,
+            system,
+            "Turn on video in setup and Onyx Studio will download FFmpeg for you.".into(),
+        )
     } else if cfg!(target_os = "linux") {
-        let ld = std::process::Command::new("ldconfig").arg("-p").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+        let ld = std::process::Command::new("ldconfig")
+            .arg("-p")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
         let found = ld.as_deref().and_then(detect_in_ldconfig);
         let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
         decide_status(None, found, linux_fix_command(&release))
     } else {
-        FfmpegStatus { available: false, version: None, source: FfmpegSource::None, fix: Some("Video runs on the host PC, not on this computer.".into()) }
+        FfmpegStatus {
+            available: false,
+            version: None,
+            source: FfmpegSource::None,
+            fix: Some("Video runs on the host PC, not on this computer.".into()),
+        }
     }
 }
 
@@ -195,7 +247,11 @@ fn pick_ffmpeg_asset(assets: &[(String, String, u64)], arch: &str) -> Option<Ffm
         .iter()
         .filter(|(n, _, _)| glob_match(&pattern, n))
         .max_by(|a, b| a.0.cmp(&b.0))
-        .map(|(name, url, size)| FfmpegAsset { name: name.clone(), url: url.clone(), size: *size })
+        .map(|(name, url, size)| FfmpegAsset {
+            name: name.clone(),
+            url: url.clone(),
+            size: *size,
+        })
 }
 
 /// Copies only `*/bin/*.dll` (and top-level `bin/*.dll`) from the zip into `dest_bin`. Returns the file names.
@@ -214,7 +270,11 @@ pub fn extract_dlls(zip_path: &Path, dest_bin: &Path) -> Result<Vec<String>> {
         let n = parts.len();
         let in_bin = n >= 2 && parts[n - 2] == "bin" && n <= 3;
         let file = parts[n - 1];
-        if !in_bin || !file.to_ascii_lowercase().ends_with(".dll") || file.contains("..") || file.is_empty() {
+        if !in_bin
+            || !file.to_ascii_lowercase().ends_with(".dll")
+            || file.contains("..")
+            || file.is_empty()
+        {
             continue;
         }
         let mut out = std::fs::File::create(dest_bin.join(file))?;
@@ -222,7 +282,9 @@ pub fn extract_dlls(zip_path: &Path, dest_bin: &Path) -> Result<Vec<String>> {
         written.push(file.to_string());
     }
     if written.is_empty() {
-        return Err(OnyxError::Unpack("the FFmpeg download had no libraries in it".into()));
+        return Err(OnyxError::Unpack(
+            "the FFmpeg download had no libraries in it".into(),
+        ));
     }
     Ok(written)
 }
@@ -237,22 +299,70 @@ pub async fn install_ffmpeg(basalt_dir: &Path, progress: ProgressFn<'_>) -> Resu
             linux_fix_command(&release)
         )));
     }
-    let arch = if std::env::consts::ARCH == "aarch64" { "winarm64" } else { "win64" };
-    install_ffmpeg_from(&http_client()?, FFMPEG_RELEASE_API, arch, basalt_dir, progress).await
+    let arch = if std::env::consts::ARCH == "aarch64" {
+        "winarm64"
+    } else {
+        "win64"
+    };
+    install_ffmpeg_from(
+        &http_client()?,
+        FFMPEG_RELEASE_API,
+        arch,
+        basalt_dir,
+        progress,
+    )
+    .await
 }
 
 /// [`install_ffmpeg`] against a chosen release address (tests use a local server).
-pub async fn install_ffmpeg_from(client: &reqwest::Client, api_url: &str, arch: &str, basalt_dir: &Path, progress: ProgressFn<'_>) -> Result<FfmpegStatus> {
-    let gh: GhRelease = client.get(api_url).send().await?.error_for_status()?.json().await?;
-    let list: Vec<(String, String, u64)> = gh.assets.iter().map(|a| (a.name.clone(), a.browser_download_url.clone(), a.size)).collect();
-    let asset = pick_ffmpeg_asset(&list, arch).ok_or_else(|| OnyxError::Network("no FFmpeg 8 build was found to download".into()))?;
-    let sums_url = list.iter().find(|(n, _, _)| n == "checksums.sha256").map(|(_, u, _)| u.clone()).ok_or(OnyxError::Damaged)?;
-    let sums = client.get(sums_url).send().await?.error_for_status()?.text().await?;
+pub async fn install_ffmpeg_from(
+    client: &reqwest::Client,
+    api_url: &str,
+    arch: &str,
+    basalt_dir: &Path,
+    progress: ProgressFn<'_>,
+) -> Result<FfmpegStatus> {
+    let gh: GhRelease = client
+        .get(api_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let list: Vec<(String, String, u64)> = gh
+        .assets
+        .iter()
+        .map(|a| (a.name.clone(), a.browser_download_url.clone(), a.size))
+        .collect();
+    let asset = pick_ffmpeg_asset(&list, arch)
+        .ok_or_else(|| OnyxError::Network("no FFmpeg 8 build was found to download".into()))?;
+    let sums_url = list
+        .iter()
+        .find(|(n, _, _)| n == "checksums.sha256")
+        .map(|(_, u, _)| u.clone())
+        .ok_or(OnyxError::Damaged)?;
+    let sums = client
+        .get(sums_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let hash = parse_sha256_file(&sums, Some(&asset.name)).ok_or(OnyxError::Damaged)?;
     let tmp = basalt_dir.join(".ffmpeg-download");
     std::fs::create_dir_all(&tmp)?;
     let zip_path = tmp.join(&asset.name);
-    download_with(client, &asset.url, &zip_path, Some(asset.size), &hash, progress, "ffmpeg", "Downloading FFmpeg for video").await?;
+    download_with(
+        client,
+        &asset.url,
+        &zip_path,
+        Some(asset.size),
+        &hash,
+        progress,
+        "ffmpeg",
+        "Downloading FFmpeg for video",
+    )
+    .await?;
     extract_dlls(&zip_path, &basalt_dir.join("bin"))?;
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(get_ffmpeg_status(basalt_dir))
@@ -275,24 +385,40 @@ mod tests {
     #[test]
     fn ldconfig_detection() {
         assert_eq!(detect_in_ldconfig(LDCONFIG).as_deref(), Some("6"));
-        assert_eq!(detect_in_ldconfig("libavformat.so.62 (libc6) => /x\nlibavformat.so.60 (libc6) => /y").as_deref(), Some("8"));
+        assert_eq!(
+            detect_in_ldconfig("libavformat.so.62 (libc6) => /x\nlibavformat.so.60 (libc6) => /y")
+                .as_deref(),
+            Some("8")
+        );
         assert_eq!(detect_in_ldconfig("libavformat.so.58 (libc6) => /x"), None);
         assert_eq!(detect_in_ldconfig(""), None);
     }
 
     #[test]
     fn windows_file_listing_detection() {
-        let names = ["basalt.exe", "avutil-60.dll", "avformat-62.dll", "avcodec-62.dll"].map(String::from);
+        let names = [
+            "basalt.exe",
+            "avutil-60.dll",
+            "avformat-62.dll",
+            "avcodec-62.dll",
+        ]
+        .map(String::from);
         assert_eq!(detect_in_file_names(names).as_deref(), Some("8"));
         assert_eq!(detect_in_file_names(["avformat-58.dll".to_string()]), None);
-        assert_eq!(detect_in_file_names(["AVFORMAT-63.DLL".to_string()]).as_deref(), Some("9"));
+        assert_eq!(
+            detect_in_file_names(["AVFORMAT-63.DLL".to_string()]).as_deref(),
+            Some("9")
+        );
         assert_eq!(detect_in_file_names(Vec::<String>::new()), None);
     }
 
     #[test]
     fn status_prefers_onyx_then_system_then_fix() {
         let s = decide_status(Some("8".into()), Some("6".into()), "x".into());
-        assert_eq!((s.available, s.source, s.version.as_deref()), (true, FfmpegSource::Onyx, Some("8")));
+        assert_eq!(
+            (s.available, s.source, s.version.as_deref()),
+            (true, FfmpegSource::Onyx, Some("8"))
+        );
         let s = decide_status(None, Some("6".into()), "x".into());
         assert_eq!(s.source, FfmpegSource::System);
         let s = decide_status(None, None, "run this".into());
@@ -307,21 +433,42 @@ mod tests {
     #[test]
     fn distro_commands() {
         let ubuntu24 = "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"";
-        assert_eq!(linux_fix_command(ubuntu24), "sudo apt install libavformat60 libavcodec60 libavutil58 libswscale7");
+        assert_eq!(
+            linux_fix_command(ubuntu24),
+            "sudo apt install libavformat60 libavcodec60 libavutil58 libswscale7"
+        );
         let ubuntu26 = "ID=ubuntu\nVERSION_ID=\"26.04\"";
         assert!(linux_fix_command(ubuntu26).contains("libavformat62"));
-        assert!(linux_fix_command("ID=pop\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"24.04\"").contains("libavformat60"));
-        assert_eq!(linux_fix_command("ID=fedora\nVERSION_ID=42"), "sudo dnf install ffmpeg-free");
+        assert!(
+            linux_fix_command("ID=pop\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"24.04\"")
+                .contains("libavformat60")
+        );
+        assert_eq!(
+            linux_fix_command("ID=fedora\nVERSION_ID=42"),
+            "sudo dnf install ffmpeg-free"
+        );
         assert!(linux_fix_command("ID=arch").contains("pacman"));
         assert!(linux_fix_command("ID=weird").starts_with("Install your distribution"));
     }
 
     #[test]
     fn glob_and_asset_choice() {
-        assert!(glob_match("ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip", "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip"));
-        assert!(!glob_match("ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip", "ffmpeg-n8.0-latest-win64-gpl-shared-8.0.zip"));
-        assert!(!glob_match("ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip", "ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip"));
-        assert!(!glob_match("ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip", "ffmpeg-n8.0-latest-winarm64-lgpl-shared-8.0.zip"));
+        assert!(glob_match(
+            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
+            "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip"
+        ));
+        assert!(!glob_match(
+            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
+            "ffmpeg-n8.0-latest-win64-gpl-shared-8.0.zip"
+        ));
+        assert!(!glob_match(
+            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
+            "ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip"
+        ));
+        assert!(!glob_match(
+            "ffmpeg-n8*-latest-win64-lgpl-shared-8*.zip",
+            "ffmpeg-n8.0-latest-winarm64-lgpl-shared-8.0.zip"
+        ));
         let assets: Vec<(String, String, u64)> = [
             "ffmpeg-master-latest-win64-lgpl-shared.zip",
             "ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip",
@@ -332,7 +479,10 @@ mod tests {
         .iter()
         .map(|n| (n.to_string(), format!("https://x/{n}"), 5))
         .collect();
-        assert_eq!(pick_ffmpeg_asset(&assets, "win64").unwrap().name, "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip");
+        assert_eq!(
+            pick_ffmpeg_asset(&assets, "win64").unwrap().name,
+            "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip"
+        );
         assert!(pick_ffmpeg_asset(&assets, "winarm64").is_none());
     }
 
@@ -354,13 +504,17 @@ mod tests {
     fn extracts_only_bin_dlls() {
         let dir = tempfile::tempdir().unwrap();
         let z = dir.path().join("f.zip");
-        std::fs::write(&z, build_zip(&[
-            ("ffmpeg-n8.0/bin/avformat-62.dll", b"A"),
-            ("ffmpeg-n8.0/bin/ffmpeg.exe", b"E"),
-            ("ffmpeg-n8.0/lib/avformat.lib", b"L"),
-            ("ffmpeg-n8.0/include/x.h", b"H"),
-            ("ffmpeg-n8.0/bin/swscale-9.dll", b"S"),
-        ])).unwrap();
+        std::fs::write(
+            &z,
+            build_zip(&[
+                ("ffmpeg-n8.0/bin/avformat-62.dll", b"A"),
+                ("ffmpeg-n8.0/bin/ffmpeg.exe", b"E"),
+                ("ffmpeg-n8.0/lib/avformat.lib", b"L"),
+                ("ffmpeg-n8.0/include/x.h", b"H"),
+                ("ffmpeg-n8.0/bin/swscale-9.dll", b"S"),
+            ]),
+        )
+        .unwrap();
         let out = dir.path().join("bin");
         let mut names = extract_dlls(&z, &out).unwrap();
         names.sort();
@@ -374,30 +528,80 @@ mod tests {
     #[tokio::test]
     async fn installs_from_a_local_release_listing_and_checks_the_checksum() {
         use sha2::{Digest, Sha256};
-        let zip_bytes = build_zip(&[("ffmpeg-n8.0-latest-win64-lgpl-shared-8.0/bin/avformat-62.dll", b"DLL")]);
+        let zip_bytes = build_zip(&[(
+            "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0/bin/avformat-62.dll",
+            b"DLL",
+        )]);
         let name = "ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip";
         let hash = hex::encode(Sha256::digest(&zip_bytes));
         let server = MockServer::start().await;
         let base = server.uri();
-        let listing = |size: u64| serde_json::json!({"assets": [
-            {"name": name, "browser_download_url": format!("{base}/{name}"), "size": size},
-            {"name": "checksums.sha256", "browser_download_url": format!("{base}/checksums.sha256"), "size": 10}
-        ]});
-        Mock::given(method("GET")).and(path("/rel")).respond_with(ResponseTemplate::new(200).set_body_json(listing(zip_bytes.len() as u64))).mount(&server).await;
-        Mock::given(method("GET")).and(path(format!("/{name}"))).respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes.clone())).mount(&server).await;
-        Mock::given(method("GET")).and(path("/checksums.sha256")).respond_with(ResponseTemplate::new(200).set_body_string(format!("{hash} *{name}\n"))).mount(&server).await;
+        let listing = |size: u64| {
+            serde_json::json!({"assets": [
+                {"name": name, "browser_download_url": format!("{base}/{name}"), "size": size},
+                {"name": "checksums.sha256", "browser_download_url": format!("{base}/checksums.sha256"), "size": 10}
+            ]})
+        };
+        Mock::given(method("GET"))
+            .and(path("/rel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(listing(zip_bytes.len() as u64)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes.clone()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/checksums.sha256"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!("{hash} *{name}\n")))
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().unwrap();
-        install_ffmpeg_from(&http_client().unwrap(), &format!("{base}/rel"), "win64", dir.path(), &|_| {}).await.unwrap();
-        assert_eq!(std::fs::read(dir.path().join("bin/avformat-62.dll")).unwrap(), b"DLL");
+        install_ffmpeg_from(
+            &http_client().unwrap(),
+            &format!("{base}/rel"),
+            "win64",
+            dir.path(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("bin/avformat-62.dll")).unwrap(),
+            b"DLL"
+        );
         assert!(!dir.path().join(".ffmpeg-download").exists());
 
         // wrong checksum is refused
         let dir2 = tempfile::tempdir().unwrap();
         server.reset().await;
-        Mock::given(method("GET")).and(path("/rel")).respond_with(ResponseTemplate::new(200).set_body_json(listing(zip_bytes.len() as u64))).mount(&server).await;
-        Mock::given(method("GET")).and(path(format!("/{name}"))).respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes)).mount(&server).await;
-        Mock::given(method("GET")).and(path("/checksums.sha256")).respond_with(ResponseTemplate::new(200).set_body_string(format!("{} *{name}\n", "0".repeat(64)))).mount(&server).await;
-        let err = install_ffmpeg_from(&http_client().unwrap(), &format!("{base}/rel"), "win64", dir2.path(), &|_| {}).await.unwrap_err();
+        Mock::given(method("GET"))
+            .and(path("/rel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(listing(zip_bytes.len() as u64)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/checksums.sha256"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(format!("{} *{name}\n", "0".repeat(64))),
+            )
+            .mount(&server)
+            .await;
+        let err = install_ffmpeg_from(
+            &http_client().unwrap(),
+            &format!("{base}/rel"),
+            "win64",
+            dir2.path(),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, OnyxError::Damaged));
         assert!(!dir2.path().join("bin/avformat-62.dll").exists());
     }

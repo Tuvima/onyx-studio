@@ -6,8 +6,8 @@ use crate::download::LocalModel;
 use crate::error::{OnyxError, Result};
 use crate::hardware::HardwareReport;
 use crate::plan::{estimate_fit_with, fit_from_plan, run_plan, Fit, FitBadge};
-use std::path::Path;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -48,14 +48,18 @@ pub struct Recommendation {
 fn machine(hw: &HardwareReport) -> (u64, u64, String) {
     let gpu = hw.gpus.iter().max_by_key(|g| g.vram_mib);
     let vram = gpu.map(|g| g.vram_mib * MIB).unwrap_or(0);
-    let name = gpu.map(|g| g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "")).unwrap_or_else(|| "graphics card".into());
+    let name = gpu
+        .map(|g| g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", ""))
+        .unwrap_or_else(|| "graphics card".into());
     (vram, hw.ram.available_bytes, name)
 }
 
 /// Whether the models drive (the fastest one the report found) can be read from directly.
 fn has_fast_drive(hw: &HardwareReport) -> bool {
     use crate::hardware::DriveSpeed;
-    hw.drives.iter().any(|d| matches!(d.speed, DriveSpeed::Fastest | DriveSpeed::Fast))
+    hw.drives
+        .iter()
+        .any(|d| matches!(d.speed, DriveSpeed::Fastest | DriveSpeed::Fast))
 }
 
 /// The best pack of a model for this PC: the largest one that fits the card, else the smallest that runs with RAM help.
@@ -63,10 +67,18 @@ pub fn best_pack(model: &CatalogModel, vram: u64, ram: u64, mmap_ok: bool) -> Op
     let scored: Vec<(Pack, Fit)> = model
         .packs
         .iter()
-        .map(|p| (p.clone(), estimate_fit_with(p.total_size, vram, ram, mmap_ok)))
+        .map(|p| {
+            (
+                p.clone(),
+                estimate_fit_with(p.total_size, vram, ram, mmap_ok),
+            )
+        })
         .filter(|(_, f)| f.badge != FitBadge::WontRun)
         .collect();
-    let gpu = scored.iter().filter(|(_, f)| f.badge == FitBadge::FitsGpu).max_by_key(|(p, _)| p.total_size);
+    let gpu = scored
+        .iter()
+        .filter(|(_, f)| f.badge == FitBadge::FitsGpu)
+        .max_by_key(|(p, _)| p.total_size);
     if let Some(best) = gpu {
         return Some(best.clone());
     }
@@ -76,9 +88,18 @@ pub fn best_pack(model: &CatalogModel, vram: u64, ram: u64, mmap_ok: bool) -> Op
 /// The VRAM tier (GiB) this PC belongs to: the largest pick tier that is not above its graphics memory.
 fn tier_for(vram_bytes: u64, catalog: &[CatalogModel]) -> Option<u32> {
     let gib = ((vram_bytes + 512 * MIB) / (1024 * MIB)) as u32;
-    let mut tiers: Vec<u32> = catalog.iter().filter(|m| m.source == Source::OnyxPick).filter_map(|m| m.recommended_for_vram_gib).collect();
+    let mut tiers: Vec<u32> = catalog
+        .iter()
+        .filter(|m| m.source == Source::OnyxPick)
+        .filter_map(|m| m.recommended_for_vram_gib)
+        .collect();
     tiers.sort_unstable();
-    tiers.iter().rev().find(|t| **t <= gib).or(tiers.first()).copied()
+    tiers
+        .iter()
+        .rev()
+        .find(|t| **t <= gib)
+        .or(tiers.first())
+        .copied()
 }
 
 /// How well a model runs on this PC. Downloaded models are checked by Basalt itself (`--gpu-plan`);
@@ -101,12 +122,24 @@ pub async fn get_fit(
     if let Some((_, fit)) = best_pack(model, vram, ram, mmap_ok) {
         return Ok(fit);
     }
-    let smallest = model.packs.iter().min_by_key(|p| p.total_size).ok_or_else(|| OnyxError::NotFound("There's no download for this model yet, so we can't tell how it would run.".into()))?;
+    let smallest = model
+        .packs
+        .iter()
+        .min_by_key(|p| p.total_size)
+        .ok_or_else(|| {
+            OnyxError::NotFound(
+                "There's no download for this model yet, so we can't tell how it would run.".into(),
+            )
+        })?;
     Ok(estimate_fit_with(smallest.total_size, vram, ram, mmap_ok))
 }
 
 /// Suggests models for the user's goals, best first.
-pub fn recommend(goals: &[Goal], hw: &HardwareReport, catalog: &[CatalogModel]) -> Vec<Recommendation> {
+pub fn recommend(
+    goals: &[Goal],
+    hw: &HardwareReport,
+    catalog: &[CatalogModel],
+) -> Vec<Recommendation> {
     let (vram, ram, gpu_name) = machine(hw);
     let mmap_ok = has_fast_drive(hw);
     let needed: Vec<Ability> = goals.iter().map(|g| g.ability()).collect();
@@ -117,16 +150,34 @@ pub fn recommend(goals: &[Goal], hw: &HardwareReport, catalog: &[CatalogModel]) 
         if !needed.iter().all(|a| m.abilities.contains(a)) {
             continue;
         }
-        let Some((pack, fit)) = best_pack(m, vram, ram, mmap_ok) else { continue };
-        let is_pick = m.source == Source::OnyxPick && m.recommended_for_vram_gib.is_some() && m.recommended_for_vram_gib == tier;
+        let Some((pack, fit)) = best_pack(m, vram, ram, mmap_ok) else {
+            continue;
+        };
+        let is_pick = m.source == Source::OnyxPick
+            && m.recommended_for_vram_gib.is_some()
+            && m.recommended_for_vram_gib == tier;
         let how = match fit.badge {
             FitBadge::FitsGpu => format!("fits entirely in your {gpu_name}'s memory"),
             _ => format!("runs well on your {gpu_name} with help from your RAM"),
         };
-        let start = if goals.is_empty() { "A good all-rounder that" } else { "Does everything you ticked and" };
+        let start = if goals.is_empty() {
+            "A good all-rounder that"
+        } else {
+            "Does everything you ticked and"
+        };
         let reason = format!("{start} {how}.");
         let rank_fit = if fit.badge == FitBadge::FitsGpu { 0 } else { 1 };
-        rows.push((if is_pick { 0 } else { 1 }, rank_fit, u64::MAX - m.max_context, Recommendation { model_id: m.id.clone(), pack, fit, reason }));
+        rows.push((
+            if is_pick { 0 } else { 1 },
+            rank_fit,
+            u64::MAX - m.max_context,
+            Recommendation {
+                model_id: m.id.clone(),
+                pack,
+                fit,
+                reason,
+            },
+        ));
     }
     rows.sort_by(|a, b| (a.0, a.1, a.2, &a.3.model_id).cmp(&(b.0, b.1, b.2, &b.3.model_id)));
     rows.into_iter().map(|r| r.3).collect()
@@ -143,12 +194,39 @@ mod tests {
 
     fn reference_hw() -> HardwareReport {
         HardwareReport {
-            os: OsInfo { family: OsFamily::Windows, name: "Windows".into(), version: "11".into(), arch: "x64".into() },
-            cpu: CpuInfo { name: "cpu".into(), cores: 8, threads: 16, avx2: true },
-            ram: RamInfo { total_bytes: 31 * GIB, available_bytes: 13 * GIB },
-            gpus: vec![GpuInfo { index: 0, name: "NVIDIA GeForce RTX 5080".into(), vram_mib: 16_303, used_mib: 2_227, driver: "621.47".into(), compute_cap: "12.0".into() }],
+            os: OsInfo {
+                family: OsFamily::Windows,
+                name: "Windows".into(),
+                version: "11".into(),
+                arch: "x64".into(),
+            },
+            cpu: CpuInfo {
+                name: "cpu".into(),
+                cores: 8,
+                threads: 16,
+                avx2: true,
+            },
+            ram: RamInfo {
+                total_bytes: 31 * GIB,
+                available_bytes: 13 * GIB,
+            },
+            gpus: vec![GpuInfo {
+                index: 0,
+                name: "NVIDIA GeForce RTX 5080".into(),
+                vram_mib: 16_303,
+                used_mib: 2_227,
+                driver: "621.47".into(),
+                compute_cap: "12.0".into(),
+            }],
             glibc: None,
-            drives: vec![DriveInfo { mount: "E:\\".into(), label: "Data".into(), kind: DriveKind::Nvme, total_bytes: 2000 * GIB, free_bytes: 1600 * GIB, speed: DriveSpeed::Fastest }],
+            drives: vec![DriveInfo {
+                mount: "E:\\".into(),
+                label: "Data".into(),
+                kind: DriveKind::Nvme,
+                total_bytes: 2000 * GIB,
+                free_bytes: 1600 * GIB,
+                speed: DriveSpeed::Fastest,
+            }],
             role: Role::Host,
             role_reason: String::new(),
             checks: vec![],
@@ -156,13 +234,32 @@ mod tests {
     }
 
     fn pack(file: &str, size: u64, quant: &str) -> Pack {
-        Pack { file: file.into(), total_size: size, quant: quant.into(), parts: vec![PackFile { name: file.into(), size, sha256: "a".repeat(64) }] }
+        Pack {
+            file: file.into(),
+            total_size: size,
+            quant: quant.into(),
+            parts: vec![PackFile {
+                name: file.into(),
+                size,
+                sha256: "a".repeat(64),
+            }],
+        }
     }
 
     fn catalog() -> Vec<CatalogModel> {
-        let basalt: Vec<BasaltModel> = serde_json::from_value(serde_json::from_str::<serde_json::Value>(crate::catalog::EMBEDDED_BASALT_MODELS).unwrap()["models"].clone()).unwrap();
+        let basalt: Vec<BasaltModel> = serde_json::from_value(
+            serde_json::from_str::<serde_json::Value>(crate::catalog::EMBEDDED_BASALT_MODELS)
+                .unwrap()["models"]
+                .clone(),
+        )
+        .unwrap();
         let onyx: OnyxCatalog = serde_json::from_str(crate::catalog::EMBEDDED_CATALOG).unwrap();
-        let mut cat = build_catalog(&BuildInput { basalt, onyx, listings: HashMap::new(), ..Default::default() });
+        let mut cat = build_catalog(&BuildInput {
+            basalt,
+            onyx,
+            listings: HashMap::new(),
+            ..Default::default()
+        });
         let sizes = [
             ("Qwen4-35B-A3B", 34_384_266_513u64),
             ("Gemma-4-12B", 14_400_000_000),
@@ -186,7 +283,10 @@ mod tests {
         let recs = recommend(&[Goal::Chat], &reference_hw(), &catalog());
         assert_eq!(recs[0].model_id, "Qwen4-35B-A3B");
         assert_eq!(recs[0].fit.badge, FitBadge::RamHelp);
-        assert_eq!(recs[0].reason, "Does everything you ticked and runs well on your RTX 5080 with help from your RAM.");
+        assert_eq!(
+            recs[0].reason,
+            "Does everything you ticked and runs well on your RTX 5080 with help from your RAM."
+        );
         // A model that fits the card entirely comes right after the pick.
         assert_eq!(recs[1].model_id, "Gemma-4-12B");
         assert_eq!(recs[1].fit.badge, FitBadge::FitsGpu);
@@ -202,7 +302,11 @@ mod tests {
         assert!(!recs.is_empty());
         for r in &recs {
             let m = cat.iter().find(|m| m.id == r.model_id).unwrap();
-            assert!(m.abilities.contains(&Ability::Video), "{} lacks video", m.id);
+            assert!(
+                m.abilities.contains(&Ability::Video),
+                "{} lacks video",
+                m.id
+            );
         }
         assert!(recs.iter().all(|r| r.model_id != "Gemma-4-12B"));
         assert_eq!(recs[0].model_id, "Qwen4-35B-A3B");
@@ -211,10 +315,17 @@ mod tests {
     #[test]
     fn every_goal_must_be_covered() {
         let cat = catalog();
-        let recs = recommend(&[Goal::Pictures, Goal::LongDocuments], &reference_hw(), &cat);
+        let recs = recommend(
+            &[Goal::Pictures, Goal::LongDocuments],
+            &reference_hw(),
+            &cat,
+        );
         for r in &recs {
             let m = cat.iter().find(|m| m.id == r.model_id).unwrap();
-            assert!(m.abilities.contains(&Ability::Pictures) && m.abilities.contains(&Ability::LongDocuments));
+            assert!(
+                m.abilities.contains(&Ability::Pictures)
+                    && m.abilities.contains(&Ability::LongDocuments)
+            );
         }
         assert!(!recs.is_empty());
     }
@@ -234,20 +345,49 @@ mod tests {
     async fn get_fit_estimates_when_not_downloaded() {
         let cat = catalog();
         let q = cat.iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
-        let fit = get_fit(q, None, &reference_hw(), None, &SimpleSettings::default()).await.unwrap();
+        let fit = get_fit(q, None, &reference_hw(), None, &SimpleSettings::default())
+            .await
+            .unwrap();
         assert_eq!((fit.badge, fit.estimate), (FitBadge::RamHelp, true));
         let g = cat.iter().find(|m| m.id == "Gemma-4-12B").unwrap();
-        assert_eq!(get_fit(g, None, &reference_hw(), None, &SimpleSettings::default()).await.unwrap().badge, FitBadge::FitsGpu);
+        assert_eq!(
+            get_fit(g, None, &reference_hw(), None, &SimpleSettings::default())
+                .await
+                .unwrap()
+                .badge,
+            FitBadge::FitsGpu
+        );
         let e = cat.iter().find(|m| m.id == "ERNIE-5.5-Flash").unwrap();
-        assert_eq!(get_fit(e, None, &reference_hw(), None, &SimpleSettings::default()).await.unwrap().badge, FitBadge::WontRun);
+        assert_eq!(
+            get_fit(e, None, &reference_hw(), None, &SimpleSettings::default())
+                .await
+                .unwrap()
+                .badge,
+            FitBadge::WontRun
+        );
         let none = cat.iter().find(|m| m.id == "Hy4-flash").unwrap();
-        assert!(get_fit(none, None, &reference_hw(), None, &SimpleSettings::default()).await.is_err());
+        assert!(get_fit(
+            none,
+            None,
+            &reference_hw(),
+            None,
+            &SimpleSettings::default()
+        )
+        .await
+        .is_err());
     }
 
     #[test]
     fn picks_the_largest_pack_that_fits_the_card() {
-        let mut m = catalog().into_iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
-        m.packs = vec![pack("a.basalt", 34_384_266_513, "NVFP4"), pack("b.basalt", 12_000_000_000, "Q4"), pack("c.basalt", 14_000_000_000, "Q5")];
+        let mut m = catalog()
+            .into_iter()
+            .find(|m| m.id == "Qwen4-35B-A3B")
+            .unwrap();
+        m.packs = vec![
+            pack("a.basalt", 34_384_266_513, "NVFP4"),
+            pack("b.basalt", 12_000_000_000, "Q4"),
+            pack("c.basalt", 14_000_000_000, "Q5"),
+        ];
         let (p, f) = best_pack(&m, 16_303 * MIB, 13 * GIB, true).unwrap();
         assert_eq!(p.file, "c.basalt");
         assert_eq!(f.badge, FitBadge::FitsGpu);

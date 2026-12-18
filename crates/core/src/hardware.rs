@@ -171,11 +171,22 @@ fn parse_nvidia_line(line: &str) -> Option<GpuInfo> {
     if name.is_empty() || driver.is_empty() || !compute_cap.contains('.') {
         return None;
     }
-    Some(GpuInfo { index, name, vram_mib, used_mib, driver, compute_cap })
+    Some(GpuInfo {
+        index,
+        name,
+        vram_mib,
+        used_mib,
+        driver,
+        compute_cap,
+    })
 }
 
 fn find_nvidia_smi() -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "nvidia-smi.exe" } else { "nvidia-smi" };
+    let exe = if cfg!(windows) {
+        "nvidia-smi.exe"
+    } else {
+        "nvidia-smi"
+    };
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(exe);
@@ -220,24 +231,21 @@ pub fn driver_major(driver: &str) -> Option<u32> {
 /// Pulls the glibc version out of `ldd --version` output ("ldd (Ubuntu GLIBC 2.39-0ubuntu8.3) 2.39").
 pub fn parse_glibc_version(ldd_output: &str) -> Option<String> {
     let first = ldd_output.lines().next()?;
-    first
-        .split_whitespace()
-        .rev()
-        .find_map(|tok| {
-            let tok = tok.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
-            let mut it = tok.split('.');
-            let major = it.next()?;
-            let minor = it.next()?;
-            if major.chars().all(|c| c.is_ascii_digit())
-                && minor.chars().all(|c| c.is_ascii_digit())
-                && !major.is_empty()
-                && !minor.is_empty()
-            {
-                Some(format!("{major}.{minor}"))
-            } else {
-                None
-            }
-        })
+    first.split_whitespace().rev().find_map(|tok| {
+        let tok = tok.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+        let mut it = tok.split('.');
+        let major = it.next()?;
+        let minor = it.next()?;
+        if major.chars().all(|c| c.is_ascii_digit())
+            && minor.chars().all(|c| c.is_ascii_digit())
+            && !major.is_empty()
+            && !minor.is_empty()
+        {
+            Some(format!("{major}.{minor}"))
+        } else {
+            None
+        }
+    })
 }
 
 /// True when `version` ("2.39") is at least `major.minor`.
@@ -256,8 +264,8 @@ fn detect_glibc() -> Option<String> {
         return None;
     }
     let out = Command::new("ldd").arg("--version").output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).to_string()
-        + &String::from_utf8_lossy(&out.stderr);
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     parse_glibc_version(&text)
 }
 
@@ -271,7 +279,20 @@ pub fn classify_drive(
     removable: bool,
 ) -> DriveKind {
     let fs = file_system.to_ascii_lowercase();
-    let network_fs = ["nfs", "nfs4", "cifs", "smb", "smbfs", "smb3", "sshfs", "fuse.sshfs", "afpfs", "9p", "davfs", "webdav"];
+    let network_fs = [
+        "nfs",
+        "nfs4",
+        "cifs",
+        "smb",
+        "smbfs",
+        "smb3",
+        "sshfs",
+        "fuse.sshfs",
+        "afpfs",
+        "9p",
+        "davfs",
+        "webdav",
+    ];
     if network_fs.contains(&fs.as_str()) || device.starts_with("\\\\") || device.starts_with("//") {
         return DriveKind::Network;
     }
@@ -300,8 +321,26 @@ pub fn speed_for(kind: DriveKind) -> DriveSpeed {
 
 fn is_pseudo_fs(fs: &str, mount: &str) -> bool {
     let pseudo = [
-        "tmpfs", "devtmpfs", "overlay", "squashfs", "proc", "sysfs", "cgroup", "cgroup2", "efivarfs", "ramfs", "devfs",
-        "autofs", "fuse.portal", "fusectl", "debugfs", "tracefs", "securityfs", "pstore", "bpf", "configfs",
+        "tmpfs",
+        "devtmpfs",
+        "overlay",
+        "squashfs",
+        "proc",
+        "sysfs",
+        "cgroup",
+        "cgroup2",
+        "efivarfs",
+        "ramfs",
+        "devfs",
+        "autofs",
+        "fuse.portal",
+        "fusectl",
+        "debugfs",
+        "tracefs",
+        "securityfs",
+        "pstore",
+        "bpf",
+        "configfs",
     ];
     pseudo.contains(&fs)
         || mount.starts_with("/proc")
@@ -333,7 +372,11 @@ pub fn list_drives() -> Vec<DriveInfo> {
                 _ => None,
             };
             let kind = classify_drive(&device, &fs, sys_kind, d.is_removable());
-            let label = if device.is_empty() || device.starts_with("/dev/") { mount.clone() } else { device };
+            let label = if device.is_empty() || device.starts_with("/dev/") {
+                mount.clone()
+            } else {
+                device
+            };
             Some(DriveInfo {
                 mount,
                 label,
@@ -371,7 +414,10 @@ fn gpu_is_supported(gpu: &GpuInfo, arch: &str) -> bool {
 }
 
 fn best_supported_gpu(r: &HardwareReport) -> Option<&GpuInfo> {
-    r.gpus.iter().filter(|g| gpu_is_supported(g, &r.os.arch)).max_by_key(|g| g.vram_mib)
+    r.gpus
+        .iter()
+        .filter(|g| gpu_is_supported(g, &r.os.arch))
+        .max_by_key(|g| g.vram_mib)
 }
 
 /// Decides the role and explains why in plain English.
@@ -446,7 +492,11 @@ pub fn decide_role(r: &HardwareReport) -> (Role, String) {
     }
     (
         Role::Host,
-        format!("{} with {} GB of memory can run Basalt, so this PC can host your AI.", gpu.name, gpu.vram_mib.div_ceil(1024)),
+        format!(
+            "{} with {} GB of memory can run Basalt, so this PC can host your AI.",
+            gpu.name,
+            gpu.vram_mib.div_ceil(1024)
+        ),
     )
 }
 
@@ -454,8 +504,20 @@ fn gb(bytes: u64) -> u64 {
     (bytes as f64 / GIB as f64).round() as u64
 }
 
-fn check(id: &str, status: CheckStatus, title: &str, detail: impl Into<String>, fix: Option<&str>) -> Check {
-    Check { id: id.into(), status, title: title.into(), detail: detail.into(), fix: fix.map(String::from) }
+fn check(
+    id: &str,
+    status: CheckStatus,
+    title: &str,
+    detail: impl Into<String>,
+    fix: Option<&str>,
+) -> Check {
+    Check {
+        id: id.into(),
+        status,
+        title: title.into(),
+        detail: detail.into(),
+        fix: fix.map(String::from),
+    }
 }
 
 /// Builds the plain-English checklist shown on the first screen.
@@ -471,13 +533,27 @@ pub fn build_checks(r: &HardwareReport, min_driver: u32) -> Vec<Check> {
             } else {
                 (CheckStatus::Ok, "", None)
             };
-            check("gpu", status, "Graphics card", format!("NVIDIA {} with {} GB of memory{}", g.name.trim_start_matches("NVIDIA "), g.vram_mib.div_ceil(1024), extra), fix)
+            check(
+                "gpu",
+                status,
+                "Graphics card",
+                format!(
+                    "NVIDIA {} with {} GB of memory{}",
+                    g.name.trim_start_matches("NVIDIA "),
+                    g.vram_mib.div_ceil(1024),
+                    extra
+                ),
+                fix,
+            )
         }
         (None, Some(g)) => check(
             "gpu",
             CheckStatus::Fail,
             "Graphics card",
-            format!("{} isn't an RTX 50-series card, which Basalt needs.", g.name),
+            format!(
+                "{} isn't an RTX 50-series card, which Basalt needs.",
+                g.name
+            ),
             Some("Use this computer as a client, with a host PC or cloud AI."),
         ),
         (None, None) => check(
@@ -493,12 +569,21 @@ pub fn build_checks(r: &HardwareReport, min_driver: u32) -> Vec<Check> {
     if let Some(g) = gpu.or(r.gpus.first()) {
         let major = driver_major(&g.driver);
         out.push(match major {
-            Some(m) if m >= min_driver => check("driver", CheckStatus::Ok, "Graphics driver", format!("Version {}, new enough", g.driver), None),
+            Some(m) if m >= min_driver => check(
+                "driver",
+                CheckStatus::Ok,
+                "Graphics driver",
+                format!("Version {}, new enough", g.driver),
+                None,
+            ),
             _ => check(
                 "driver",
                 CheckStatus::Fail,
                 "Graphics driver",
-                format!("Version {} is too old. Basalt needs version {min_driver} or newer.", g.driver),
+                format!(
+                    "Version {} is too old. Basalt needs version {min_driver} or newer.",
+                    g.driver
+                ),
                 Some("Update your graphics driver"),
             ),
         });
@@ -524,7 +609,13 @@ pub fn build_checks(r: &HardwareReport, min_driver: u32) -> Vec<Check> {
     // Processor
     let cpu_detail = format!("{}, {} cores", r.cpu.name.trim(), r.cpu.cores);
     out.push(if r.os.arch == "x64" && !r.cpu.avx2 {
-        check("processor", CheckStatus::Fail, "Processor", format!("{cpu_detail}. It lacks AVX2, which Basalt needs."), Some("Use this computer as a client, with a host PC or cloud AI."))
+        check(
+            "processor",
+            CheckStatus::Fail,
+            "Processor",
+            format!("{cpu_detail}. It lacks AVX2, which Basalt needs."),
+            Some("Use this computer as a client, with a host PC or cloud AI."),
+        )
     } else {
         check("processor", CheckStatus::Ok, "Processor", cpu_detail, None)
     });
@@ -553,12 +644,48 @@ pub fn build_checks(r: &HardwareReport, min_driver: u32) -> Vec<Check> {
 
     // Operating system
     out.push(match r.os.family {
-        OsFamily::Macos => check("os", CheckStatus::Fail, "Operating system", format!("{} {}. Macs can't host Basalt.", r.os.name, r.os.version), Some("Use this Mac as a client.")),
-        OsFamily::Windows => check("os", CheckStatus::Ok, "Operating system", format!("{} {}", r.os.name, r.os.version), None),
+        OsFamily::Macos => check(
+            "os",
+            CheckStatus::Fail,
+            "Operating system",
+            format!("{} {}. Macs can't host Basalt.", r.os.name, r.os.version),
+            Some("Use this Mac as a client."),
+        ),
+        OsFamily::Windows => check(
+            "os",
+            CheckStatus::Ok,
+            "Operating system",
+            format!("{} {}", r.os.name, r.os.version),
+            None,
+        ),
         OsFamily::Linux => match &r.glibc {
-            Some(v) if version_at_least(v, 2, 38) => check("os", CheckStatus::Ok, "Operating system", format!("{} {}", r.os.name, r.os.version), None),
-            Some(v) => check("os", CheckStatus::Fail, "Operating system", format!("{} {} is too old for Basalt (glibc {v}; it needs 2.38 or newer).", r.os.name, r.os.version), Some("Update to Ubuntu 24.04 or newer, or use Basalt's container image.")),
-            None => check("os", CheckStatus::Warn, "Operating system", format!("{} {}. We couldn't check its glibc version.", r.os.name, r.os.version), None),
+            Some(v) if version_at_least(v, 2, 38) => check(
+                "os",
+                CheckStatus::Ok,
+                "Operating system",
+                format!("{} {}", r.os.name, r.os.version),
+                None,
+            ),
+            Some(v) => check(
+                "os",
+                CheckStatus::Fail,
+                "Operating system",
+                format!(
+                    "{} {} is too old for Basalt (glibc {v}; it needs 2.38 or newer).",
+                    r.os.name, r.os.version
+                ),
+                Some("Update to Ubuntu 24.04 or newer, or use Basalt's container image."),
+            ),
+            None => check(
+                "os",
+                CheckStatus::Warn,
+                "Operating system",
+                format!(
+                    "{} {}. We couldn't check its glibc version.",
+                    r.os.name, r.os.version
+                ),
+                None,
+            ),
         },
     });
     out
@@ -607,15 +734,24 @@ pub fn get_hardware_report(min_driver: Option<u32>) -> HardwareReport {
     });
     let cpus = sys.as_ref().map(|s| s.cpus()).unwrap_or(&[]);
     let cpu = CpuInfo {
-        name: cpus.first().map(|c| c.brand().to_string()).unwrap_or_default(),
+        name: cpus
+            .first()
+            .map(|c| c.brand().to_string())
+            .unwrap_or_default(),
         cores: System::physical_core_count().unwrap_or(cpus.len()) as u32,
         threads: cpus.len() as u32,
         avx2: avx2(),
     };
     let ram = sys
         .as_ref()
-        .map(|s| RamInfo { total_bytes: s.total_memory(), available_bytes: s.available_memory() })
-        .unwrap_or(RamInfo { total_bytes: 0, available_bytes: 0 });
+        .map(|s| RamInfo {
+            total_bytes: s.total_memory(),
+            available_bytes: s.available_memory(),
+        })
+        .unwrap_or(RamInfo {
+            total_bytes: 0,
+            available_bytes: 0,
+        });
     let mut report = HardwareReport {
         os: os_info(),
         cpu,
@@ -642,9 +778,22 @@ mod tests {
 
     fn report(family: OsFamily, gpus: Vec<GpuInfo>, ram_gib: u64) -> HardwareReport {
         HardwareReport {
-            os: OsInfo { family, name: "Windows".into(), version: "11".into(), arch: "x64".into() },
-            cpu: CpuInfo { name: "AMD Ryzen 7 9800X3D".into(), cores: 8, threads: 16, avx2: true },
-            ram: RamInfo { total_bytes: ram_gib * GIB, available_bytes: 13 * GIB },
+            os: OsInfo {
+                family,
+                name: "Windows".into(),
+                version: "11".into(),
+                arch: "x64".into(),
+            },
+            cpu: CpuInfo {
+                name: "AMD Ryzen 7 9800X3D".into(),
+                cores: 8,
+                threads: 16,
+                avx2: true,
+            },
+            ram: RamInfo {
+                total_bytes: ram_gib * GIB,
+                available_bytes: 13 * GIB,
+            },
             gpus,
             glibc: Some("2.39".into()),
             drives: vec![DriveInfo {
@@ -662,7 +811,14 @@ mod tests {
     }
 
     fn rtx5080(driver: &str) -> GpuInfo {
-        GpuInfo { index: 0, name: "NVIDIA GeForce RTX 5080".into(), vram_mib: 16303, used_mib: 2227, driver: driver.into(), compute_cap: "12.0".into() }
+        GpuInfo {
+            index: 0,
+            name: "NVIDIA GeForce RTX 5080".into(),
+            vram_mib: 16303,
+            used_mib: 2227,
+            driver: driver.into(),
+            compute_cap: "12.0".into(),
+        }
     }
 
     #[test]
@@ -696,8 +852,14 @@ mod tests {
 
     #[test]
     fn parses_glibc() {
-        assert_eq!(parse_glibc_version("ldd (Ubuntu GLIBC 2.39-0ubuntu8.3) 2.39\nCopyright").as_deref(), Some("2.39"));
-        assert_eq!(parse_glibc_version("ldd (GNU libc) 2.35").as_deref(), Some("2.35"));
+        assert_eq!(
+            parse_glibc_version("ldd (Ubuntu GLIBC 2.39-0ubuntu8.3) 2.39\nCopyright").as_deref(),
+            Some("2.39")
+        );
+        assert_eq!(
+            parse_glibc_version("ldd (GNU libc) 2.35").as_deref(),
+            Some("2.35")
+        );
         assert_eq!(parse_glibc_version("nonsense"), None);
         assert_eq!(parse_glibc_version(""), None);
         assert!(version_at_least("2.39", 2, 38));
@@ -716,9 +878,17 @@ mod tests {
         let mem = checks.iter().find(|c| c.id == "memory").unwrap();
         assert_eq!(mem.status, CheckStatus::Warn);
         assert!(mem.detail.contains("We recommend 32 GB"));
-        assert!(checks.iter().all(|c| c.id == "memory" || c.status == CheckStatus::Ok), "{checks:?}");
+        assert!(
+            checks
+                .iter()
+                .all(|c| c.id == "memory" || c.status == CheckStatus::Ok),
+            "{checks:?}"
+        );
         let ids: Vec<_> = checks.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["gpu", "driver", "memory", "processor", "storage", "os"]);
+        assert_eq!(
+            ids,
+            ["gpu", "driver", "memory", "processor", "storage", "os"]
+        );
     }
 
     #[test]
@@ -757,12 +927,18 @@ mod tests {
         let (role, _) = decide_role(&r);
         assert_eq!(role, Role::Host);
         r.role = role;
-        let d = build_checks(&r, 580).into_iter().find(|c| c.id == "driver").unwrap();
+        let d = build_checks(&r, 580)
+            .into_iter()
+            .find(|c| c.id == "driver")
+            .unwrap();
         assert_eq!(d.status, CheckStatus::Fail);
         assert_eq!(d.fix.as_deref(), Some("Update your graphics driver"));
         assert!(NVIDIA_DRIVERS_URL.starts_with("https://www.nvidia.com"));
         // overriding the minimum passes it
-        let d = build_checks(&r, 570).into_iter().find(|c| c.id == "driver").unwrap();
+        let d = build_checks(&r, 570)
+            .into_iter()
+            .find(|c| c.id == "driver")
+            .unwrap();
         assert_eq!(d.status, CheckStatus::Ok);
     }
 
@@ -770,11 +946,26 @@ mod tests {
     fn limited_host_cases() {
         let mut small = rtx5080("580.1");
         small.vram_mib = 8151;
-        assert_eq!(decide_role(&report(OsFamily::Windows, vec![small], 64)).0, Role::LimitedHost);
-        assert_eq!(decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 24)).0, Role::LimitedHost);
-        assert_eq!(decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 16)).0, Role::LimitedHost);
-        assert_eq!(decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 8)).0, Role::Client);
-        assert_eq!(decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 32)).0, Role::Host);
+        assert_eq!(
+            decide_role(&report(OsFamily::Windows, vec![small], 64)).0,
+            Role::LimitedHost
+        );
+        assert_eq!(
+            decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 24)).0,
+            Role::LimitedHost
+        );
+        assert_eq!(
+            decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 16)).0,
+            Role::LimitedHost
+        );
+        assert_eq!(
+            decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 8)).0,
+            Role::Client
+        );
+        assert_eq!(
+            decide_role(&report(OsFamily::Windows, vec![rtx5080("580.1")], 32)).0,
+            Role::Host
+        );
     }
 
     #[test]
@@ -791,19 +982,50 @@ mod tests {
     }
 
     fn drive(mount: &str, kind: DriveKind, free: u64) -> DriveInfo {
-        DriveInfo { mount: mount.into(), label: mount.into(), kind, total_bytes: 4000 * GIB, free_bytes: free * GIB, speed: speed_for(kind) }
+        DriveInfo {
+            mount: mount.into(),
+            label: mount.into(),
+            kind,
+            total_bytes: 4000 * GIB,
+            free_bytes: free * GIB,
+            speed: speed_for(kind),
+        }
     }
 
     #[test]
     fn drive_classification() {
-        assert_eq!(classify_drive("/dev/nvme0n1p2", "ext4", Some(true), false), DriveKind::Nvme);
-        assert_eq!(classify_drive("/dev/sda1", "ext4", Some(true), false), DriveKind::Ssd);
-        assert_eq!(classify_drive("/dev/sdb1", "ext4", Some(false), false), DriveKind::Hdd);
-        assert_eq!(classify_drive("Samsung 990 NVMe", "NTFS", Some(true), false), DriveKind::Nvme);
-        assert_eq!(classify_drive("Data", "NTFS", Some(true), false), DriveKind::Ssd);
-        assert_eq!(classify_drive("server:/share", "nfs4", None, false), DriveKind::Network);
-        assert_eq!(classify_drive("\\\\nas\\share", "NTFS", None, false), DriveKind::Network);
-        assert_eq!(classify_drive("/dev/sdc1", "vfat", Some(true), true), DriveKind::Removable);
+        assert_eq!(
+            classify_drive("/dev/nvme0n1p2", "ext4", Some(true), false),
+            DriveKind::Nvme
+        );
+        assert_eq!(
+            classify_drive("/dev/sda1", "ext4", Some(true), false),
+            DriveKind::Ssd
+        );
+        assert_eq!(
+            classify_drive("/dev/sdb1", "ext4", Some(false), false),
+            DriveKind::Hdd
+        );
+        assert_eq!(
+            classify_drive("Samsung 990 NVMe", "NTFS", Some(true), false),
+            DriveKind::Nvme
+        );
+        assert_eq!(
+            classify_drive("Data", "NTFS", Some(true), false),
+            DriveKind::Ssd
+        );
+        assert_eq!(
+            classify_drive("server:/share", "nfs4", None, false),
+            DriveKind::Network
+        );
+        assert_eq!(
+            classify_drive("\\\\nas\\share", "NTFS", None, false),
+            DriveKind::Network
+        );
+        assert_eq!(
+            classify_drive("/dev/sdc1", "vfat", Some(true), true),
+            DriveKind::Removable
+        );
         assert_eq!(classify_drive("x", "ext4", None, false), DriveKind::Unknown);
     }
 
@@ -821,7 +1043,10 @@ mod tests {
         sort_drives(&mut drives);
         let order: Vec<_> = drives.iter().map(|d| d.mount.as_str()).collect();
         assert_eq!(&order[..3], ["F:", "E:", "D:"]);
-        let only_bad = vec![drive("N:", DriveKind::Network, 100), drive("U:", DriveKind::Removable, 100)];
+        let only_bad = vec![
+            drive("N:", DriveKind::Network, 100),
+            drive("U:", DriveKind::Removable, 100),
+        ];
         assert!(suggest_models_drive(&only_bad).is_none());
     }
 
@@ -833,7 +1058,10 @@ mod tests {
         assert_eq!(v["role"], "client");
         assert_eq!(v["gpus"][0]["vramMib"], 16303);
         assert_eq!(v["drives"][0]["kind"], "nvme");
-        assert_eq!(serde_json::to_value(Role::LimitedHost).unwrap(), "limited-host");
+        assert_eq!(
+            serde_json::to_value(Role::LimitedHost).unwrap(),
+            "limited-host"
+        );
         assert!(v.get("roleReason").is_some());
     }
 

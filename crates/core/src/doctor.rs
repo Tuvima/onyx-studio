@@ -145,15 +145,25 @@ fn plain_fix(id: &str) -> (Option<&'static str>, Option<&'static str>) {
 
 /// Parses the object `basalt doctor --json` prints. Refuses a schema it doesn't know.
 pub fn parse_doctor_json(text: &str) -> Result<DoctorReport> {
-    let raw: RawDoctor = serde_json::from_str(text.trim()).map_err(|e| OnyxError::Tool(format!("Basalt's health check gave an unreadable answer ({e})")))?;
+    let raw: RawDoctor = serde_json::from_str(text.trim()).map_err(|e| {
+        OnyxError::Tool(format!(
+            "Basalt's health check gave an unreadable answer ({e})"
+        ))
+    })?;
     if raw.schema != 1 {
-        return Err(OnyxError::Tool("Basalt's health check uses a newer format than this Onyx Studio understands".into()));
+        return Err(OnyxError::Tool(
+            "Basalt's health check uses a newer format than this Onyx Studio understands".into(),
+        ));
     }
     let checks = raw
         .checks
         .into_iter()
         .map(|c| {
-            let (fix, fix_url) = if c.status == CheckStatus::Fail { plain_fix(&c.id) } else { (None, None) };
+            let (fix, fix_url) = if c.status == CheckStatus::Fail {
+                plain_fix(&c.id)
+            } else {
+                (None, None)
+            };
             DoctorCheck {
                 title: plain_title(&c.id).into(),
                 fix: fix.map(String::from),
@@ -168,7 +178,16 @@ pub fn parse_doctor_json(text: &str) -> Result<DoctorReport> {
         ok: raw.ok,
         driver_version: raw.driver.as_ref().and_then(|d| d.name.clone()),
         cuda_version: raw.driver.and_then(|d| d.cuda),
-        gpus: raw.gpus.into_iter().map(|g| DoctorGpu { index: g.index, name: g.name, arch: g.arch, vram_mib: g.vram_mib }).collect(),
+        gpus: raw
+            .gpus
+            .into_iter()
+            .map(|g| DoctorGpu {
+                index: g.index,
+                name: g.name,
+                arch: g.arch,
+                vram_mib: g.vram_mib,
+            })
+            .collect(),
         cublas_version: raw.cuda.and_then(|c| c.cublas).and_then(|c| c.version),
         python_version: raw.python.and_then(|p| p.version),
         ram_total_mib: raw.ram.as_ref().and_then(|r| r.total_mib),
@@ -181,33 +200,50 @@ pub fn parse_doctor_json(text: &str) -> Result<DoctorReport> {
 /// Runs `<basalt_dir>/bin/basalt doctor --json --models-dir <models_dir>` and parses the answer.
 /// `runtime_env` adds environment variables (for example `LD_LIBRARY_PATH` for cuBLAS on Linux).
 /// Basalt exits 1 when a check fails but still prints the JSON, so the exit code is not an error here.
-pub async fn run_doctor(basalt_dir: &Path, models_dir: &Path, runtime_env: &[(String, String)]) -> Result<DoctorReport> {
+pub async fn run_doctor(
+    basalt_dir: &Path,
+    models_dir: &Path,
+    runtime_env: &[(String, String)],
+) -> Result<DoctorReport> {
     let exe = basalt_dir.join("bin").join(basalt_exe());
     if !exe.is_file() {
         return Err(OnyxError::Tool("Basalt is not installed yet".into()));
     }
     let mut cmd = tokio::process::Command::new(&exe);
-    cmd.current_dir(basalt_dir).args(["doctor", "--json", "--models-dir"]).arg(models_dir);
+    cmd.current_dir(basalt_dir)
+        .args(["doctor", "--json", "--models-dir"])
+        .arg(models_dir);
     for (k, v) in runtime_env {
         cmd.env(k, v);
     }
     cmd.stdin(std::process::Stdio::null());
-    let out = cmd.output().await.map_err(|e| OnyxError::Tool(format!("Basalt could not start ({e})")))?;
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| OnyxError::Tool(format!("Basalt could not start ({e})")))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     if stdout.trim().is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(OnyxError::Tool(format!("Basalt's health check printed nothing. {}", err.lines().last().unwrap_or(""))));
+        return Err(OnyxError::Tool(format!(
+            "Basalt's health check printed nothing. {}",
+            err.lines().last().unwrap_or("")
+        )));
     }
     let report = parse_doctor_json(&stdout)?;
     // Remember the verdict for `get_install_status` (best effort).
-    let _ = std::fs::write(basalt_dir.join("onyx-doctor.json"), serde_json::json!({ "ok": report.ok }).to_string());
+    let _ = std::fs::write(
+        basalt_dir.join("onyx-doctor.json"),
+        serde_json::json!({ "ok": report.ok }).to_string(),
+    );
     Ok(report)
 }
 
 /// Runs the health check on the installed Basalt, with the default models folder and cuBLAS environment.
 pub async fn run_installed_doctor(locations: &crate::paths::Locations) -> Result<DoctorReport> {
     let status = crate::runtime::get_install_status(&locations.basalt);
-    let dir = status.path.ok_or_else(|| OnyxError::Tool("Basalt is not installed yet".into()))?;
+    let dir = status
+        .path
+        .ok_or_else(|| OnyxError::Tool("Basalt is not installed yet".into()))?;
     run_doctor(&dir, &locations.models, &crate::runtime::runtime_env(&dir)).await
 }
 
@@ -242,7 +278,10 @@ mod tests {
         assert_eq!(r.checks.len(), 1);
         assert_eq!(r.checks[0].title, "Graphics driver");
         assert_eq!(r.checks[0].status, CheckStatus::Ok);
-        assert_eq!(r.checks[0].detail, "the NVIDIA driver 610.57.04 (CUDA 13.3)");
+        assert_eq!(
+            r.checks[0].detail,
+            "the NVIDIA driver 610.57.04 (CUDA 13.3)"
+        );
         assert!(r.checks[0].fix.is_none());
     }
 
@@ -255,9 +294,18 @@ mod tests {
         let r = parse_doctor_json(json).unwrap();
         assert!(!r.ok);
         assert!(r.driver_version.is_none() && r.disk_free_bytes.is_none());
-        assert_eq!(r.checks[0].fix.as_deref(), Some("Update your graphics driver"));
-        assert_eq!(r.checks[0].fix_url.as_deref(), Some("https://www.nvidia.com/drivers"));
-        assert_eq!(r.checks[1].fix.as_deref(), Some("Run setup again to repair the install"));
+        assert_eq!(
+            r.checks[0].fix.as_deref(),
+            Some("Update your graphics driver")
+        );
+        assert_eq!(
+            r.checks[0].fix_url.as_deref(),
+            Some("https://www.nvidia.com/drivers")
+        );
+        assert_eq!(
+            r.checks[1].fix.as_deref(),
+            Some("Run setup again to repair the install")
+        );
         assert_eq!(r.checks[2].status, CheckStatus::Warn);
         assert!(r.checks[2].fix.is_none());
     }
@@ -289,9 +337,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("bin")).unwrap();
         let exe = dir.path().join("bin/basalt");
-        std::fs::write(&exe, format!("#!/bin/sh\ncat <<'EOF'\n{EXAMPLE}\nEOF\nexit 1\n")).unwrap();
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\ncat <<'EOF'\n{EXAMPLE}\nEOF\nexit 1\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let r = run_doctor(dir.path(), dir.path(), &[("X".into(), "y".into())]).await.unwrap();
+        let r = run_doctor(dir.path(), dir.path(), &[("X".into(), "y".into())])
+            .await
+            .unwrap();
         assert!(r.ok);
         assert!(dir.path().join("onyx-doctor.json").exists());
     }
@@ -305,5 +359,4 @@ mod tests {
         assert!(r.gpus.is_empty());
         assert!(r.checks.iter().any(|c| c.id == "driver"));
     }
-
 }

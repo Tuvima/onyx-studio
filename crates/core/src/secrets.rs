@@ -34,7 +34,9 @@ fn entry(account: &str) -> Result<keyring::Entry> {
 
 impl SecretStore for KeyringStore {
     fn set(&self, account: &str, value: &str) -> Result<()> {
-        entry(account)?.set_password(value).map_err(|e| OnyxError::SecretStore(e.to_string()))
+        entry(account)?
+            .set_password(value)
+            .map_err(|e| OnyxError::SecretStore(e.to_string()))
     }
     fn get(&self, account: &str) -> Option<String> {
         entry(account).ok()?.get_password().ok()

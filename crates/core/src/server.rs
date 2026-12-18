@@ -57,7 +57,14 @@ pub struct ServerStatus {
 
 impl ServerStatus {
     fn stopped() -> Self {
-        ServerStatus { state: ServerState::Stopped, percent: None, model: None, port: None, last_lines: Vec::new(), message: None }
+        ServerStatus {
+            state: ServerState::Stopped,
+            percent: None,
+            model: None,
+            port: None,
+            last_lines: Vec::new(),
+            message: None,
+        }
     }
 }
 
@@ -79,12 +86,24 @@ pub struct Health {
 }
 
 /// Decides the state from a health answer.
-pub fn state_from_health(h: &Health, ever_running: bool, lazy: bool, asleep: bool) -> (ServerState, Option<f64>) {
+pub fn state_from_health(
+    h: &Health,
+    ever_running: bool,
+    lazy: bool,
+    asleep: bool,
+) -> (ServerState, Option<f64>) {
     if h.loading {
         return (ServerState::Starting, h.percent);
     }
     if h.loaded {
-        return (if asleep { ServerState::Asleep } else { ServerState::Running }, None);
+        return (
+            if asleep {
+                ServerState::Asleep
+            } else {
+                ServerState::Running
+            },
+            None,
+        );
     }
     if ever_running || lazy {
         (ServerState::Asleep, None)
@@ -117,7 +136,12 @@ impl LogSink {
             let _ = std::fs::create_dir_all(p);
         }
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let mut s = LogSink { path, file: None, size, max };
+        let mut s = LogSink {
+            path,
+            file: None,
+            size,
+            max,
+        };
         s.reopen();
         s
     }
@@ -130,7 +154,11 @@ impl LogSink {
             let _ = std::fs::rename(&self.path, &old);
             self.size = 0;
         }
-        self.file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).ok();
+        self.file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
     }
 
     fn write_line(&mut self, line: &str) {
@@ -195,7 +223,9 @@ impl ServerManager {
                 base_override: Mutex::new(None),
                 api_key: Mutex::new(None),
                 external_task: Mutex::new(None),
-                client: reqwest::Client::builder().timeout(Duration::from_secs(3)).build()?,
+                client: reqwest::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .build()?,
                 log_max: LOG_MAX_BYTES,
             }),
         })
@@ -270,22 +300,36 @@ impl ServerManager {
         if let Some(k) = self.inner.api_key.lock().unwrap().clone() {
             req = req.bearer_auth(k);
         }
-        let Ok(resp) = req.send().await else { return false };
-        let Ok(v) = resp.json::<Value>().await else { return false };
-        v["data"].as_array().is_some_and(|d| d.iter().any(|m| m["asleep"].as_bool() == Some(true)))
+        let Ok(resp) = req.send().await else {
+            return false;
+        };
+        let Ok(v) = resp.json::<Value>().await else {
+            return false;
+        };
+        v["data"]
+            .as_array()
+            .is_some_and(|d| d.iter().any(|m| m["asleep"].as_bool() == Some(true)))
     }
 
     /// Starts Basalt (always a new process; use [`start_server`] to attach to a running one).
     pub async fn start(&self, launch: Launch) -> Result<()> {
         {
             let s = self.inner.status.lock().unwrap();
-            if matches!(s.state, ServerState::Starting | ServerState::Running | ServerState::Asleep | ServerState::External) {
+            if matches!(
+                s.state,
+                ServerState::Starting
+                    | ServerState::Running
+                    | ServerState::Asleep
+                    | ServerState::External
+            ) {
                 return Ok(());
             }
         }
         let exe = launch.basalt_dir.join("bin").join(basalt_exe());
         if !exe.is_file() {
-            return Err(OnyxError::Server("Basalt isn't installed yet. Finish setup first.".into()));
+            return Err(OnyxError::Server(
+                "Basalt isn't installed yet. Finish setup first.".into(),
+            ));
         }
         let config_dir = launch.app_dir.join("config");
         let config_path = config_dir.join("basalt_config.json");
@@ -300,31 +344,50 @@ impl ServerManager {
         *self.inner.api_key.lock().unwrap() = launch.api_key.clone();
 
         let mut cmd = tokio::process::Command::new(&exe);
-        cmd.current_dir(&launch.basalt_dir).arg("serve").arg("--config").arg(&config_path);
+        cmd.current_dir(&launch.basalt_dir)
+            .arg("serve")
+            .arg("--config")
+            .arg(&config_path);
         if let Some(p) = &key_file {
             cmd.arg("--api-key-file").arg(p);
         }
         for (k, v) in &launch.env {
             cmd.env(k, v);
         }
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         cmd.process_group(0);
         no_window(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| OnyxError::Server(format!("Basalt could not start ({e}).")))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| OnyxError::Server(format!("Basalt could not start ({e}).")))?;
         let pid = child.id();
         *self.inner.pid.lock().unwrap() = pid;
         self.inner.stopping.store(false, Ordering::SeqCst);
         self.inner.exited.send_replace(false);
         self.inner.lines.lock().unwrap().clear();
 
-        let model = launch.config["models"][0]["alias"].as_str().map(String::from);
+        let model = launch.config["models"][0]["alias"]
+            .as_str()
+            .map(String::from);
         let lazy = launch.config["server"]["lazy"].as_bool() == Some(true);
         self.set_status(|s| {
-            *s = ServerStatus { state: ServerState::Starting, percent: None, model, port: Some(launch.port), last_lines: Vec::new(), message: None };
+            *s = ServerStatus {
+                state: ServerState::Starting,
+                percent: None,
+                model,
+                port: Some(launch.port),
+                last_lines: Vec::new(),
+                message: None,
+            };
         });
 
-        let sink = Arc::new(Mutex::new(LogSink::open(launch.app_dir.join("logs").join("basalt.log"), self.inner.log_max)));
+        let sink = Arc::new(Mutex::new(LogSink::open(
+            launch.app_dir.join("logs").join("basalt.log"),
+            self.inner.log_max,
+        )));
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
             readers.push(tokio::spawn(read_lines(self.clone(), out, sink.clone())));
@@ -370,7 +433,12 @@ impl ServerManager {
             *me.inner.pid.lock().unwrap() = None;
             let code = exit.and_then(|s| s.code());
             if me.inner.stopping.load(Ordering::SeqCst) {
-                me.set_status(|s| *s = ServerStatus { last_lines: Vec::new(), ..ServerStatus::stopped() });
+                me.set_status(|s| {
+                    *s = ServerStatus {
+                        last_lines: Vec::new(),
+                        ..ServerStatus::stopped()
+                    }
+                });
             } else {
                 let tail = me.log_tail(20);
                 me.set_status(|s| {
@@ -387,7 +455,18 @@ impl ServerManager {
 
     /// Attaches to a Basalt that is already serving on `port`.
     pub fn attach_external(&self, port: u16, model: Option<String>) {
-        self.set_status(|s| *s = ServerStatus { state: ServerState::External, percent: None, model, port: Some(port), last_lines: Vec::new(), message: Some("Another copy of Basalt is already running. Onyx Studio is using it.".into()) });
+        self.set_status(|s| {
+            *s = ServerStatus {
+                state: ServerState::External,
+                percent: None,
+                model,
+                port: Some(port),
+                last_lines: Vec::new(),
+                message: Some(
+                    "Another copy of Basalt is already running. Onyx Studio is using it.".into(),
+                ),
+            }
+        });
         let me = self.clone();
         let task = tokio::spawn(async move {
             let mut misses = 0;
@@ -430,7 +509,10 @@ impl ServerManager {
         self.inner.stopping.store(true, Ordering::SeqCst);
         terminate_gracefully(pid).await;
         let mut rx = self.inner.exited.subscribe();
-        if tokio::time::timeout(STOP_GRACE, rx.wait_for(|e| *e)).await.is_err() {
+        if tokio::time::timeout(STOP_GRACE, rx.wait_for(|e| *e))
+            .await
+            .is_err()
+        {
             kill_hard(pid).await;
             let _ = tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|e| *e)).await;
         }
@@ -438,13 +520,22 @@ impl ServerManager {
     }
 
     async fn control(&self, path: &str) -> Result<()> {
-        let mut req = self.inner.client.post(format!("{}{path}", self.current_base()));
+        let mut req = self
+            .inner
+            .client
+            .post(format!("{}{path}", self.current_base()));
         if let Some(k) = self.inner.api_key.lock().unwrap().clone() {
             req = req.bearer_auth(k);
         }
-        let resp = req.send().await.map_err(|_| OnyxError::Server("The AI isn't running.".into()))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|_| OnyxError::Server("The AI isn't running.".into()))?;
         if !resp.status().is_success() {
-            return Err(OnyxError::Server(format!("Basalt said no ({}). Try again in a moment.", resp.status().as_u16())));
+            return Err(OnyxError::Server(format!(
+                "Basalt said no ({}). Try again in a moment.",
+                resp.status().as_u16()
+            )));
         }
         Ok(())
     }
@@ -474,7 +565,9 @@ async fn read_lines(mgr: ServerManager, stream: impl AsyncRead + Unpin, sink: Ar
         match reader.read_until(b'\n', &mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+                let line = String::from_utf8_lossy(&buf)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
                 sink.lock().unwrap().write_line(&line);
                 mgr.push_line(line);
             }
@@ -489,7 +582,12 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(path)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
         f.write_all(text.as_bytes())?;
     }
     #[cfg(not(unix))]
@@ -519,7 +617,9 @@ async fn kill_hard(pid: u32) {
 #[cfg(windows)]
 async fn terminate_gracefully(pid: u32) {
     let mut c = tokio::process::Command::new("taskkill");
-    c.args(["/PID", &pid.to_string(), "/T"]).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(["/PID", &pid.to_string(), "/T"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     no_window(&mut c);
     let _ = c.status().await;
 }
@@ -527,7 +627,9 @@ async fn terminate_gracefully(pid: u32) {
 #[cfg(windows)]
 async fn kill_hard(pid: u32) {
     let mut c = tokio::process::Command::new("taskkill");
-    c.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     no_window(&mut c);
     let _ = c.status().await;
 }
@@ -550,9 +652,18 @@ pub fn port_is_free(port: u16) -> bool {
 
 /// Whether the address answers `/health` like Basalt.
 pub async fn serves_basalt(base: &str) -> bool {
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(2)).build() else { return false };
-    let Ok(resp) = client.get(format!("{base}/health")).send().await else { return false };
-    resp.json::<Health>().await.is_ok_and(|h| h.service.as_deref() == Some("basalt"))
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(resp) = client.get(format!("{base}/health")).send().await else {
+        return false;
+    };
+    resp.json::<Health>()
+        .await
+        .is_ok_and(|h| h.service.as_deref() == Some("basalt"))
 }
 
 /// The first free port from `first`; if `first` itself already serves Basalt, attach to that one.
@@ -587,7 +698,9 @@ pub struct StartParams<'a> {
 /// Plans the memory, writes the config and starts Basalt, or attaches to one that already runs on the first port.
 pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<ServerStatus> {
     let install = get_install_status(&p.locations.basalt);
-    let basalt_dir = install.path.ok_or_else(|| OnyxError::Server("Basalt isn't installed yet. Finish setup first.".into()))?;
+    let basalt_dir = install.path.ok_or_else(|| {
+        OnyxError::Server("Basalt isn't installed yet. Finish setup first.".into())
+    })?;
     let port = match pick_port(p.first_port).await? {
         PortChoice::Basalt(port) => {
             mgr.attach_external(port, None);
@@ -596,16 +709,38 @@ pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<Ser
         PortChoice::Free(port) => port,
     };
     if p.share_with_devices && p.api_key.is_none() {
-        return Err(OnyxError::Server("Sharing with other devices needs a key. Pair a device first.".into()));
+        return Err(OnyxError::Server(
+            "Sharing with other devices needs a key. Pair a device first.".into(),
+        ));
     }
     let env = runtime_env(&basalt_dir);
-    let server = ServerContext { port, share_with_devices: p.share_with_devices, started_by_os: p.started_by_os };
-    let req = ConfigRequest { basalt_dir: &basalt_dir, env: &env, model: &p.model, hardware: p.hardware, settings: p.settings, power: p.power, server: &server };
+    let server = ServerContext {
+        port,
+        share_with_devices: p.share_with_devices,
+        started_by_os: p.started_by_os,
+    };
+    let req = ConfigRequest {
+        basalt_dir: &basalt_dir,
+        env: &env,
+        model: &p.model,
+        hardware: p.hardware,
+        settings: p.settings,
+        power: p.power,
+        server: &server,
+    };
     let (config, fit) = generate_config(&req).await?;
     if fit.badge == FitBadge::WontRun {
         return Err(OnyxError::Server(format!("This model won't run on your PC with these settings. {} Try a shorter conversation length or turn on Save memory.", fit.why)));
     }
-    mgr.start(Launch { basalt_dir, app_dir: p.locations.app.clone(), config, port, api_key: p.api_key, env }).await?;
+    mgr.start(Launch {
+        basalt_dir,
+        app_dir: p.locations.app.clone(),
+        config,
+        port,
+        api_key: p.api_key,
+        env,
+    })
+    .await?;
     Ok(mgr.status())
 }
 
@@ -649,21 +784,50 @@ mod tests {
 
     async fn health_server(body: &str) -> MockServer {
         let server = MockServer::start().await;
-        Mock::given(method("GET")).and(path("/health")).respond_with(ResponseTemplate::new(200).set_body_string(body)).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/health"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
         server
     }
 
     #[test]
     fn health_maps_to_states() {
-        let loading = Health { loading: true, percent: Some(42.0), ..Default::default() };
-        assert_eq!(state_from_health(&loading, false, false, false), (ServerState::Starting, Some(42.0)));
-        let ready = Health { loaded: true, ..Default::default() };
-        assert_eq!(state_from_health(&ready, false, false, false).0, ServerState::Running);
-        assert_eq!(state_from_health(&ready, true, false, true).0, ServerState::Asleep);
+        let loading = Health {
+            loading: true,
+            percent: Some(42.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            state_from_health(&loading, false, false, false),
+            (ServerState::Starting, Some(42.0))
+        );
+        let ready = Health {
+            loaded: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            state_from_health(&ready, false, false, false).0,
+            ServerState::Running
+        );
+        assert_eq!(
+            state_from_health(&ready, true, false, true).0,
+            ServerState::Asleep
+        );
         let unloaded = Health::default();
-        assert_eq!(state_from_health(&unloaded, false, false, false).0, ServerState::Starting);
-        assert_eq!(state_from_health(&unloaded, true, false, false).0, ServerState::Asleep);
-        assert_eq!(state_from_health(&unloaded, false, true, false).0, ServerState::Asleep);
+        assert_eq!(
+            state_from_health(&unloaded, false, false, false).0,
+            ServerState::Starting
+        );
+        assert_eq!(
+            state_from_health(&unloaded, true, false, false).0,
+            ServerState::Asleep
+        );
+        assert_eq!(
+            state_from_health(&unloaded, false, true, false).0,
+            ServerState::Asleep
+        );
         assert!(crash_message(Some(78)).contains("memory"));
         assert!(crash_message(Some(1)).contains("code 1"));
     }
@@ -671,11 +835,16 @@ mod tests {
     #[tokio::test]
     async fn starts_logs_and_stops() {
         let dir = tempfile::tempdir().unwrap();
-        fake_basalt(&dir.path().join("basalt"), "echo \"[server] hello\"\necho \"warn: something\" >&2\nexec sleep 60");
+        fake_basalt(
+            &dir.path().join("basalt"),
+            "echo \"[server] hello\"\necho \"warn: something\" >&2\nexec sleep 60",
+        );
         let health = health_server(HEALTH).await;
         let changes = Arc::new(Mutex::new(Vec::new()));
         let c2 = changes.clone();
-        let mgr = ServerManager::new(move |s| c2.lock().unwrap().push(s.state)).unwrap().with_base_url(&health.uri());
+        let mgr = ServerManager::new(move |s| c2.lock().unwrap().push(s.state))
+            .unwrap()
+            .with_base_url(&health.uri());
         mgr.start(launch(dir.path(), 18080)).await.unwrap();
         let running = wait_for(&mgr, ServerState::Running).await;
         assert_eq!(running.model.as_deref(), Some("qwen4"));
@@ -684,7 +853,10 @@ mod tests {
         assert!(running.last_lines.iter().any(|l| l == "warn: something"));
         let log = std::fs::read_to_string(dir.path().join("app/logs/basalt.log")).unwrap();
         assert!(log.contains("[server] hello") && log.contains("warn: something"));
-        let cfg: Value = serde_json::from_slice(&std::fs::read(dir.path().join("app/config/basalt_config.json")).unwrap()).unwrap();
+        let cfg: Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("app/config/basalt_config.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(cfg["version"], 2);
         // A second start while running changes nothing.
         mgr.start(launch(dir.path(), 18080)).await.unwrap();
@@ -702,8 +874,13 @@ mod tests {
     #[tokio::test]
     async fn a_crash_shows_the_last_lines_and_a_plain_message() {
         let dir = tempfile::tempdir().unwrap();
-        fake_basalt(&dir.path().join("basalt"), "i=1; while [ $i -le 30 ]; do echo \"line $i\"; i=$((i+1)); done\nexit 78");
-        let mgr = ServerManager::new(|_| {}).unwrap().with_base_url("http://127.0.0.1:1");
+        fake_basalt(
+            &dir.path().join("basalt"),
+            "i=1; while [ $i -le 30 ]; do echo \"line $i\"; i=$((i+1)); done\nexit 78",
+        );
+        let mgr = ServerManager::new(|_| {})
+            .unwrap()
+            .with_base_url("http://127.0.0.1:1");
         mgr.start(launch(dir.path(), 18081)).await.unwrap();
         let s = wait_for(&mgr, ServerState::Crashed).await;
         assert_eq!(s.last_lines.len(), 20);
@@ -721,13 +898,21 @@ mod tests {
     async fn a_stubborn_server_is_killed_after_the_grace_period() {
         let dir = tempfile::tempdir().unwrap();
         // Ignores SIGTERM.
-        fake_basalt(&dir.path().join("basalt"), "trap '' TERM\nwhile true; do sleep 1; done");
-        let mgr = ServerManager::new(|_| {}).unwrap().with_base_url("http://127.0.0.1:1");
+        fake_basalt(
+            &dir.path().join("basalt"),
+            "trap '' TERM\nwhile true; do sleep 1; done",
+        );
+        let mgr = ServerManager::new(|_| {})
+            .unwrap()
+            .with_base_url("http://127.0.0.1:1");
         mgr.start(launch(dir.path(), 18082)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         let started = std::time::Instant::now();
         mgr.stop_server().await.unwrap();
-        assert!(started.elapsed() >= Duration::from_secs(9), "should have waited the grace period");
+        assert!(
+            started.elapsed() >= Duration::from_secs(9),
+            "should have waited the grace period"
+        );
         assert_eq!(mgr.status().state, ServerState::Stopped);
     }
 
@@ -744,7 +929,9 @@ mod tests {
         let server = health_server(HEALTH).await;
         let port = server.address().port();
         assert_eq!(pick_port(port).await.unwrap(), PortChoice::Basalt(port));
-        let mgr = ServerManager::new(|_| {}).unwrap().with_base_url(&server.uri());
+        let mgr = ServerManager::new(|_| {})
+            .unwrap()
+            .with_base_url(&server.uri());
         mgr.attach_external(port, Some("qwen4".into()));
         let s = mgr.status();
         assert_eq!((s.state, s.port), (ServerState::External, Some(port)));
@@ -771,9 +958,20 @@ mod tests {
     #[tokio::test]
     async fn unload_and_load_call_basalt() {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/v1/unload")).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
-        Mock::given(method("POST")).and(path("/v1/load")).respond_with(ResponseTemplate::new(503)).mount(&server).await;
-        let mgr = ServerManager::new(|_| {}).unwrap().with_base_url(&server.uri());
+        Mock::given(method("POST"))
+            .and(path("/v1/unload"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/load"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let mgr = ServerManager::new(|_| {})
+            .unwrap()
+            .with_base_url(&server.uri());
         mgr.unload().await.unwrap();
         assert!(mgr.load().await.is_err());
     }
@@ -804,9 +1002,14 @@ mod tests {
     #[tokio::test]
     async fn the_api_key_goes_through_a_private_file_that_is_removed() {
         let dir = tempfile::tempdir().unwrap();
-        fake_basalt(&dir.path().join("basalt"), "echo \"args: $@\"\nexec sleep 60");
+        fake_basalt(
+            &dir.path().join("basalt"),
+            "echo \"args: $@\"\nexec sleep 60",
+        );
         let health = health_server(HEALTH).await;
-        let mgr = ServerManager::new(|_| {}).unwrap().with_base_url(&health.uri());
+        let mgr = ServerManager::new(|_| {})
+            .unwrap()
+            .with_base_url(&health.uri());
         let mut l = launch(dir.path(), 18084);
         l.api_key = Some("secret-key".into());
         mgr.start(l).await.unwrap();

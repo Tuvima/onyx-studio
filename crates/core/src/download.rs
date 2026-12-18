@@ -73,7 +73,12 @@ impl DownloadRequest {
             .iter()
             .find(|p| p.file == pack_file)
             .ok_or_else(|| OnyxError::NotFound("That version of the model isn't in the list any more. Refresh the model list and try again.".into()))?;
-        Ok(DownloadRequest { model_id: model.id.clone(), repo: model.repo.clone(), parts: pack.parts.clone(), models_dir: models_dir.to_path_buf() })
+        Ok(DownloadRequest {
+            model_id: model.id.clone(),
+            repo: model.repo.clone(),
+            parts: pack.parts.clone(),
+            models_dir: models_dir.to_path_buf(),
+        })
     }
 }
 
@@ -131,16 +136,24 @@ pub fn free_space_for(path: &Path) -> Option<u64> {
 /// Plain-English error when `need` bytes do not fit in `free`.
 pub fn check_space(need: u64, free: u64) -> Result<()> {
     if need > free {
-        return Err(OnyxError::NoSpace { need_gib: need as f64 / GIB as f64, free_gib: free as f64 / GIB as f64 });
+        return Err(OnyxError::NoSpace {
+            need_gib: need as f64 / GIB as f64,
+            free_gib: free as f64 / GIB as f64,
+        });
     }
     Ok(())
 }
 
 fn safe_relative(file: &str) -> Result<PathBuf> {
     let p = Path::new(file);
-    let bad = file.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_)));
+    let bad = file.is_empty()
+        || p.is_absolute()
+        || p.components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)));
     if bad || file.contains('\\') {
-        return Err(OnyxError::Invalid("That file name isn't safe to save.".into()));
+        return Err(OnyxError::Invalid(
+            "That file name isn't safe to save.".into(),
+        ));
     }
     Ok(p.to_path_buf())
 }
@@ -153,12 +166,21 @@ fn part_path(dest: &Path) -> PathBuf {
 
 impl DownloadManager {
     /// A manager that talks to Hugging Face.
-    pub fn new(app_dir: PathBuf, secrets: Arc<dyn SecretStore>, on_update: impl Fn(&DownloadItem) + Send + Sync + 'static) -> Result<Self> {
+    pub fn new(
+        app_dir: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        on_update: impl Fn(&DownloadItem) + Send + Sync + 'static,
+    ) -> Result<Self> {
         Self::with_base(app_dir, crate::catalog::HF_BASE.into(), secrets, on_update)
     }
 
     /// A manager that talks to another server (tests).
-    pub fn with_base(app_dir: PathBuf, hf_base: String, secrets: Arc<dyn SecretStore>, on_update: impl Fn(&DownloadItem) + Send + Sync + 'static) -> Result<Self> {
+    pub fn with_base(
+        app_dir: PathBuf,
+        hf_base: String,
+        secrets: Arc<dyn SecretStore>,
+        on_update: impl Fn(&DownloadItem) + Send + Sync + 'static,
+    ) -> Result<Self> {
         Ok(DownloadManager {
             inner: Arc::new(Inner {
                 app_dir,
@@ -197,7 +219,12 @@ impl DownloadManager {
                 .into_iter()
                 .filter(|i| i.state != DownloadState::Cancelled)
                 .map(|mut i| {
-                    if matches!(i.state, DownloadState::Downloading | DownloadState::Verifying | DownloadState::Queued) {
+                    if matches!(
+                        i.state,
+                        DownloadState::Downloading
+                            | DownloadState::Verifying
+                            | DownloadState::Queued
+                    ) {
                         i.state = DownloadState::Queued;
                         i.speed_bps = 0;
                         i.eta_secs = None;
@@ -214,7 +241,9 @@ impl DownloadManager {
     /// Adds a download to the queue (or resumes a paused or failed one).
     pub async fn start_download(&self, req: DownloadRequest) -> Result<DownloadItem> {
         if req.parts.is_empty() {
-            return Err(OnyxError::Invalid("There is nothing to download for that model yet.".into()));
+            return Err(OnyxError::Invalid(
+                "There is nothing to download for that model yet.".into(),
+            ));
         }
         if req.parts.iter().any(|p| p.sha256.len() != 64) {
             return Err(OnyxError::Invalid("We couldn't look up this file's checksum yet, so we can't check the download. Connect to the internet and refresh the model list, then try again.".into()));
@@ -226,7 +255,13 @@ impl DownloadManager {
         for p in &req.parts {
             let rel = safe_relative(&p.name)?;
             let dest = dest_dir.join(rel);
-            let have = if dest.is_file() { std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) } else { std::fs::metadata(part_path(&dest)).map(|m| m.len()).unwrap_or(0) };
+            let have = if dest.is_file() {
+                std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0)
+            } else {
+                std::fs::metadata(part_path(&dest))
+                    .map(|m| m.len())
+                    .unwrap_or(0)
+            };
             remaining += p.size.saturating_sub(have);
         }
         if remaining > 0 {
@@ -238,7 +273,13 @@ impl DownloadManager {
         let item = {
             let mut st = self.inner.state.lock().unwrap();
             if let Some(existing) = st.items.iter_mut().find(|i| i.id == id) {
-                if matches!(existing.state, DownloadState::Paused | DownloadState::Failed | DownloadState::Cancelled | DownloadState::Done) {
+                if matches!(
+                    existing.state,
+                    DownloadState::Paused
+                        | DownloadState::Failed
+                        | DownloadState::Cancelled
+                        | DownloadState::Done
+                ) {
                     existing.state = DownloadState::Queued;
                     existing.error = None;
                     existing.dest_dir = dest_dir.clone();
@@ -276,11 +317,17 @@ impl DownloadManager {
             let mut st = self.inner.state.lock().unwrap();
             if let Some(a) = st.active.as_ref().filter(|a| a.id == id) {
                 a.flag.store(PAUSE, Ordering::SeqCst);
-            } else if let Some(i) = st.items.iter_mut().find(|i| i.id == id && i.state == DownloadState::Queued) {
+            } else if let Some(i) = st
+                .items
+                .iter_mut()
+                .find(|i| i.id == id && i.state == DownloadState::Queued)
+            {
                 i.state = DownloadState::Paused;
                 notify = Some(i.clone());
             } else if !st.items.iter().any(|i| i.id == id) {
-                return Err(OnyxError::NotFound("That download isn't in the list.".into()));
+                return Err(OnyxError::NotFound(
+                    "That download isn't in the list.".into(),
+                ));
             }
         }
         if let Some(i) = notify {
@@ -300,7 +347,11 @@ impl DownloadManager {
             } else {
                 match st.items.iter().position(|i| i.id == id) {
                     Some(pos) => Some(st.items.remove(pos)),
-                    None => return Err(OnyxError::NotFound("That download isn't in the list.".into())),
+                    None => {
+                        return Err(OnyxError::NotFound(
+                            "That download isn't in the list.".into(),
+                        ))
+                    }
                 }
             }
         };
@@ -390,11 +441,20 @@ impl Inner {
             if st.active.is_some() {
                 return;
             }
-            let Some(item) = st.items.iter_mut().find(|i| i.state == DownloadState::Queued) else { return };
+            let Some(item) = st
+                .items
+                .iter_mut()
+                .find(|i| i.state == DownloadState::Queued)
+            else {
+                return;
+            };
             item.state = DownloadState::Downloading;
             let id = item.id.clone();
             let flag = Arc::new(AtomicU8::new(RUN));
-            st.active = Some(Active { id: id.clone(), flag: flag.clone() });
+            st.active = Some(Active {
+                id: id.clone(),
+                flag: flag.clone(),
+            });
             (id, flag)
         };
         let inner = this.clone();
@@ -406,7 +466,11 @@ impl Inner {
             let removed = {
                 let mut st = inner.state.lock().unwrap();
                 match &result {
-                    Ok(Outcome::Cancelled) => st.items.iter().position(|i| i.id == id).map(|p| st.items.remove(p)),
+                    Ok(Outcome::Cancelled) => st
+                        .items
+                        .iter()
+                        .position(|i| i.id == id)
+                        .map(|p| st.items.remove(p)),
                     _ => None,
                 }
             };
@@ -443,7 +507,15 @@ impl Inner {
     }
 
     async fn run(&self, id: &str, flag: &Arc<AtomicU8>) -> Result<Outcome> {
-        let item = self.state.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or(OnyxError::Cancelled)?;
+        let item = self
+            .state
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .ok_or(OnyxError::Cancelled)?;
         let mut base = 0u64;
         let mut meter = SpeedMeter::default();
         for part in &item.parts {
@@ -458,7 +530,10 @@ impl Inner {
                 continue;
             }
             let url = format!("{}/{}/resolve/main/{}", self.hf_base, item.repo, part.name);
-            match self.fetch_file(id, &url, &dest, part, base, flag, &mut meter).await? {
+            match self
+                .fetch_file(id, &url, &dest, part, base, flag, &mut meter)
+                .await?
+            {
                 Outcome::Done => base += part.size,
                 other => return Ok(other),
             }
@@ -467,9 +542,26 @@ impl Inner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn fetch_file(&self, id: &str, url: &str, dest: &Path, part: &PackFile, base: u64, flag: &Arc<AtomicU8>, meter: &mut SpeedMeter) -> Result<Outcome> {
+    async fn fetch_file(
+        &self,
+        id: &str,
+        url: &str,
+        dest: &Path,
+        part: &PackFile,
+        base: u64,
+        flag: &Arc<AtomicU8>,
+        meter: &mut SpeedMeter,
+    ) -> Result<Outcome> {
         let partial = part_path(dest);
-        let total_all = self.state.lock().unwrap().items.iter().find(|i| i.id == id).map(|i| i.total_size).unwrap_or(part.size);
+        let total_all = self
+            .state
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.total_size)
+            .unwrap_or(part.size);
 
         let stop = |flag: &AtomicU8| match flag.load(Ordering::SeqCst) {
             PAUSE => Some(Outcome::Paused),
@@ -539,7 +631,9 @@ impl Inner {
                 let _ = tokio::fs::remove_file(&partial).await;
                 return Box::pin(self.fetch_file(id, url, dest, part, base, flag, meter)).await;
             }
-            if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
                 return Err(OnyxError::Invalid("Hugging Face wouldn't let us download that model. It may need you to accept its terms on the Hugging Face website and add your Hugging Face token in Settings.".into()));
             }
             let resp = resp.error_for_status()?;
@@ -548,7 +642,13 @@ impl Inner {
                 hasher = Sha256::new();
                 have = 0;
             }
-            let mut file = tokio::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(&partial).await?;
+            let mut file = tokio::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(resumed)
+                .truncate(!resumed)
+                .open(&partial)
+                .await?;
             let mut stream = resp.bytes_stream();
             let mut last = Instant::now() - Duration::from_secs(1);
             while let Some(chunk) = stream.next().await {
@@ -601,7 +701,9 @@ impl SpeedMeter {
     fn sample(&mut self, bytes: u64) -> u64 {
         let now = Instant::now();
         self.samples.push_back((now, bytes));
-        while self.samples.len() > 2 && now.duration_since(self.samples[0].0) > Duration::from_secs(5) {
+        while self.samples.len() > 2
+            && now.duration_since(self.samples[0].0) > Duration::from_secs(5)
+        {
             self.samples.pop_front();
         }
         let (t0, b0) = self.samples[0];
@@ -633,12 +735,17 @@ pub struct LocalModel {
 }
 
 fn walk_basalt(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() && depth < 3 {
             walk_basalt(&p, depth + 1, out);
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("basalt")) {
+        } else if p
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("basalt"))
+        {
             out.push(p);
         }
     }
@@ -662,18 +769,42 @@ pub fn list_local_models(models_dir: &Path, catalog: &[CatalogModel]) -> Vec<Loc
             m.size += size;
             continue;
         }
-        let rel = f.strip_prefix(models_dir).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        let rel = f
+            .strip_prefix(models_dir)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
         let catalog_id = match_catalog(&name, catalog);
-        out.push((key, LocalModel { id: rel, file: name, path: f, size, catalog_id }));
+        out.push((
+            key,
+            LocalModel {
+                id: rel,
+                file: name,
+                path: f,
+                size,
+                catalog_id,
+            },
+        ));
     }
     out.into_iter().map(|(_, m)| m).collect()
 }
 
 fn match_catalog(file_name: &str, catalog: &[CatalogModel]) -> Option<String> {
-    if let Some(m) = catalog.iter().find(|m| m.packs.iter().any(|p| p.parts.iter().any(|f| f.name.rsplit('/').next() == Some(file_name)))) {
+    if let Some(m) = catalog.iter().find(|m| {
+        m.packs.iter().any(|p| {
+            p.parts
+                .iter()
+                .any(|f| f.name.rsplit('/').next() == Some(file_name))
+        })
+    }) {
         return Some(m.id.clone());
     }
-    let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect::<String>()
+    };
     let n = norm(file_name);
     catalog
         .iter()
@@ -684,10 +815,13 @@ fn match_catalog(file_name: &str, catalog: &[CatalogModel]) -> Option<String> {
 
 /// Deletes a model's files (all parts) and its folder if that is left empty.
 pub fn delete_model(models_dir: &Path, id: &str) -> Result<()> {
-    let rel = safe_relative(id).map_err(|_| OnyxError::NotFound("That model isn't in your models folder.".into()))?;
+    let rel = safe_relative(id)
+        .map_err(|_| OnyxError::NotFound("That model isn't in your models folder.".into()))?;
     let first = models_dir.join(&rel);
     if !first.is_file() {
-        return Err(OnyxError::NotFound("That model isn't in your models folder.".into()));
+        return Err(OnyxError::NotFound(
+            "That model isn't in your models folder.".into(),
+        ));
     }
     let dir = first.parent().unwrap().to_path_buf();
     let name = first.file_name().unwrap().to_string_lossy().to_string();
@@ -705,14 +839,20 @@ pub fn delete_model(models_dir: &Path, id: &str) -> Result<()> {
     for f in doomed {
         std::fs::remove_file(f)?;
     }
-    if dir != models_dir && std::fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false) {
+    if dir != models_dir
+        && std::fs::read_dir(&dir)
+            .map(|mut r| r.next().is_none())
+            .unwrap_or(false)
+    {
         let _ = std::fs::remove_dir(&dir);
     }
     Ok(())
 }
 
 fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -726,11 +866,17 @@ fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Moves the models folder: copies file by file with progress, checks sizes, then deletes the old copies.
 pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -> Result<()> {
     if old == new || new.starts_with(old) {
-        return Err(OnyxError::Invalid("Choose a different folder, outside the current models folder.".into()));
+        return Err(OnyxError::Invalid(
+            "Choose a different folder, outside the current models folder.".into(),
+        ));
     }
     let mut files = Vec::new();
     all_files(old, &mut files);
-    let total: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+    let total: u64 = files
+        .iter()
+        .filter_map(|f| std::fs::metadata(f).ok())
+        .map(|m| m.len())
+        .sum();
     std::fs::create_dir_all(new)?;
     if let Some(free) = free_space_for(new) {
         check_space(total + GIB, free)?;
@@ -757,7 +903,13 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
                 done += n as u64;
                 if last.elapsed() >= Duration::from_millis(250) {
                     last = Instant::now();
-                    progress(Progress::new("move-models", "copy", done, total, "Moving your models"));
+                    progress(Progress::new(
+                        "move-models",
+                        "copy",
+                        done,
+                        total,
+                        "Moving your models",
+                    ));
                 }
             }
             dst.sync_all()?;
@@ -780,7 +932,13 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
         std::fs::remove_file(f)?;
     }
     remove_empty_dirs(old);
-    progress(Progress::new("move-models", "done", total, total, "Your models are in their new folder"));
+    progress(Progress::new(
+        "move-models",
+        "done",
+        total,
+        total,
+        "Your models are in their new folder",
+    ));
     Ok(())
 }
 
@@ -821,7 +979,11 @@ mod tests {
             let t = match req.headers.get("range").and_then(|v| v.to_str().ok()) {
                 Some(r) => {
                     self.ranges.lock().unwrap().push(r.to_string());
-                    let start: usize = r.trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
+                    let start: usize = r
+                        .trim_start_matches("bytes=")
+                        .trim_end_matches('-')
+                        .parse()
+                        .unwrap();
                     ResponseTemplate::new(206).set_body_bytes(self.data[start..].to_vec())
                 }
                 None => ResponseTemplate::new(200).set_body_bytes(self.data.clone()),
@@ -843,18 +1005,36 @@ mod tests {
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let ranges = Arc::new(Mutex::new(Vec::new()));
         let hits = Arc::new(AtomicUsize::new(0));
-        Mock::given(method("GET")).and(path("/me/Tiny-Basalt/resolve/main/Tiny-NVFP4.basalt"))
-            .respond_with(RangeServer { data: data.clone(), ranges: ranges.clone(), hits: hits.clone(), delay: Duration::from_millis(delay_ms) })
-            .mount(&server).await;
-        Fixture { server, dir: tempfile::tempdir().unwrap(), ranges, hits, data }
+        Mock::given(method("GET"))
+            .and(path("/me/Tiny-Basalt/resolve/main/Tiny-NVFP4.basalt"))
+            .respond_with(RangeServer {
+                data: data.clone(),
+                ranges: ranges.clone(),
+                hits: hits.clone(),
+                delay: Duration::from_millis(delay_ms),
+            })
+            .mount(&server)
+            .await;
+        Fixture {
+            server,
+            dir: tempfile::tempdir().unwrap(),
+            ranges,
+            hits,
+            data,
+        }
     }
 
     fn manager(f: &Fixture) -> (DownloadManager, Arc<Mutex<Vec<DownloadItem>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let e2 = events.clone();
-        let m = DownloadManager::with_base(f.dir.path().join("app"), f.server.uri(), Arc::new(MemoryStore::default()), move |i| e2.lock().unwrap().push(i.clone()))
-            .unwrap()
-            .with_free_space(|_| Some(100 * GIB));
+        let m = DownloadManager::with_base(
+            f.dir.path().join("app"),
+            f.server.uri(),
+            Arc::new(MemoryStore::default()),
+            move |i| e2.lock().unwrap().push(i.clone()),
+        )
+        .unwrap()
+        .with_free_space(|_| Some(100 * GIB));
         (m, events)
     }
 
@@ -862,7 +1042,11 @@ mod tests {
         DownloadRequest {
             model_id: "Tiny".into(),
             repo: "me/Tiny-Basalt".into(),
-            parts: vec![PackFile { name: "Tiny-NVFP4.basalt".into(), size: f.data.len() as u64, sha256 }],
+            parts: vec![PackFile {
+                name: "Tiny-NVFP4.basalt".into(),
+                size: f.data.len() as u64,
+                sha256,
+            }],
             models_dir: f.dir.path().join("models"),
         }
     }
@@ -873,14 +1057,23 @@ mod tests {
         let (m, events) = manager(&f);
         let item = m.start_download(request(&f, sha(&f.data))).await.unwrap();
         m.wait_idle().await;
-        let done = m.list_downloads().into_iter().find(|i| i.id == item.id).unwrap();
+        let done = m
+            .list_downloads()
+            .into_iter()
+            .find(|i| i.id == item.id)
+            .unwrap();
         assert_eq!(done.state, DownloadState::Done, "{:?}", done.error);
         let file = f.dir.path().join("models/Tiny-Basalt/Tiny-NVFP4.basalt");
         assert_eq!(std::fs::read(&file).unwrap(), f.data);
         assert!(!part_path(&file).exists());
-        assert!(events.lock().unwrap().iter().any(|i| i.state == DownloadState::Done));
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|i| i.state == DownloadState::Done));
         // State is saved for the next start.
-        let saved: Vec<DownloadItem> = load_json(&downloads_file(&f.dir.path().join("app"))).unwrap();
+        let saved: Vec<DownloadItem> =
+            load_json(&downloads_file(&f.dir.path().join("app"))).unwrap();
         assert_eq!(saved[0].state, DownloadState::Done);
     }
 
@@ -905,11 +1098,24 @@ mod tests {
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         std::fs::write(part_path(&dest), &f.data[..50_000]).unwrap();
         let item = DownloadItem {
-            id: "me/Tiny-Basalt/Tiny-NVFP4.basalt".into(), model_id: "Tiny".into(), repo: "me/Tiny-Basalt".into(), file: "Tiny-NVFP4.basalt".into(),
-            parts: request(&f, sha(&f.data)).parts, total_size: f.data.len() as u64, done_bytes: 50_000, state: DownloadState::Downloading,
-            speed_bps: 5, eta_secs: Some(3), error: None, dest_dir: dest.parent().unwrap().to_path_buf(),
+            id: "me/Tiny-Basalt/Tiny-NVFP4.basalt".into(),
+            model_id: "Tiny".into(),
+            repo: "me/Tiny-Basalt".into(),
+            file: "Tiny-NVFP4.basalt".into(),
+            parts: request(&f, sha(&f.data)).parts,
+            total_size: f.data.len() as u64,
+            done_bytes: 50_000,
+            state: DownloadState::Downloading,
+            speed_bps: 5,
+            eta_secs: Some(3),
+            error: None,
+            dest_dir: dest.parent().unwrap().to_path_buf(),
         };
-        save_json(&downloads_file(&f.dir.path().join("app")), &vec![item.clone()]).unwrap();
+        save_json(
+            &downloads_file(&f.dir.path().join("app")),
+            &vec![item.clone()],
+        )
+        .unwrap();
         let (m, _) = manager(&f);
         m.resume_pending().unwrap();
         m.wait_idle().await;
@@ -943,7 +1149,10 @@ mod tests {
         let f = fixture(0).await;
         let (m, _) = manager(&f);
         let m = m.with_free_space(|_| Some(GIB / 2));
-        let err = m.start_download(request(&f, sha(&f.data))).await.unwrap_err();
+        let err = m
+            .start_download(request(&f, sha(&f.data)))
+            .await
+            .unwrap_err();
         assert_eq!(err.code(), "no-space");
         assert!(err.message().contains("free space"));
         assert!(check_space(10, 10).is_ok());
@@ -980,7 +1189,11 @@ mod tests {
         m.wait_idle().await;
         assert!(m.list_downloads().is_empty());
         assert!(!dest.exists() && !part_path(&dest).exists());
-        assert!(events.lock().unwrap().iter().any(|i| i.state == DownloadState::Cancelled));
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|i| i.state == DownloadState::Cancelled));
         assert!(m.cancel_download("nope").is_err());
     }
 
@@ -994,7 +1207,11 @@ mod tests {
         let b = m.start_download(second).await.unwrap();
         assert_eq!(a.state, DownloadState::Queued);
         assert_eq!(b.state, DownloadState::Queued);
-        let running = m.list_downloads().iter().filter(|i| i.state == DownloadState::Downloading).count();
+        let running = m
+            .list_downloads()
+            .iter()
+            .filter(|i| i.state == DownloadState::Downloading)
+            .count();
         assert!(running <= 1);
         m.wait_idle().await;
         let list = m.list_downloads();
@@ -1025,10 +1242,17 @@ mod tests {
         put(dir.path(), "Big-Basalt/readme.txt", 1);
         put(dir.path(), "Qwen4-Basalt/other.basalt.part", 1);
         let catalog: Vec<CatalogModel> = {
-            let onyx: crate::catalog::OnyxCatalog = serde_json::from_str(crate::catalog::EMBEDDED_CATALOG).unwrap();
-            let basalt = serde_json::from_str::<serde_json::Value>(crate::catalog::EMBEDDED_BASALT_MODELS).unwrap();
+            let onyx: crate::catalog::OnyxCatalog =
+                serde_json::from_str(crate::catalog::EMBEDDED_CATALOG).unwrap();
+            let basalt =
+                serde_json::from_str::<serde_json::Value>(crate::catalog::EMBEDDED_BASALT_MODELS)
+                    .unwrap();
             let basalt = serde_json::from_value(basalt["models"].clone()).unwrap();
-            crate::catalog::build_catalog(&crate::catalog::BuildInput { basalt, onyx, ..Default::default() })
+            crate::catalog::build_catalog(&crate::catalog::BuildInput {
+                basalt,
+                onyx,
+                ..Default::default()
+            })
         };
         let local = list_local_models(dir.path(), &catalog);
         assert_eq!(local.len(), 2);
@@ -1055,8 +1279,18 @@ mod tests {
         put(&old, "R-Basalt/b-01.basalt", 3000);
         let seen = Mutex::new(Vec::new());
         move_models_folder(&old, &new, &|p| seen.lock().unwrap().push(p)).unwrap();
-        assert_eq!(std::fs::metadata(new.join("R-Basalt/a.basalt")).unwrap().len(), 5000);
-        assert_eq!(std::fs::metadata(new.join("R-Basalt/b-01.basalt")).unwrap().len(), 3000);
+        assert_eq!(
+            std::fs::metadata(new.join("R-Basalt/a.basalt"))
+                .unwrap()
+                .len(),
+            5000
+        );
+        assert_eq!(
+            std::fs::metadata(new.join("R-Basalt/b-01.basalt"))
+                .unwrap()
+                .len(),
+            3000
+        );
         assert!(!old.join("R-Basalt").exists());
         assert_eq!(seen.lock().unwrap().last().unwrap().stage, "done");
         assert!(move_models_folder(&new, &new.join("inside"), &|_| {}).is_err());

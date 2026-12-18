@@ -47,7 +47,10 @@ mod tests {
     fn round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config").join("sample.json");
-        let value = Sample { model_name: "qwen".into(), count: 3 };
+        let value = Sample {
+            model_name: "qwen".into(),
+            count: 3,
+        };
         save_json(&path, &value).unwrap();
         let loaded: Sample = load_json(&path).unwrap();
         assert_eq!(loaded, value);
@@ -64,8 +67,22 @@ mod tests {
     fn atomic_write_leaves_no_temp_file_and_replaces_old_content() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.json");
-        save_json(&path, &Sample { model_name: "old".into(), count: 1 }).unwrap();
-        save_json(&path, &Sample { model_name: "new".into(), count: 2 }).unwrap();
+        save_json(
+            &path,
+            &Sample {
+                model_name: "old".into(),
+                count: 1,
+            },
+        )
+        .unwrap();
+        save_json(
+            &path,
+            &Sample {
+                model_name: "new".into(),
+                count: 2,
+            },
+        )
+        .unwrap();
         let loaded: Sample = load_json(&path).unwrap();
         assert_eq!(loaded.model_name, "new");
         assert!(!dir.path().join("sample.json.tmp").exists());

@@ -1,10 +1,28 @@
 // The Onyx API. This is the ONLY file group allowed to import @tauri-apps/*.
 // Screens call these functions; each one maps to a Tauri command in snake_case.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppInfo,
   CatalogModel,
+  Chat,
+  ChatEvent,
+  ChatOptions,
+  ChatSummary,
+  CloudModel,
+  DeviceInfo,
+  FoundHost,
+  IncomingPart,
+  Message,
+  ModelRef,
+  PairedHost,
+  PairingInfo,
+  Project,
+  ProviderConnection,
+  ProviderKind,
+  Role,
+  SharingStatus,
+  TransportMode,
   DoctorReport,
   DownloadItem,
   DriveInfo,
@@ -26,6 +44,61 @@ import type {
 } from "./types";
 
 export type * from "./types";
+
+// ---- Transport: this PC, or the paired host ----
+
+/** Commands that always run on this device, even when it uses another PC. */
+const LOCAL_ONLY = new Set([
+  "get_app_info",
+  "get_hardware_report",
+  "list_drives",
+  "get_role",
+  "set_role",
+  "get_sharing",
+  "set_sharing",
+  "start_pairing",
+  "pair_with_host",
+  "get_paired_host",
+  "forget_host",
+  "list_devices",
+  "remove_device",
+  "find_hosts",
+  "remote_call",
+  "remote_events",
+]);
+
+/** Commands only the PC that runs the AI can do (keys stay there). */
+const HOST_ONLY = new Set(["connect_provider", "disconnect_provider"]);
+
+let transportMode: TransportMode = "local";
+
+/** Whether calls run on this device (`local`) or go to the paired host (`remote`). */
+export function getTransportMode(): TransportMode {
+  return transportMode;
+}
+
+/** Switches the transport. `initTransport` does this from the saved role; tests may call it directly. */
+export function setTransportMode(mode: TransportMode): void {
+  transportMode = mode;
+}
+
+/**
+ * The one door to the Rust commands. On a client that is paired with a host, everything except the
+ * device-only commands is forwarded through `remote_call`, so screens do not change.
+ */
+async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (transportMode === "remote" && !LOCAL_ONLY.has(command)) {
+    if (HOST_ONLY.has(command)) {
+      throw {
+        code: "host-only",
+        message: "Cloud keys are added on the PC that runs your AI, not on this device.",
+        fix: "Open Onyx Studio on that PC and add the key in Settings.",
+      };
+    }
+    return tauriInvoke<T>("remote_call", { command, args: args ?? null });
+  }
+  return tauriInvoke<T>(command, args);
+}
 
 /** True when running inside the Tauri desktop shell (false in a plain browser, e.g. `pnpm dev`). */
 export function isTauri(): boolean {
@@ -713,4 +786,357 @@ export async function getMetrics(): Promise<Metrics> {
     return referenceMetrics;
   }
   return invoke<Metrics>("get_metrics");
+}
+
+// ---- P10: chats and projects (the browser preview keeps them in memory) ----
+
+const browserProjects: Project[] = [];
+const browserChats = new Map<string, Chat>();
+const browserChatListeners = new Set<(e: ChatEvent) => void>();
+let browserCounter = 0;
+
+function browserId(): string {
+  browserCounter += 1;
+  return `preview-${browserCounter}`;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+/** The first six words of a message (the chat's title). */
+export function titleFromMessage(text: string): string {
+  const words = text.trim().split(/\s+/).filter(Boolean).slice(0, 6).join(" ");
+  return words || "New chat";
+}
+
+/** All projects. Maps to `list_projects`. */
+export async function listProjects(): Promise<Project[]> {
+  if (!isTauri()) {
+    return [...browserProjects];
+  }
+  return invoke<Project[]>("list_projects");
+}
+
+/** Saves a project (an empty id makes a new one). Maps to `save_project`. */
+export async function saveProject(project: Project): Promise<Project> {
+  if (!isTauri()) {
+    const existing = browserProjects.find((p) => p.id === project.id);
+    const saved: Project = existing
+      ? { ...project, files: existing.files, createdAt: existing.createdAt }
+      : { ...project, id: browserId(), files: [], createdAt: nowIso() };
+    const i = browserProjects.findIndex((p) => p.id === saved.id);
+    if (i >= 0) browserProjects[i] = saved;
+    else browserProjects.push(saved);
+    return saved;
+  }
+  return invoke<Project>("save_project", { project });
+}
+
+/** Deletes a project and its files. Maps to `delete_project`. */
+export async function deleteProject(id: string): Promise<void> {
+  if (!isTauri()) {
+    const i = browserProjects.findIndex((p) => p.id === id);
+    if (i >= 0) browserProjects.splice(i, 1);
+    for (const c of browserChats.values()) if (c.projectId === id) c.projectId = null;
+    return;
+  }
+  return invoke<void>("delete_project", { id });
+}
+
+/** Adds a file (base64) to a project. Maps to `add_project_file`. */
+export async function addProjectFile(projectId: string, name: string, data: string): Promise<Project> {
+  if (!isTauri()) {
+    const p = browserProjects.find((x) => x.id === projectId);
+    if (!p) throw new Error("That project doesn't exist any more.");
+    p.files = [...p.files.filter((f) => f.name !== name), { name, path: `files/${projectId}/${name}`, size: data.length }];
+    return p;
+  }
+  return invoke<Project>("add_project_file", { projectId, name, data });
+}
+
+/** Removes a file from a project. Maps to `remove_project_file`. */
+export async function removeProjectFile(projectId: string, name: string): Promise<Project> {
+  if (!isTauri()) {
+    const p = browserProjects.find((x) => x.id === projectId);
+    if (!p) throw new Error("That project doesn't exist any more.");
+    p.files = p.files.filter((f) => f.name !== name);
+    return p;
+  }
+  return invoke<Project>("remove_project_file", { projectId, name });
+}
+
+/** All chats, newest first. Maps to `list_chats`. */
+export async function listChats(): Promise<ChatSummary[]> {
+  if (!isTauri()) {
+    return [...browserChats.values()]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(({ id, title, projectId, updatedAt, model }) => ({ id, title, projectId, updatedAt, model }));
+  }
+  return invoke<ChatSummary[]>("list_chats");
+}
+
+/** One chat with its messages. Maps to `get_chat`. */
+export async function getChat(id: string): Promise<Chat> {
+  if (!isTauri()) {
+    const c = browserChats.get(id);
+    if (!c) throw new Error("That chat doesn't exist any more.");
+    return structuredClone(c);
+  }
+  return invoke<Chat>("get_chat", { id });
+}
+
+/** Saves a chat (an empty id makes a new one; changing `model` switches models). Maps to `save_chat`. */
+export async function saveChat(chat: Chat): Promise<Chat> {
+  if (!isTauri()) {
+    const stamp = nowIso();
+    const saved: Chat = chat.id
+      ? { ...chat, updatedAt: stamp }
+      : { ...chat, id: browserId(), createdAt: stamp, updatedAt: stamp };
+    browserChats.set(saved.id, structuredClone(saved));
+    return saved;
+  }
+  return invoke<Chat>("save_chat", { chat });
+}
+
+/** Deletes a chat. Maps to `delete_chat`. */
+export async function deleteChat(id: string): Promise<void> {
+  if (!isTauri()) {
+    browserChats.delete(id);
+    return;
+  }
+  return invoke<void>("delete_chat", { id });
+}
+
+/** Subscribes to answers as they are written (`onyx://chat`). Returns an unsubscribe function. */
+export async function onChat(handler: (e: ChatEvent) => void): Promise<() => void> {
+  if (!isTauri()) {
+    browserChatListeners.add(handler);
+    return () => {
+      browserChatListeners.delete(handler);
+    };
+  }
+  return listen<ChatEvent>("onyx://chat", (event) => handler(event.payload));
+}
+
+/**
+ * Sends a message and streams the answer through `onChat`; resolves with the finished answer.
+ * Maps to `send_message`.
+ */
+export async function sendMessage(chatId: string, parts: IncomingPart[], options?: ChatOptions): Promise<Message> {
+  if (!isTauri()) {
+    const chat = browserChats.get(chatId);
+    if (!chat) throw new Error("That chat doesn't exist any more.");
+    const text = parts.map((p) => (p.kind === "text" ? p.text : `[${p.name}]`)).join("\n");
+    if (!chat.messages.some((m) => m.role === "user") && (chat.title === "" || chat.title === "New chat")) {
+      chat.title = titleFromMessage(text);
+    }
+    const stamp = nowIso();
+    chat.messages.push({
+      id: browserId(),
+      role: "user",
+      parts: parts.map((p) => (p.kind === "text" ? p : p.kind === "image" ? { kind: "image", file: p.name, mime: p.mime } : { kind: "document", file: p.name, name: p.name, mime: p.mime })),
+      model: null,
+      stats: null,
+      reasoning: null,
+      createdAt: stamp,
+    });
+    const reply = "This is a preview answer. Open the desktop app to chat with your AI.";
+    const messageId = browserId();
+    for (const word of reply.split(" ")) {
+      for (const h of browserChatListeners) h({ chatId, messageId, delta: `${word} `, reasoningDelta: "", done: false, stats: null, error: null });
+    }
+    const stats = { tokens: reply.split(" ").length, tokS: 200, ttftS: 0.1 };
+    for (const h of browserChatListeners) h({ chatId, messageId, delta: "", reasoningDelta: "", done: true, stats, error: null });
+    const message: Message = { id: messageId, role: "assistant", parts: [{ kind: "text", text: reply }], model: chat.model, stats, reasoning: null, createdAt: nowIso() };
+    chat.messages.push(message);
+    chat.updatedAt = nowIso();
+    void options;
+    return message;
+  }
+  return invoke<Message>("send_message", { chatId, parts, options: options ?? null });
+}
+
+/** Stops the answer being written (what is written so far is kept). Maps to `stop_generation`. */
+export async function stopGeneration(chatId: string): Promise<void> {
+  if (!isTauri()) {
+    return;
+  }
+  return invoke<void>("stop_generation", { chatId });
+}
+
+// ---- P15: cloud providers ----
+
+let browserProviders: ProviderConnection[] = [];
+
+/** The connected cloud providers (never with their keys). Maps to `list_providers`. */
+export async function listProviders(): Promise<ProviderConnection[]> {
+  if (!isTauri()) {
+    return [...browserProviders];
+  }
+  return invoke<ProviderConnection[]>("list_providers");
+}
+
+/** Checks a key with the provider, then keeps it in the secure store. Maps to `connect_provider`. */
+export async function connectProvider(kind: ProviderKind, key: string, options?: { label?: string; baseUrl?: string }): Promise<ProviderConnection> {
+  if (!isTauri()) {
+    if (!key.trim()) throw new Error("Paste your key first.");
+    const conn: ProviderConnection = {
+      id: kind === "compat" ? `compat:${browserId()}` : kind,
+      kind,
+      label: options?.label || kind,
+      baseUrl: options?.baseUrl ?? null,
+      connected: true,
+    };
+    browserProviders = [...browserProviders.filter((p) => p.id !== conn.id), conn];
+    return conn;
+  }
+  return invoke<ProviderConnection>("connect_provider", { kind, label: options?.label ?? null, baseUrl: options?.baseUrl ?? null, key });
+}
+
+/** Forgets a provider and deletes its key. Maps to `disconnect_provider`. */
+export async function disconnectProvider(id: string): Promise<void> {
+  if (!isTauri()) {
+    browserProviders = browserProviders.filter((p) => p.id !== id);
+    return;
+  }
+  return invoke<void>("disconnect_provider", { id });
+}
+
+/** The models a connected provider offers (all paid, all send data off this PC). Maps to `list_cloud_models`. */
+export async function listCloudModels(providerId: string): Promise<CloudModel[]> {
+  if (!isTauri()) {
+    return browserProviders.some((p) => p.id === providerId)
+      ? [{ id: "preview-model", name: "Preview model", readsImages: true, paid: true, provider: providerId }]
+      : [];
+  }
+  return invoke<CloudModel[]>("list_cloud_models", { providerId });
+}
+
+/** A model reference for the local AI. */
+export function localModel(model = ""): ModelRef {
+  return { provider: "local", model };
+}
+
+// ---- P14: this PC and other devices ----
+
+let browserRole: Role | null = null;
+let browserSharing: SharingStatus = { enabled: false, port: null, devices: 0, restartAi: false };
+let browserDevices: DeviceInfo[] = [];
+let browserHost: PairedHost | null = null;
+
+/** This computer's role: what was chosen, or what the hardware check suggests. Maps to `get_role`. */
+export async function getRole(): Promise<Role> {
+  if (!isTauri()) {
+    return browserRole ?? referenceHardwareReport.role;
+  }
+  return tauriInvoke<Role>("get_role");
+}
+
+/** Saves the chosen role and re-reads which transport to use. Maps to `set_role`. */
+export async function setRole(role: Role): Promise<void> {
+  if (!isTauri()) {
+    browserRole = role;
+    return;
+  }
+  await tauriInvoke<void>("set_role", { role });
+  await initTransport();
+}
+
+/**
+ * Chooses the transport from the saved role: a client that is paired with a host sends its calls there
+ * (and receives the host's events under their usual names); everything else runs locally.
+ * Call once at startup, and after pairing.
+ */
+export async function initTransport(): Promise<TransportMode> {
+  if (!isTauri()) {
+    transportMode = "local";
+    return transportMode;
+  }
+  const [role, host] = await Promise.all([tauriInvoke<Role>("get_role"), tauriInvoke<PairedHost | null>("get_paired_host")]);
+  const remote = role === "client" && host !== null;
+  transportMode = remote ? "remote" : "local";
+  await tauriInvoke<void>("remote_events", { enabled: remote });
+  return transportMode;
+}
+
+/** Whether other devices may use this PC. Maps to `get_sharing`. */
+export async function getSharing(): Promise<SharingStatus> {
+  if (!isTauri()) {
+    return browserSharing;
+  }
+  return invoke<SharingStatus>("get_sharing");
+}
+
+/** Turns "Let other devices use this PC" on or off. Maps to `set_sharing`. */
+export async function setSharing(enabled: boolean): Promise<SharingStatus> {
+  if (!isTauri()) {
+    browserSharing = { enabled, port: enabled ? 47600 : null, devices: browserDevices.length, restartAi: false };
+    return browserSharing;
+  }
+  return invoke<SharingStatus>("set_sharing", { enabled });
+}
+
+/** Starts a 6-digit pairing code (valid 5 minutes). Maps to `start_pairing`. */
+export async function startPairing(): Promise<PairingInfo> {
+  if (!isTauri()) {
+    if (!browserSharing.enabled) throw new Error('Turn on "Let other devices use this PC" first.');
+    return { code: "482913", expiresInSecs: 300, fingerprint: "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12" };
+  }
+  return invoke<PairingInfo>("start_pairing");
+}
+
+/** On a client: pairs with the host using the code shown there. Maps to `pair_with_host`. */
+export async function pairWithHost(address: string, code: string, deviceName: string): Promise<PairedHost> {
+  if (!isTauri()) {
+    if (!/^\d{6}$/.test(code.trim())) throw new Error("That code isn't right.");
+    browserHost = { address: address.includes(":") ? address : `${address}:47600`, fingerprint: "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12", hostName: "Desktop PC", deviceName };
+    return browserHost;
+  }
+  const host = await invoke<PairedHost>("pair_with_host", { address, code, deviceName });
+  await initTransport();
+  return host;
+}
+
+/** On a client: the host this device is paired with. Maps to `get_paired_host`. */
+export async function getPairedHost(): Promise<PairedHost | null> {
+  if (!isTauri()) {
+    return browserHost;
+  }
+  return invoke<PairedHost | null>("get_paired_host");
+}
+
+/** On a client: forgets the host. Maps to `forget_host`. */
+export async function forgetHost(): Promise<void> {
+  if (!isTauri()) {
+    browserHost = null;
+    return;
+  }
+  await invoke<void>("forget_host");
+  await initTransport();
+}
+
+/** On the host: the paired devices. Maps to `list_devices`. */
+export async function listDevices(): Promise<DeviceInfo[]> {
+  if (!isTauri()) {
+    return [...browserDevices];
+  }
+  return invoke<DeviceInfo[]>("list_devices");
+}
+
+/** On the host: unpairs a device at once. Maps to `remove_device`. */
+export async function removeDevice(id: string): Promise<void> {
+  if (!isTauri()) {
+    browserDevices = browserDevices.filter((d) => d.id !== id);
+    return;
+  }
+  return invoke<void>("remove_device", { id });
+}
+
+/** Looks for hosts on the local network (about 3 seconds). Maps to `find_hosts`. */
+export async function findHosts(): Promise<FoundHost[]> {
+  if (!isTauri()) {
+    return [{ name: "Desktop PC", address: "192.168.1.20:47600" }];
+  }
+  return invoke<FoundHost[]>("find_hosts");
 }

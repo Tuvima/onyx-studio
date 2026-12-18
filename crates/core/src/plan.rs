@@ -112,7 +112,11 @@ struct RawLimit {
 pub fn parse_plan(json: &str) -> Result<Plan> {
     let raw: RawPlan = serde_json::from_str(json.trim())?;
     let Some(mem) = raw.memory else {
-        let why = if raw.error.is_empty() { "Basalt didn't say whether this model fits.".to_string() } else { raw.error };
+        let why = if raw.error.is_empty() {
+            "Basalt didn't say whether this model fits.".to_string()
+        } else {
+            raw.error
+        };
         return Err(OnyxError::Tool(why));
     };
     let verdict = match mem.verdict.as_str() {
@@ -120,13 +124,28 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         "ram" => Verdict::Ram,
         _ => Verdict::No,
     };
-    let host = mem.host.unwrap_or(RawHost { total: 0, available: 0 });
+    let host = mem.host.unwrap_or(RawHost {
+        total: 0,
+        available: 0,
+    });
     Ok(Plan {
         verdict,
         why: mem.why,
         kv: mem.kv,
         context: mem.context,
-        largest_context: mem.largest_context.into_iter().map(|(k, v)| (k, ContextLimit { starts: v.starts, fits: v.fits })).collect(),
+        largest_context: mem
+            .largest_context
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    ContextLimit {
+                        starts: v.starts,
+                        fits: v.fits,
+                    },
+                )
+            })
+            .collect(),
         host_total: host.total,
         host_available: host.available,
         warning: raw.warning,
@@ -140,8 +159,17 @@ pub fn fit_from_plan(plan: &Plan) -> Fit {
         Verdict::Ram => (FitBadge::RamHelp, "This model runs well, using some of your computer's RAM as well as your graphics card."),
         Verdict::No => (FitBadge::WontRun, "This model is too big for your PC with these settings."),
     };
-    let why = if plan.why.is_empty() { base.to_string() } else { format!("{base} {}", plan.why) };
-    Fit { badge, estimate: false, why, largest_context: plan.largest_context.clone() }
+    let why = if plan.why.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} {}", plan.why)
+    };
+    Fit {
+        badge,
+        estimate: false,
+        why,
+        largest_context: plan.largest_context.clone(),
+    }
 }
 
 /// Guesses the fit from the model's size before it is downloaded, assuming it may be read from an SSD.
@@ -150,18 +178,39 @@ pub fn estimate_fit(total_size: u64, vram_bytes: u64, ram_available_bytes: u64) 
 }
 
 /// Like [`estimate_fit`], with `mmap_ok` saying whether the models drive is an SSD (so the model can be read from disk).
-pub fn estimate_fit_with(total_size: u64, vram_bytes: u64, ram_available_bytes: u64, mmap_ok: bool) -> Fit {
+pub fn estimate_fit_with(
+    total_size: u64,
+    vram_bytes: u64,
+    ram_available_bytes: u64,
+    mmap_ok: bool,
+) -> Fit {
     let size = total_size as f64;
     let vram = vram_bytes as f64;
     let ram = ram_available_bytes as f64;
     let (badge, why) = if size <= 0.85 * vram {
-        (FitBadge::FitsGpu, "Should fit entirely in your graphics card's memory (estimated from the file size).")
-    } else if size <= vram + 0.8 * ram || (mmap_ok && total_size <= vram_bytes + ram_available_bytes + 64 * GIB) {
-        (FitBadge::RamHelp, "Should run, using some of your computer's RAM as well (estimated from the file size).")
+        (
+            FitBadge::FitsGpu,
+            "Should fit entirely in your graphics card's memory (estimated from the file size).",
+        )
+    } else if size <= vram + 0.8 * ram
+        || (mmap_ok && total_size <= vram_bytes + ram_available_bytes + 64 * GIB)
+    {
+        (
+            FitBadge::RamHelp,
+            "Should run, using some of your computer's RAM as well (estimated from the file size).",
+        )
     } else {
-        (FitBadge::WontRun, "This is probably too big for your PC (estimated from the file size).")
+        (
+            FitBadge::WontRun,
+            "This is probably too big for your PC (estimated from the file size).",
+        )
     };
-    Fit { badge, estimate: true, why: why.into(), largest_context: BTreeMap::new() }
+    Fit {
+        badge,
+        estimate: true,
+        why: why.into(),
+        largest_context: BTreeMap::new(),
+    }
 }
 
 /// Stops a helper program from flashing a console window on Windows.
@@ -177,7 +226,14 @@ pub(crate) fn no_window(cmd: &mut tokio::process::Command) {
 }
 
 /// Runs `basalt --model <path> --serve --kv <kv> --max-context <ctx> --gpu <gpu> --gpu-plan` and parses its answer.
-pub async fn run_plan(basalt_dir: &Path, model_path: &Path, kv: &str, ctx: u64, gpu: &str, env: &[(String, String)]) -> Result<Plan> {
+pub async fn run_plan(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    env: &[(String, String)],
+) -> Result<Plan> {
     let exe = basalt_dir.join("bin").join(basalt_exe());
     if !exe.is_file() {
         return Err(OnyxError::Tool("Basalt is not installed yet".into()));
@@ -186,7 +242,16 @@ pub async fn run_plan(basalt_dir: &Path, model_path: &Path, kv: &str, ctx: u64, 
     cmd.current_dir(basalt_dir)
         .arg("--model")
         .arg(model_path)
-        .args(["--serve", "--kv", kv, "--max-context", &ctx.to_string(), "--gpu", gpu, "--gpu-plan"])
+        .args([
+            "--serve",
+            "--kv",
+            kv,
+            "--max-context",
+            &ctx.to_string(),
+            "--gpu",
+            gpu,
+            "--gpu-plan",
+        ])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     for (k, v) in env {
@@ -200,7 +265,10 @@ pub async fn run_plan(basalt_dir: &Path, model_path: &Path, kv: &str, ctx: u64, 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let start = stdout.find('{').ok_or_else(|| {
         let err = String::from_utf8_lossy(&out.stderr);
-        OnyxError::Tool(format!("Basalt's memory check printed nothing. {}", err.lines().last().unwrap_or("")))
+        OnyxError::Tool(format!(
+            "Basalt's memory check printed nothing. {}",
+            err.lines().last().unwrap_or("")
+        ))
     })?;
     parse_plan(&stdout[start..])
 }
@@ -255,12 +323,21 @@ mod tests {
         assert_eq!(f.badge, FitBadge::RamHelp);
         assert!(f.estimate);
         // Gemma 4 12B, 14.4 GB.
-        assert_eq!(estimate_fit(14_400_000_000, vram, ram).badge, FitBadge::FitsGpu);
+        assert_eq!(
+            estimate_fit(14_400_000_000, vram, ram).badge,
+            FitBadge::FitsGpu
+        );
         // Far too big even with the disk.
         assert_eq!(estimate_fit(200 * GIB, vram, ram).badge, FitBadge::WontRun);
         // Without an SSD to read from, RAM must hold the rest.
-        assert_eq!(estimate_fit_with(34_384_266_513, vram, ram, false).badge, FitBadge::WontRun);
-        assert_eq!(estimate_fit_with(20 * GIB, vram, ram, false).badge, FitBadge::RamHelp);
+        assert_eq!(
+            estimate_fit_with(34_384_266_513, vram, ram, false).badge,
+            FitBadge::WontRun
+        );
+        assert_eq!(
+            estimate_fit_with(20 * GIB, vram, ram, false).badge,
+            FitBadge::RamHelp
+        );
     }
 
     #[cfg(unix)]
@@ -276,7 +353,16 @@ mod tests {
         );
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let p = run_plan(dir.path(), Path::new("/m/q.basalt"), "int8", 131_072, "0", &[]).await.unwrap();
+        let p = run_plan(
+            dir.path(),
+            Path::new("/m/q.basalt"),
+            "int8",
+            131_072,
+            "0",
+            &[],
+        )
+        .await
+        .unwrap();
         assert_eq!(p.verdict, Verdict::Ram);
     }
 }

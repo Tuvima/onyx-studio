@@ -68,6 +68,14 @@ pub enum OnyxError {
     /// Basalt's server could not be started or controlled.
     #[error("{0}")]
     Server(String),
+
+    /// A cloud model provider refused or failed a request.
+    #[error("{0}")]
+    Provider(String),
+
+    /// Another device or the PC being shared with refused or failed a request.
+    #[error("{0}")]
+    Remote(String),
 }
 
 impl OnyxError {
@@ -89,6 +97,8 @@ impl OnyxError {
             OnyxError::Invalid(_) => "invalid",
             OnyxError::SecretStore(_) => "secret-store",
             OnyxError::Server(_) => "server",
+            OnyxError::Provider(_) => "provider",
+            OnyxError::Remote(_) => "remote",
         }
     }
 
@@ -115,6 +125,8 @@ impl OnyxError {
             OnyxError::Invalid(_) => None,
             OnyxError::SecretStore(_) => Some("Unlock your computer's keychain or password manager, then try again.".into()),
             OnyxError::Server(_) => Some("Press Restart. If it keeps happening, open Show details.".into()),
+            OnyxError::Provider(_) => Some("Check the connection and key under Settings > Cloud models, then try again.".into()),
+            OnyxError::Remote(_) => Some("Check that the other PC is on and Onyx Studio is open there, then try again.".into()),
         }
     }
 }
