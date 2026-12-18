@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getHardwareReport, getLocations, getRole, getServerLog, openLogsFolder } from "../../lib/api";
+import { getHardwareReport, getInstallDir, getLocations, getRole, listDrives, getServerLog, openLogsFolder } from "../../lib/api";
 import type { Role } from "../../lib/api";
-import { Badge, Button, Card, Dialog, ErrorState, toShownError } from "../../components";
+import { Badge, Button, Card, Dialog, ErrorState, formatBytes, toShownError } from "../../components";
 import { BasaltUpdateBanner } from "../dashboard/BasaltUpdate";
+import { EngineFolderDialog } from "./EngineFolderDialog";
 import { MoveModelsDialog } from "./MoveModelsDialog";
 
 const ROLE_TEXT: Record<Role, { name: string; text: string }> = {
@@ -12,12 +13,15 @@ const ROLE_TEXT: Record<Role, { name: string; text: string }> = {
   client: { name: "Client", text: "This device uses an AI that runs on another PC, or a cloud model." },
 };
 
-function LocationRow({ title, path, action }: { title: string; path: string; action?: React.ReactNode }) {
+const DRIVE_SPEED_TEXT = { fastest: "fastest drive", fast: "fast drive", slow: "slow drive", unknown: "speed unknown" } as const;
+
+function LocationRow({ title, path, note, action }: { title: string; path: string; note?: string | null; action?: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-3 border-t border-stone-850 pt-3 first:border-0 first:pt-0">
       <div className="flex min-w-[220px] flex-1 flex-col gap-0.5">
         <span className="font-semibold text-stone-50">{title}</span>
         <span className="break-all text-text-secondary">{path || "…"}</span>
+        {note ? <span className="text-xs text-text-secondary">{note}</span> : null}
       </div>
       {action}
     </div>
@@ -28,11 +32,18 @@ export function ComputerTab() {
   const role = useQuery({ queryKey: ["role"], queryFn: getRole });
   const report = useQuery({ queryKey: ["hardware-report"], queryFn: () => getHardwareReport(), staleTime: 60_000 });
   const locations = useQuery({ queryKey: ["locations"], queryFn: getLocations });
+  const installDir = useQuery({ queryKey: ["install-dir"], queryFn: getInstallDir, staleTime: Infinity });
+  const drives = useQuery({ queryKey: ["drives"], queryFn: listDrives, staleTime: 60_000 });
   const [moving, setMoving] = useState(false);
+  const [engineMoving, setEngineMoving] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const logs = useQuery({ queryKey: ["server-log"], queryFn: () => getServerLog(200), enabled: logsOpen, staleTime: 0 });
   const r = role.data ? ROLE_TEXT[role.data] : null;
   const loc = locations.data;
+  const driveNote = (path: string) => {
+    const d = (drives.data ?? []).filter((x) => path.toLowerCase().startsWith(x.mount.toLowerCase())).sort((a, b) => b.mount.length - a.mount.length)[0];
+    return d ? `${d.mount.replace(/[\\/]+$/, "")} · ${DRIVE_SPEED_TEXT[d.speed]} · ${formatBytes(d.freeBytes)} free` : null;
+  };
 
   return (
     <div className="flex max-w-3xl flex-col gap-5">
@@ -53,11 +64,25 @@ export function ComputerTab() {
 
       <Card title="Where things are kept">
         {locations.error ? <ErrorState message={toShownError(locations.error).message} details={toShownError(locations.error).details} fixLabel="Try again" onFix={() => void locations.refetch()} /> : null}
-        <LocationRow title="Onyx Studio's own files" path={loc?.app ?? ""} />
-        <LocationRow title="Basalt (the AI engine)" path={loc?.basalt ?? ""} />
+        <LocationRow
+          title="Onyx Studio"
+          path={installDir.data ?? loc?.app ?? ""}
+          note={installDir.data ? "Where you installed Onyx Studio. Your settings and chats live here too." : "Your settings and chats live here."}
+        />
+        <LocationRow
+          title="Basalt (the AI engine)"
+          path={loc?.basalt ?? ""}
+          note={driveNote(loc?.basalt ?? "")}
+          action={
+            <Button variant="ghost" disabled={!loc} onClick={() => setEngineMoving(true)}>
+              Change engine folder
+            </Button>
+          }
+        />
         <LocationRow
           title="Models"
           path={loc?.models ?? ""}
+          note={driveNote(loc?.models ?? "")}
           action={
             <Button variant="ghost" disabled={!loc} onClick={() => setMoving(true)}>
               Move models folder
@@ -81,6 +106,7 @@ export function ComputerTab() {
         </div>
       </Card>
 
+      <EngineFolderDialog open={engineMoving} onClose={() => setEngineMoving(false)} current={loc?.basalt ?? ""} models={loc?.models ?? ""} />
       <MoveModelsDialog open={moving} onClose={() => setMoving(false)} current={loc?.models ?? ""} />
       <Dialog
         open={logsOpen}

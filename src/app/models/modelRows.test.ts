@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { referenceCatalog, referenceFits } from "../../lib/api";
-import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
-import { FILTER_GROUPS, buildRows, countFor, matchesSearch, passesFilters, sortRows } from "./modelRows";
+import type { Ability, DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
+import { FILTER_GROUPS, buildRows, countFor, matchesSearch, passesFilters, passesQuick, sortRows } from "./modelRows";
 
 const allOn: Sources = { onyxPicks: true, basaltOfficial: true, community: true, addedByMe: true };
 const qwenFile: LocalModel = { id: "q/qwen.basalt", file: "qwen.basalt", path: "E:\\M\\q\\qwen.basalt", size: 34_384_266_513, catalogId: "Qwen4-35B-A3B" };
@@ -66,6 +66,25 @@ describe("filters, search and sort", () => {
     const ids = sortRows(rows(), "best").map((x) => x.id);
     expect(ids[0]).toBe("Qwen4-35B-A3B");
     expect(ids[ids.length - 1]).toBe("ERNIE-5.5-Flash");
-    expect(sortRows(rows(), "size")[0].id).toBe("Gemma-4-12B");
+    // downloaded models stay first, then the smallest
+    const bySize = sortRows(rows(), "size").map((x) => x.id);
+    expect(bySize[0]).toBe("Qwen4-35B-A3B");
+    expect(bySize[1]).toBe("Gemma-4-12B");
+  });
+
+  it("marks only the engine's pick as the best fit, and puts it first among models not yet downloaded", () => {
+    const r = rows({ bestId: "Gemma-4-12B" });
+    expect(r.filter((x) => x.best).map((x) => x.id)).toEqual(["Gemma-4-12B"]);
+    const ids = sortRows(r, "best").map((x) => x.id);
+    expect(ids.indexOf("Gemma-4-12B")).toBe(1);
+  });
+
+  it("quick filters: every ticked feature is required, and Fits my PC hides what won't run", () => {
+    const r = rows();
+    const q = (features: Ability[], fitsOnly = false) => r.filter((x) => passesQuick(x, { features, fitsOnly })).map((x) => x.id);
+    expect(q(["video"])).not.toContain("Gemma-4-12B");
+    expect(q(["video"])).toContain("Qwen4-35B-A3B");
+    expect(q(["pictures", "video"])).toEqual(q(["video"]).filter((id) => r.find((x) => x.id === id)?.abilities.includes("pictures")));
+    expect(q([], true)).not.toContain("ERNIE-5.5-Flash");
   });
 });

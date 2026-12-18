@@ -24,6 +24,7 @@ pub mod server;
 pub mod speedtest;
 pub mod store;
 pub mod update;
+pub mod uninstall;
 
 use serde::{Deserialize, Serialize};
 

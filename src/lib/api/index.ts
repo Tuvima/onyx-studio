@@ -78,6 +78,7 @@ const LOCAL_ONLY = new Set([
   "remote_call",
   "remote_events",
   "get_locations",
+  "get_install_dir",
   "set_locations",
   "get_basalt_update_state",
   "check_basalt_update",
@@ -546,6 +547,8 @@ export async function startDownload(modelId: string, packFile: string): Promise<
       state: "downloading",
       speedBps: 85_000_000,
       etaSecs: 230,
+      fileIndex: 1,
+      fileCount: p.parts.length || 1,
       error: null,
       destDir: `E:\\Onyx Models\\${model.repo.split("/")[1]}`,
     };
@@ -1335,6 +1338,12 @@ function browserSet(key: string, value: unknown): void {
 export async function getLocations(): Promise<Locations> {
   if (!isTauri()) return browserGet(BROWSER_LOCATIONS_KEY, browserLocations);
   return invoke<Locations>("get_locations");
+}
+
+/** The folder Onyx Studio was installed in, when everything defaults to living there (Windows). Maps to `get_install_dir`. */
+export async function getInstallDir(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>("get_install_dir");
 }
 
 /** Creates the Basalt and models folders and remembers them. Maps to `set_locations`. */

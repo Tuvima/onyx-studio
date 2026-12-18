@@ -25,6 +25,8 @@ export interface ModelRow {
   download: DownloadItem | null;
   /** Download error message, for failed rows. */
   error: string | null;
+  /** The engine's pick for this PC (no goals): shown as "Best fit for this PC". */
+  best: boolean;
 }
 
 export const SOURCE_LABELS: Record<ModelSource, string> = {
@@ -36,8 +38,8 @@ export const SOURCE_LABELS: Record<ModelSource, string> = {
 
 export const ABILITY_LABELS: Record<Ability, string> = {
   text: "Text",
-  pictures: "Pictures",
-  video: "Video",
+  pictures: "Sees images",
+  video: "Watches videos",
   "long-documents": "Long documents",
 };
 
@@ -76,10 +78,12 @@ export interface BuildInput {
   fits: Record<string, Fit | undefined>;
   sources: Sources;
   status: ServerStatus | undefined;
+  /** Catalog id of the model recommended for this PC. */
+  bestId?: string | null;
 }
 
 /** One row per catalog model from a source that is switched on, plus downloaded files the catalog does not know. */
-export function buildRows({ catalog, local, downloads, fits, sources, status }: BuildInput): ModelRow[] {
+export function buildRows({ catalog, local, downloads, fits, sources, status, bestId = null }: BuildInput): ModelRow[] {
   const active = (d: DownloadItem) => d.state !== "done" && d.state !== "cancelled";
   const rows: ModelRow[] = [];
   const usedLocal = new Set<string>();
@@ -109,6 +113,7 @@ export function buildRows({ catalog, local, downloads, fits, sources, status }: 
       local: file,
       download,
       error: download?.error ?? null,
+      best: m.id === bestId,
     });
   }
   for (const l of local) {
@@ -130,6 +135,7 @@ export function buildRows({ catalog, local, downloads, fits, sources, status }: 
       local: l,
       download: null,
       error: null,
+      best: false,
     });
   }
   return rows;
@@ -215,14 +221,32 @@ const FIT_RANK: Record<string, number> = { "fits-gpu": 0, "ram-help": 1, null: 2
 const SOURCE_RANK: Record<ModelSource, number> = { "onyx-pick": 0, "basalt-official": 1, "added-by-me": 2, community: 3 };
 
 export function sortRows(rows: ModelRow[], key: SortKey): ModelRow[] {
+  // Downloaded models always come first.
+  const first = (a: ModelRow, b: ModelRow) => Number(b.local !== null) - Number(a.local !== null);
   const out = [...rows];
-  if (key === "name") return out.sort((a, b) => a.name.localeCompare(b.name));
-  if (key === "size") return out.sort((a, b) => a.bytes - b.bytes);
+  if (key === "name") return out.sort((a, b) => first(a, b) || a.name.localeCompare(b.name));
+  if (key === "size") return out.sort((a, b) => first(a, b) || a.bytes - b.bytes);
   return out.sort(
     (a, b) =>
+      first(a, b) ||
       Number(b.state === "loaded") - Number(a.state === "loaded") ||
+      Number(b.best) - Number(a.best) ||
       (FIT_RANK[String(a.fit)] ?? 2) - (FIT_RANK[String(b.fit)] ?? 2) ||
       SOURCE_RANK[a.source] - SOURCE_RANK[b.source] ||
       a.name.localeCompare(b.name),
   );
+}
+
+// ---- quick filters (the chips above the list) ----
+
+/** Feature chips (a model must have every ticked one) and "Fits my PC". */
+export interface QuickFilter {
+  features: Ability[];
+  fitsOnly: boolean;
+}
+
+export function passesQuick(row: ModelRow, q: QuickFilter): boolean {
+  if (!q.features.every((a) => row.abilities.includes(a))) return false;
+  // Unknown fits stay visible while they load, like the sidebar's fit group.
+  return !q.fitsOnly || row.fit === "fits-gpu" || row.fit === "ram-help" || row.fit === null;
 }

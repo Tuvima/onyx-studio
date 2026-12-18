@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { deleteChat, getChat, getServerStatus, getSettings, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import { deleteChat, getChat, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, IncomingPart, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -42,6 +42,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const projects = useQuery({ queryKey: ["projects"], queryFn: listProjects });
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
+  const localModels = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
+  const providerList = useQuery({ queryKey: ["providers"], queryFn: listProviders });
+  const engine = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus, enabled: getTransportMode() === "local" });
 
   const chat: Chat | undefined = chatQuery.data;
   const projectId = chat?.projectId ?? projectParam;
@@ -64,11 +67,46 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const [confirmDelete, setConfirmDelete] = useState(false);
   const draggingDepth = useRef(0);
 
+  // P27: no wizard, so a chat can be opened before there is a model or an engine. It waits for both, with a plain message.
+  const nothingToChatWith =
+    getTransportMode() === "local" && localModels.data?.length === 0 && (providerList.data ?? []).every((p) => !p.connected) && (!chatId || !chat?.messages.length);
+  const engineWaiting = getTransportMode() === "local" && model.provider === "local" && !nothingToChatWith && engine.data !== undefined && !engine.data.installed;
+
   const generating = !!stream && !stream.done;
   const aiStopped = model.provider === "local" && server.data !== undefined && server.data.state !== "running" && server.data.state !== "external" && server.data.state !== "asleep";
 
-  async function attach(files: File[]) {
+  // Video needs FFmpeg (a ~100 MB download, Windows). It is offered the first time a video is attached.
+  const [ffmpegAsk, setFfmpegAsk] = useState<File[] | null>(null);
+  const [ffmpegBusy, setFfmpegBusy] = useState(false);
+
+  async function addVideoSupport() {
+    const files = ffmpegAsk ?? [];
+    setFfmpegBusy(true);
+    try {
+      const status = await installFfmpeg();
+      if (!status.available) throw { code: "ffmpeg", message: "Video support couldn't be added.", fix: status.fix };
+      setFfmpegAsk(null);
+      await attach(files, true);
+    } catch (e) {
+      setFfmpegAsk(null);
+      setAttachError(toShownError(e));
+    } finally {
+      setFfmpegBusy(false);
+    }
+  }
+
+  async function attach(files: File[], videoReady = false) {
     setAttachError(null);
+    if (!videoReady && files.some((f) => f.type.startsWith("video/"))) {
+      try {
+        if (!(await getFfmpegStatus()).available) {
+          setFfmpegAsk(files);
+          return;
+        }
+      } catch {
+        // If the check itself fails, carry on: reading the file reports its own problem.
+      }
+    }
     for (const file of files) {
       try {
         const a = await readAttachment(file);
@@ -253,12 +291,31 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
 
       {chatId && chatQuery.isLoading && !stream ? (
         <p className="m-0 p-7 text-text-secondary">Opening your chat…</p>
+      ) : nothingToChatWith ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto">
+          <EmptyState
+            icon={<MessageCircle size={32} aria-hidden="true" />}
+            title="Pick a model to start chatting"
+            description="Models run on this PC, so nothing leaves it. Choose one on the Models screen. It downloads in the background while you look around."
+            action={
+              <Link to="/models" className="inline-flex min-h-11 items-center rounded-lg bg-ember-500 px-5 font-semibold text-stone-950 no-underline">
+                Choose a model
+              </Link>
+            }
+          />
+        </div>
       ) : empty ? (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto">
           <EmptyState
             icon={<MessageCircle size={32} aria-hidden="true" />}
             title="What can I help with?"
-            description={aiStopped ? "Your AI isn't running yet. It starts when you send your first message." : "Ask a question, or drop in a picture, video or document."}
+            description={
+              engineWaiting
+                ? "The AI engine is still getting ready (see the bar at the top). Sending waits until it is ready."
+                : aiStopped
+                  ? "Your AI isn't running yet. It starts when you send your first message."
+                  : "Ask a question, or drop in a picture, video or document."
+            }
           />
         </div>
       ) : (
@@ -289,7 +346,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         thinking={thinking}
         onThinking={setChosenThinking}
         generating={generating}
-        blocked={!!loadingModel}
+        blocked={!!loadingModel || nothingToChatWith || engineWaiting}
         onSend={send}
         onStop={() => chatId && void stopGeneration(chatId)}
       />
@@ -297,6 +354,23 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       {dragging ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-ember-500 bg-stone-950/80 text-lg font-semibold text-stone-50">Drop to attach</div>
       ) : null}
+
+      <Dialog
+        open={ffmpegAsk !== null}
+        onClose={() => setFfmpegAsk(null)}
+        title="Add video support?"
+        description="To look at a video, Onyx Studio needs a free video tool (FFmpeg), an extra download of about 100 MB. It's only needed once."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setFfmpegAsk(null)}>
+              Not now
+            </Button>
+            <Button variant="primary" disabled={ffmpegBusy} onClick={() => void addVideoSupport()}>
+              {ffmpegBusy ? "Downloading…" : "Download and attach"}
+            </Button>
+          </>
+        }
+      />
 
       <Dialog
         open={confirmDelete}
