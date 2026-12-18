@@ -1100,7 +1100,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "list_chats" => out(chats::list_chats(&dir)?),
         "get_chat" => out(chats::get_chat(&dir, &arg::<String>(&args, "id")?)?),
         "save_chat" => out(chats::save_chat(&dir, arg(&args, "chat")?)?),
-        "delete_chat" => out(chats::delete_chat(&dir, &arg::<String>(&args, "id")?)?),
+        "delete_chat" => out(services.chats.delete_chat(&arg::<String>(&args, "id")?)?),
         "send_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
             remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
@@ -1180,6 +1180,43 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
             &dir,
             &arg::<String>(&args, "content")?,
         )?),
+        // P33: a paired phone answers the approval card for a tool call that runs on this PC. It can read the
+        // tool settings but never change them (folders are chosen only on this PC).
+        "answer_tool_call" => {
+            services.chats.answer_tool_call(
+                &arg::<String>(&args, "chatId")?,
+                &arg::<String>(&args, "callId")?,
+                arg(&args, "decision")?,
+            )?;
+            Ok(Value::Null)
+        }
+        // Cards waiting for an answer in this chat, so a reloaded screen or reopened phone can still answer them.
+        "pending_tool_calls" => out(services
+            .chats
+            .pending_tool_calls(&arg::<String>(&args, "chatId")?)),
+        "get_tool_settings" => out(onyx_core::tools::load_tool_settings(&dir)?),
+        // P34/P36: a paired device may read what is on offer and compare models; it cannot manage connections
+        // or change the answer format.
+        "get_mcp_summary" => out(services.chats.mcp().summary()),
+        "get_answer_format" => out(onyx_core::answer_format::load(&dir)?),
+        "compare_message" => {
+            let options: Option<ChatOptions> = arg(&args, "options")?;
+            let other: onyx_core::chats::ModelRef = arg(&args, "other")?;
+            // Both models follow the paired-device rule: no cloud model unless the owner allowed it.
+            remote::check_device_compare(&dir, &arg::<String>(&args, "chatId")?, &other)?;
+            onyx_core::update::check_not_updating()?;
+            let _reply = onyx_core::update::ReplyGuard::begin();
+            out(services
+                .chats
+                .compare_message(
+                    &arg::<String>(&args, "chatId")?,
+                    arg(&args, "parts")?,
+                    other,
+                    options.unwrap_or_default(),
+                    crate::events::chat_emitter(app.clone()),
+                )
+                .await?)
+        }
         "list_providers" => out(remote::devices_list_or_empty(
             &dir,
             services.providers.list_providers()?,
@@ -1288,7 +1325,15 @@ pub fn save_chat(chat: Chat) -> Result<Chat, ApiError> {
     Ok(chats::save_chat(&app_dir()?, chat)?)
 }
 
-/// Deletes a chat.
+/// Deletes a chat (and forgets its open tool cards and "Always allow" choices).
+#[cfg(not(client_only))]
+#[tauri::command]
+pub fn delete_chat(services: State<'_, Services>, id: String) -> Result<(), ApiError> {
+    Ok(services.chats.delete_chat(&id)?)
+}
+
+/// Deletes a chat on a device that only shows screens (nothing runs tools here).
+#[cfg(client_only)]
 #[tauri::command]
 pub fn delete_chat(id: String) -> Result<(), ApiError> {
     Ok(chats::delete_chat(&app_dir()?, &id)?)
@@ -1315,6 +1360,220 @@ pub async fn send_message(
             crate::events::chat_emitter(app),
         )
         .await?)
+}
+
+/// **Compare (P36).** Sends a message to the chat's model and to `other`; both answers are kept as branches.
+/// Progress arrives as `onyx://chat` events marked with `side` 0 or 1.
+#[tauri::command]
+pub async fn compare_message(
+    app: AppHandle,
+    services: State<'_, Services>,
+    chat_id: String,
+    parts: Vec<IncomingPart>,
+    other: onyx_core::chats::ModelRef,
+    options: Option<ChatOptions>,
+) -> Result<onyx_core::chats::CompareOutcome, ApiError> {
+    onyx_core::update::check_not_updating()?;
+    let _reply = onyx_core::update::ReplyGuard::begin();
+    Ok(services
+        .chats
+        .compare_message(
+            &chat_id,
+            parts,
+            other,
+            options.unwrap_or_default(),
+            crate::events::chat_emitter(app),
+        )
+        .await?)
+}
+
+#[cfg(not(client_only))]
+/// Answers the card for a tool the AI wants to use ("Allow once", "Always allow for this chat", "Don't allow").
+#[tauri::command]
+pub fn answer_tool_call(
+    services: State<'_, Services>,
+    chat_id: String,
+    call_id: String,
+    decision: onyx_core::tools::Decision,
+) -> Result<(), ApiError> {
+    Ok(services.chats.answer_tool_call(&chat_id, &call_id, decision)?)
+}
+
+#[cfg(not(client_only))]
+/// The tool cards of a chat that are waiting for an answer (shown again when a screen loads the chat).
+#[tauri::command]
+pub fn pending_tool_calls(
+    services: State<'_, Services>,
+    chat_id: String,
+) -> Vec<onyx_core::tools::ToolEvent> {
+    services.chats.pending_tool_calls(&chat_id)
+}
+
+#[cfg(not(client_only))]
+/// What the AI may use (Settings > Tools). Everything is off until turned on.
+#[tauri::command]
+pub fn get_tool_settings() -> Result<onyx_core::tools::ToolSettings, ApiError> {
+    Ok(onyx_core::tools::load_tool_settings(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Saves Settings > Tools. Only this PC can do this (a paired device cannot add folders).
+#[tauri::command]
+pub fn save_tool_settings(
+    settings: onyx_core::tools::ToolSettings,
+) -> Result<onyx_core::tools::ToolSettings, ApiError> {
+    Ok(onyx_core::tools::save_tool_settings(&app_dir()?, settings)?)
+}
+
+#[cfg(not(client_only))]
+/// The answer format (Settings > Advanced). A paired device can read it; only this PC changes it.
+#[tauri::command]
+pub fn get_answer_format() -> Result<onyx_core::answer_format::AnswerFormat, ApiError> {
+    Ok(onyx_core::answer_format::load(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Saves the answer format. A schema must be a valid JSON Schema.
+#[tauri::command]
+pub fn save_answer_format(
+    format: onyx_core::answer_format::AnswerFormat,
+) -> Result<onyx_core::answer_format::AnswerFormat, ApiError> {
+    Ok(onyx_core::answer_format::save(&app_dir()?, format)?)
+}
+
+// ---- P34: MCP connections. Managing them is for this PC only; a phone uses them through the chat. ----
+
+#[cfg(not(client_only))]
+/// How many MCP connections and tools are on offer (a paired device may read this).
+#[tauri::command]
+pub fn get_mcp_summary(services: State<'_, Services>) -> onyx_core::mcp::McpSummary {
+    services.chats.mcp().summary()
+}
+
+#[cfg(not(client_only))]
+/// The saved MCP connections, with their tools and the exact command each one runs.
+#[tauri::command]
+pub async fn list_mcp_servers(
+    services: State<'_, Services>,
+) -> Result<Vec<onyx_core::mcp::McpServer>, ApiError> {
+    Ok(services.chats.mcp().list().await?)
+}
+
+#[cfg(not(client_only))]
+/// Adds a connection (it is not started). The command must be the one the person was shown.
+#[tauri::command]
+pub async fn add_mcp_server(
+    services: State<'_, Services>,
+    server: onyx_core::mcp::NewMcpServer,
+) -> Result<onyx_core::mcp::McpServer, ApiError> {
+    Ok(services.chats.mcp().add(server).await?)
+}
+
+#[cfg(not(client_only))]
+/// Removes a connection and its saved secrets.
+#[tauri::command]
+pub async fn remove_mcp_server(services: State<'_, Services>, id: String) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().remove(&id).await?)
+}
+
+#[cfg(not(client_only))]
+/// Turns a connection on or off.
+#[tauri::command]
+pub async fn set_mcp_enabled(
+    services: State<'_, Services>,
+    id: String,
+    enabled: bool,
+) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().set_enabled(&id, enabled).await?)
+}
+
+#[cfg(not(client_only))]
+/// Turns a connection back on after the person saw its full command again (it was changed outside the app).
+#[tauri::command]
+pub async fn confirm_mcp_server(
+    services: State<'_, Services>,
+    id: String,
+    confirmed: String,
+) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().confirm_changed(&id, &confirmed).await?)
+}
+
+#[cfg(not(client_only))]
+/// "Ask every time" or "Allow without asking" for one tool of a connection.
+#[tauri::command]
+pub fn set_mcp_tool_policy(
+    services: State<'_, Services>,
+    id: String,
+    tool: String,
+    allow_without_asking: bool,
+) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().set_tool_policy(&id, &tool, allow_without_asking)?)
+}
+
+#[cfg(not(client_only))]
+/// "Check connection": starts it once, saves its tool list, stops it again.
+#[tauri::command]
+pub async fn check_mcp_server(
+    services: State<'_, Services>,
+    id: String,
+) -> Result<onyx_core::mcp::McpServer, ApiError> {
+    Ok(services.chats.mcp().check(&id).await?)
+}
+
+#[cfg(not(client_only))]
+/// Reads an `mcp.json` and shows what each entry would run. Adds nothing.
+#[tauri::command]
+pub fn preview_mcp_import(content: String) -> Result<Vec<onyx_core::mcp::ImportCandidate>, ApiError> {
+    Ok(onyx_core::mcp::parse_mcp_json(&content)?)
+}
+
+#[cfg(not(client_only))]
+async fn connect_facts(state: &AppState) -> Result<(Option<u16>, Option<String>, bool), ApiError> {
+    let status = state.server.status();
+    let running = matches!(
+        status.state,
+        server::ServerState::Running | server::ServerState::External | server::ServerState::Asleep
+    );
+    let port = status.port.filter(|_| running);
+    let needs_key = remote::get_sharing(&app_dir()?)?;
+    // The name other tools must use is the one the server lists.
+    let mut model = status.model.filter(|_| running);
+    if let Some(p) = port {
+        let key = KeyringStore.get(BASALT_KEY_ACCOUNT).unwrap_or_default();
+        let local = onyx_core::providers::openai::Local::new(&format!("http://127.0.0.1:{p}"));
+        if let Ok(Ok(list)) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            onyx_core::providers::Provider::list_models(&local, &key),
+        )
+        .await
+        {
+            if let Some(first) = list.into_iter().next() {
+                model = Some(first.id);
+            }
+        }
+    }
+    Ok((port, model, needs_key))
+}
+
+#[cfg(not(client_only))]
+/// The address, model name and one card per coding app (Settings > Connect an app).
+#[tauri::command]
+pub async fn get_connect_info(state: State<'_, AppState>) -> Result<onyx_core::connect::ConnectInfo, ApiError> {
+    let (port, model, needs_key) = connect_facts(&state).await?;
+    Ok(onyx_core::connect::info(port, model.as_deref(), needs_key))
+}
+
+#[cfg(not(client_only))]
+/// "Write it for me": saves an app's settings file. An existing file is only replaced when `replace` is true,
+/// and a copy is saved beside it first.
+#[tauri::command]
+pub async fn write_connect_config(
+    state: State<'_, AppState>,
+    app_id: String,
+    replace: bool,
+) -> Result<onyx_core::connect::WriteOutcome, ApiError> {
+    let (port, model, needs_key) = connect_facts(&state).await?;
+    Ok(onyx_core::connect::write_config(&app_id, port, model.as_deref(), needs_key, replace)?)
 }
 
 /// Stops the answer being written (what is written so far is kept).

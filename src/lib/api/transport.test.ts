@@ -4,7 +4,7 @@ const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invokeMock(...a) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { connectProvider, getServerStatus, initTransport, getTransportMode, listChats, setTransportMode } from "./index";
+import { answerToolCall, getPendingToolCalls, connectProvider, getToolSettings, saveToolSettings, getServerStatus, initTransport, getTransportMode, listChats, setTransportMode } from "./index";
 
 describe("client transport switch", () => {
   beforeEach(() => {
@@ -70,5 +70,21 @@ describe("client transport switch", () => {
     expect(await initTransport()).toBe("local");
     expect(getTransportMode()).toBe("local");
     expect(invokeMock).toHaveBeenCalledWith("remote_events", { enabled: false });
+  });
+
+  it("P33: a phone answers the tool card and reads tool settings through the PC; folders are never changed from it", async () => {
+    setTransportMode("remote");
+    invokeMock.mockResolvedValue(null);
+    await answerToolCall("c1", "k1", "once");
+    expect(invokeMock).toHaveBeenCalledWith("remote_call", { command: "answer_tool_call", args: { chatId: "c1", callId: "k1", decision: "once" } });
+    await getToolSettings();
+    expect(invokeMock).toHaveBeenCalledWith("remote_call", { command: "get_tool_settings", args: null });
+    // a reopened phone asks the PC which cards are still waiting
+    await getPendingToolCalls("c1");
+    expect(invokeMock).toHaveBeenCalledWith("remote_call", { command: "pending_tool_calls", args: { chatId: "c1" } });
+    invokeMock.mockClear();
+    await saveToolSettings({ readFile: true, listFolder: false, calculator: false, currentTime: false, folders: ["C:\\x"] });
+    expect(invokeMock.mock.calls.some((c) => c[0] === "remote_call")).toBe(false);
+    expect(invokeMock.mock.calls[0][0]).toBe("save_tool_settings");
   });
 });

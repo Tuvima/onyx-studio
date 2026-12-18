@@ -108,6 +108,7 @@ mod tests {
         let opts = ChatOptions {
             reasoning_effort: Some("high".into()),
             temperature: None,
+            ..Default::default()
         };
         p.stream_chat(
             "",

@@ -57,7 +57,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { ExportFormat, ExportedFile, Instruction, SearchHit } from "./types";
+import type { AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings } from "./types";
 
 export type * from "./types";
 
@@ -117,6 +117,19 @@ const LOCAL_ONLY = new Set([
   "start_bench",
   "cancel_bench",
   "prepare_bench_share",
+  // P33/P35: folders and app settings belong to the PC this app runs on.
+  "save_tool_settings",
+  // P34/P36: connections and the answer format belong to the PC; a phone reads what it needs through the chat.
+  "list_mcp_servers",
+  "add_mcp_server",
+  "remove_mcp_server",
+  "set_mcp_enabled",
+  "set_mcp_tool_policy",
+  "check_mcp_server",
+  "preview_mcp_import",
+  "save_answer_format",
+  "get_connect_info",
+  "write_connect_config",
   // The "Don't ask again" link sites belong to this device (the host has no such remote command).
   "get_trusted_link_sites",
   "add_trusted_link_site",
@@ -1240,6 +1253,249 @@ function browserAnswer(chat: Chat, chatId: string): Message {
   chat.messages.push(message);
   chat.updatedAt = nowIso();
   return message;
+}
+
+// ---- P33: tools the AI can use ----
+
+const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, folders: [] };
+
+/**
+ * What the AI may use (Settings > Tools). On a phone this is the PC's setting, because tools run there.
+ * Maps to `get_tool_settings`. Missing or unavailable means everything is off.
+ */
+export async function getToolSettings(): Promise<ToolSettings> {
+  if (!isTauri()) return noTools;
+  try {
+    return await invoke<ToolSettings>("get_tool_settings");
+  } catch {
+    return noTools;
+  }
+}
+
+/** Saves Settings > Tools (PC only). Maps to `save_tool_settings`. */
+export async function saveToolSettings(settings: ToolSettings): Promise<ToolSettings> {
+  if (!isTauri()) return settings;
+  return invoke<ToolSettings>("save_tool_settings", { settings });
+}
+
+/** Answers the card for a tool call (works from a paired phone too). Maps to `answer_tool_call`. */
+export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("answer_tool_call", { chatId, callId, decision });
+}
+
+/**
+ * The tool cards of this chat that are still waiting for an answer, so a screen that opens or reloads (this PC's
+ * or a paired phone's) can show them. Maps to `pending_tool_calls`; nothing is waiting when it can't be asked.
+ */
+export async function getPendingToolCalls(chatId: string): Promise<ToolEvent[]> {
+  if (!isTauri()) return [];
+  try {
+    return await invoke<ToolEvent[]>("pending_tool_calls", { chatId });
+  } catch {
+    return [];
+  }
+}
+
+// ---- P34: MCP connections (PC only) ----
+
+const previewServers: McpServer[] = [];
+
+/** The saved connections. Maps to `list_mcp_servers`. */
+export async function listMcpServers(): Promise<McpServer[]> {
+  if (!isTauri()) return structuredClone(previewServers);
+  return invoke<McpServer[]>("list_mcp_servers");
+}
+
+/** Adds a connection (it is not started). The command has to be the one that was shown. Maps to `add_mcp_server`. */
+export async function addMcpServer(server: NewMcpServer): Promise<McpServer> {
+  if (!isTauri()) {
+    const added: McpServer = {
+      id: `preview-mcp-${previewServers.length + 1}`,
+      name: server.name,
+      enabled: true,
+      kind: server.kind,
+      command: server.command,
+      args: server.args,
+      envNames: server.env.map((e) => e.name),
+      url: server.url,
+      hasToken: !!server.token,
+      tools: [],
+      status: "not-checked",
+      error: null,
+      commandLine: server.kind === "stdio" ? commandLineOnly(server.confirmedCommand) : server.url,
+      confirmLine: server.kind === "stdio" ? server.confirmedCommand : server.url,
+      changedOutside: false,
+    };
+    previewServers.push(added);
+    return structuredClone(added);
+  }
+  return invoke<McpServer>("add_mcp_server", { server });
+}
+
+/** The first line of a confirmed command (the part before the secret setting names). */
+function commandLineOnly(confirmed: string): string {
+  return confirmed.split("\n")[0];
+}
+
+/** Turns a connection back on after its full command was shown again (it was changed outside the app). Maps to `confirm_mcp_server`. */
+export async function confirmMcpServer(id: string, confirmed: string): Promise<void> {
+  if (!isTauri()) {
+    const s = previewServers.find((x) => x.id === id);
+    if (s) {
+      s.enabled = true;
+      s.changedOutside = false;
+    }
+    return;
+  }
+  return invoke<void>("confirm_mcp_server", { id, confirmed });
+}
+
+/** Removes a connection and its saved secrets. Maps to `remove_mcp_server`. */
+export async function removeMcpServer(id: string): Promise<void> {
+  if (!isTauri()) {
+    const at = previewServers.findIndex((s) => s.id === id);
+    if (at >= 0) previewServers.splice(at, 1);
+    return;
+  }
+  return invoke<void>("remove_mcp_server", { id });
+}
+
+/** Turns a connection on or off. Maps to `set_mcp_enabled`. */
+export async function setMcpEnabled(id: string, enabled: boolean): Promise<void> {
+  if (!isTauri()) {
+    const s = previewServers.find((x) => x.id === id);
+    if (s) s.enabled = enabled;
+    return;
+  }
+  return invoke<void>("set_mcp_enabled", { id, enabled });
+}
+
+/** "Ask every time" or "Allow without asking" for one tool. Maps to `set_mcp_tool_policy`. */
+export async function setMcpToolPolicy(id: string, tool: string, allowWithoutAsking: boolean): Promise<void> {
+  if (!isTauri()) {
+    const t = previewServers.find((x) => x.id === id)?.tools.find((x) => x.name === tool);
+    if (t) t.allowWithoutAsking = allowWithoutAsking;
+    return;
+  }
+  return invoke<void>("set_mcp_tool_policy", { id, tool, allowWithoutAsking });
+}
+
+/** Starts the connection once, saves what it can do, stops it again. Maps to `check_mcp_server`. */
+export async function checkMcpServer(id: string): Promise<McpServer> {
+  if (!isTauri()) {
+    const s = previewServers.find((x) => x.id === id);
+    if (!s) throw new Error("That connection isn't there any more.");
+    s.tools = [{ name: "example_tool", description: "A sample tool for the preview.", inputSchema: {}, allowWithoutAsking: false }];
+    s.status = "ready";
+    return structuredClone(s);
+  }
+  return invoke<McpServer>("check_mcp_server", { id });
+}
+
+/** Reads an mcp.json and shows what each entry would run; adds nothing. Maps to `preview_mcp_import`. */
+export async function previewMcpImport(content: string): Promise<McpImportCandidate[]> {
+  if (!isTauri()) {
+    const parsed = JSON.parse(content) as { mcpServers?: Record<string, { command?: string; args?: string[]; url?: string }> };
+    return Object.entries(parsed.mcpServers ?? {}).map(([name, e]) => ({
+      name,
+      kind: e.url ? "http" : "stdio",
+      command: e.command ?? "",
+      args: e.args ?? [],
+      env: [],
+      url: e.url ?? "",
+      token: null,
+      commandLine: e.url ?? [e.command ?? "", ...(e.args ?? [])].join(" "),
+      problem: e.command || e.url ? null : "It has no \"command\" or \"url\".",
+    }));
+  }
+  return invoke<McpImportCandidate[]>("preview_mcp_import", { content });
+}
+
+/** How many connections and tools the PC offers (a phone may read this). Maps to `get_mcp_summary`. */
+export async function getMcpSummary(): Promise<McpSummary> {
+  const none: McpSummary = { servers: 0, tools: 0 };
+  if (!isTauri()) return none;
+  try {
+    return await invoke<McpSummary>("get_mcp_summary");
+  } catch {
+    return none;
+  }
+}
+
+// ---- P36: answer format and compare ----
+
+let previewFormat: AnswerFormat = { mode: "text", schema: "" };
+
+/** The answer format (Settings > Advanced). Maps to `get_answer_format`. */
+export async function getAnswerFormat(): Promise<AnswerFormat> {
+  if (!isTauri()) return previewFormat;
+  try {
+    return await invoke<AnswerFormat>("get_answer_format");
+  } catch {
+    return { mode: "text", schema: "" };
+  }
+}
+
+/** Saves the answer format (PC only). A schema must be a valid JSON Schema. Maps to `save_answer_format`. */
+export async function saveAnswerFormat(format: AnswerFormat): Promise<AnswerFormat> {
+  if (!isTauri()) {
+    previewFormat = format;
+    return format;
+  }
+  return invoke<AnswerFormat>("save_answer_format", { format });
+}
+
+/**
+ * Sends the next message to the chat's model and to `other`; both answers are kept as versions.
+ * Progress arrives through `onChat` with `side` 0 or 1. Maps to `compare_message`.
+ */
+export async function compareMessage(chatId: string, parts: IncomingPart[], other: ModelRef, options?: ChatOptions): Promise<CompareOutcome> {
+  if (!isTauri()) {
+    const chat = browserChats.get(chatId);
+    if (!chat) throw new Error("That chat doesn't exist any more.");
+    const text = parts.map((p) => (p.kind === "text" ? p.text : `[${p.name}]`)).join("\n");
+    const user: Message = { id: browserId(), role: "user", parts: [{ kind: "text", text }], model: null, stats: null, reasoning: null, createdAt: tick(), parentId: chat.messages.length ? chat.messages[chat.messages.length - 1].id : null };
+    chat.messages.push(user);
+    const make = (side: number, model: ModelRef): Message => {
+      const reply = side === 0 ? "This is the first preview answer." : "This is the second preview answer, a little different.";
+      const id = browserId();
+      const stats = { tokens: 9, tokS: side === 0 ? 200 : 60, ttftS: 0.2 };
+      for (const h of browserChatListeners) h({ chatId, messageId: id, delta: reply, reasoningDelta: "", done: true, stats, error: null, side });
+      return { id, role: "assistant", parts: [{ kind: "text", text: reply }], model, stats, reasoning: null, createdAt: tick(), parentId: user.id };
+    };
+    const a = make(0, chat.model);
+    const b = make(1, other);
+    chat.messages.push(a);
+    browserOther.set(chatId, [...(browserOther.get(chatId) ?? []), b]);
+    return { userMessageId: user.id, answers: [{ side: 0, model: chat.model, message: a, error: null }, { side: 1, model: other, message: b, error: null }] };
+  }
+  return invoke<CompareOutcome>("compare_message", { chatId, parts, other, options: options ?? null });
+}
+
+// ---- P35: connect a coding app ----
+
+/** The address, model name and one card per coding app. Maps to `get_connect_info`. */
+export async function getConnectInfo(): Promise<ConnectInfo> {
+  if (!isTauri()) {
+    return {
+      running: true,
+      address: "http://127.0.0.1:8080/v1",
+      model: "qwen4-35b-a3b",
+      needsKey: false,
+      apps: [
+        { id: "claude-code", name: "Claude Code", support: "no", note: "Claude Code can't use the AI on this PC.", snippet: null, whereToPut: null, configPath: null, fileExists: false, canWrite: false, docUrls: ["https://code.claude.com/docs/en/llm-gateway"] },
+        { id: "codex", name: "Codex CLI", support: "unconfirmed", note: "Preview card.", snippet: 'model_provider = "onyx"', whereToPut: "Codex's settings file.", configPath: "~/.codex/config.toml", fileExists: false, canWrite: true, docUrls: ["https://learn.chatgpt.com/docs/config-file/config-advanced"] },
+      ],
+    };
+  }
+  return invoke<ConnectInfo>("get_connect_info");
+}
+
+/** Writes an app's settings file. An existing file is only replaced when `replace` is true (a copy is kept). Maps to `write_connect_config`. */
+export async function writeConnectConfig(appId: string, replace: boolean): Promise<ConnectWriteResult> {
+  if (!isTauri()) return { path: "~/.codex/config.toml", backup: replace ? "~/.codex/config.toml.onyx-backup" : null };
+  return invoke<ConnectWriteResult>("write_connect_config", { appId, replace });
 }
 
 // ---- P31: edit, regenerate, branches, search, export ----

@@ -3,8 +3,8 @@
 
 use super::{guess_reads_images, http_client, CloudModel, Provider};
 use crate::chat_stream::{
-    check_status, drive_sse, ChatOptions, Delta, DeltaFn, StreamOutcome, WireMessage, WirePart,
-    WireRole,
+    check_status, drive_sse, http_error, ChatOptions, Delta, DeltaFn, StreamOutcome, ToolCall, WireMessage,
+    WirePart, WireRole,
 };
 use crate::error::{OnyxError, Result};
 use async_trait::async_trait;
@@ -21,11 +21,41 @@ fn data_url(mime: &str, data: &str) -> String {
 pub fn to_openai_messages(messages: &[WireMessage]) -> Vec<Value> {
     messages
         .iter()
-        .map(|m| {
+        .flat_map(|m| -> Vec<Value> {
+            if m.role == WireRole::Tool {
+                // One `tool` message per result.
+                return m
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        WirePart::ToolResult { call_id, content, .. } => {
+                            Some(json!({"role": "tool", "tool_call_id": call_id, "content": content}))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            let calls: Vec<Value> = m
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    WirePart::ToolCall(c) => Some(json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}})),
+                    _ => None,
+                })
+                .collect();
+            if !calls.is_empty() && m.role == WireRole::Assistant {
+                let text: Vec<&str> = m
+                    .parts
+                    .iter()
+                    .filter_map(|p| if let WirePart::Text(t) = p { Some(t.as_str()) } else { None })
+                    .collect();
+                let content = if text.is_empty() { Value::Null } else { json!(text.join("\n\n")) };
+                return vec![json!({"role": "assistant", "content": content, "tool_calls": calls})];
+            }
             let role = match m.role {
                 WireRole::System => "system",
                 WireRole::User => "user",
-                WireRole::Assistant => "assistant",
+                WireRole::Assistant | WireRole::Tool => "assistant",
             };
             let only_text = m.parts.iter().all(|p| matches!(p, WirePart::Text(_)));
             if only_text || m.role != WireRole::User {
@@ -34,7 +64,7 @@ pub fn to_openai_messages(messages: &[WireMessage]) -> Vec<Value> {
                     .iter()
                     .filter_map(|p| if let WirePart::Text(t) = p { Some(t.as_str()) } else { None })
                     .collect();
-                return json!({"role": role, "content": text.join("\n\n")});
+                return vec![json!({"role": role, "content": text.join("\n\n")})];
             }
             let parts: Vec<Value> = m
                 .parts
@@ -43,9 +73,10 @@ pub fn to_openai_messages(messages: &[WireMessage]) -> Vec<Value> {
                     WirePart::Text(t) => json!({"type": "text", "text": t}),
                     WirePart::Image { mime, data, .. } => json!({"type": "image_url", "image_url": {"url": data_url(mime, data)}}),
                     WirePart::Document { name, mime, data } => json!({"type": "file", "file": {"filename": name, "file_data": data_url(mime, data)}}),
+                    WirePart::ToolCall(_) | WirePart::ToolResult { .. } => json!({"type": "text", "text": ""}),
                 })
                 .collect();
-            json!({"role": role, "content": parts})
+            vec![json!({"role": role, "content": parts})]
         })
         .collect()
 }
@@ -85,7 +116,26 @@ pub fn build_body(
     if let Some(t) = options.temperature {
         body["temperature"] = json!(t);
     }
+    if !options.tools.is_empty() {
+        body["tools"] = json!(options
+            .tools
+            .iter()
+            .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
+            .collect::<Vec<_>>());
+    } else if let Some(f) = &options.response_format {
+        // P36: the exact answer format. Not combined with tools, which some servers refuse.
+        body["response_format"] = f.openai_value();
+    }
     body
+}
+
+/// A piece of a tool call in a stream (fragments share an `index`).
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub struct ToolFragment {
+    pub index: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arguments: String,
 }
 
 /// One parsed stream chunk.
@@ -94,6 +144,7 @@ pub struct Chunk {
     pub delta: Delta,
     pub tokens: Option<u64>,
     pub done: bool,
+    pub tool_fragments: Vec<ToolFragment>,
 }
 
 /// Parses the `data:` payload of one OpenAI-format event.
@@ -123,11 +174,49 @@ pub fn parse_chunk(who: &str, data: &str) -> Result<Chunk> {
         .or_else(|| delta["reasoning"].as_str())
         .unwrap_or_default()
         .to_string();
+    let tool_fragments = delta["tool_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, t)| ToolFragment {
+            index: t["index"].as_u64().map(|x| x as usize).unwrap_or(i),
+            id: t["id"].as_str().filter(|x| !x.is_empty()).map(String::from),
+            name: t["function"]["name"].as_str().filter(|x| !x.is_empty()).map(String::from),
+            arguments: t["function"]["arguments"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
     Ok(Chunk {
         delta: Delta { text, reasoning },
         tokens: v["usage"]["completion_tokens"].as_u64(),
         done: false,
+        tool_fragments,
     })
+}
+
+/// Joins streamed fragments into whole tool calls (calls without a name are dropped).
+pub fn join_fragments(frags: Vec<ToolFragment>) -> Vec<ToolCall> {
+    let mut by: std::collections::BTreeMap<usize, ToolFragment> = std::collections::BTreeMap::new();
+    for f in frags {
+        let e = by.entry(f.index).or_insert_with(|| ToolFragment { index: f.index, ..Default::default() });
+        if f.id.is_some() {
+            e.id = f.id;
+        }
+        if f.name.is_some() {
+            e.name = f.name;
+        }
+        e.arguments.push_str(&f.arguments);
+    }
+    by.into_values()
+        .filter_map(|f| {
+            Some(ToolCall {
+                id: f.id.unwrap_or_default(),
+                name: f.name?,
+                arguments: f.arguments,
+                thought_signature: None,
+            })
+        })
+        .collect()
 }
 
 /// Posts a streaming request and feeds pieces to `cb`.
@@ -148,20 +237,41 @@ pub(crate) async fn stream_openai_format(
         _ = cancel.cancelled() => return Err(OnyxError::Cancelled),
         r = req.send() => r.map_err(|e| OnyxError::Provider(format!("Couldn't reach {who}: {}", e.without_url())))?,
     };
-    let resp = check_status(who, resp).await?;
+    let resp = if !resp.status().is_success()
+        && body.get("response_format").is_some()
+        && matches!(resp.status().as_u16(), 400 | 422)
+    {
+        // The server turned the request down and the only unusual thing in it is the answer format.
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let detail = match http_error(who, status, &text) {
+            OnyxError::Provider(m) => m,
+            other => other.message(),
+        };
+        return Err(OnyxError::Provider(format!(
+            "{who} refused the exact answer format you chose. Switch Answer format back to Text (Settings > Advanced) or pick another model. {detail}"
+        )));
+    } else {
+        check_status(who, resp).await?
+    };
     let mut tokens = None;
+    let mut frags: Vec<ToolFragment> = Vec::new();
     drive_sse(resp, cancel, |ev| {
         let chunk = parse_chunk(who, &ev.data)?;
         if chunk.tokens.is_some() {
             tokens = chunk.tokens;
         }
+        frags.extend(chunk.tool_fragments.iter().cloned());
         if !chunk.delta.is_empty() {
             cb(chunk.delta);
         }
         Ok(!chunk.done)
     })
     .await?;
-    Ok(StreamOutcome { tokens })
+    Ok(StreamOutcome {
+        tokens,
+        tool_calls: join_fragments(frags),
+    })
 }
 
 /// Reads `{ data: [{id,...}] }` model lists.
@@ -424,6 +534,7 @@ mod tests {
         let o = ChatOptions {
             reasoning_effort: Some("high".into()),
             temperature: Some(0.5),
+            ..Default::default()
         };
         let b = build_body(
             "m",
@@ -554,5 +665,67 @@ mod tests {
             .stream_chat("", "m", &[], &ChatOptions::default(), &|_| {}, &cancel)
             .await;
         assert!(matches!(r, Err(OnyxError::Cancelled)));
+    }
+
+    fn spec() -> crate::chat_stream::ToolSpec {
+        crate::chat_stream::ToolSpec {
+            name: "calculator".into(),
+            description: "d".into(),
+            parameters: json!({"type":"object"}),
+        }
+    }
+
+    #[test]
+    fn p33_tools_go_in_the_body_and_calls_and_results_round_trip() {
+        let o = ChatOptions { tools: vec![spec()], ..Default::default() };
+        let msgs = vec![
+            WireMessage::text(WireRole::User, "1+1?"),
+            WireMessage {
+                role: WireRole::Assistant,
+                parts: vec![WirePart::ToolCall(ToolCall { id: "c1".into(), name: "calculator".into(), arguments: "{\"expression\":\"1+1\"}".into(), thought_signature: None })],
+            },
+            WireMessage {
+                role: WireRole::Tool,
+                parts: vec![WirePart::ToolResult { call_id: "c1".into(), name: "calculator".into(), content: "2".into() }],
+            },
+        ];
+        let b = build_body("m", &msgs, &o, Flavor { usage: false, reasoning_effort: false, nested_reasoning: false });
+        assert_eq!(b["tools"][0]["function"]["name"], "calculator");
+        assert_eq!(b["messages"][1]["tool_calls"][0]["id"], "c1");
+        assert!(b["messages"][1]["content"].is_null());
+        assert_eq!(b["messages"][2], json!({"role":"tool","tool_call_id":"c1","content":"2"}));
+        let none = build_body("m", &[], &ChatOptions::default(), Flavor { usage: false, reasoning_effort: false, nested_reasoning: false });
+        assert!(none.get("tools").is_none());
+    }
+
+    #[tokio::test]
+    async fn p33_streamed_tool_call_fragments_are_joined() {
+        let server = MockServer::start().await;
+        let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c9\",\"function\":{\"name\":\"calculator\",\"arguments\":\"{\\\"expres\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"sion\\\":\\\"2*3\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n";
+        Mock::given(method("POST")).and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(sse))
+            .mount(&server).await;
+        let p = OpenAi::new(Some(server.uri()));
+        let out = p
+            .stream_chat("k", "gpt-4o", &[], &ChatOptions { tools: vec![spec()], ..Default::default() }, &|_| {}, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(out.tool_calls.len(), 1);
+        assert_eq!(out.tool_calls[0].id, "c9");
+        assert_eq!(out.tool_calls[0].arguments, "{\"expression\":\"2*3\"}");
+    }
+
+
+    #[test]
+    fn p36_response_format_goes_in_the_body_but_not_with_tools() {
+        use crate::chat_stream::ResponseFormat;
+        let f = Flavor { usage: false, reasoning_effort: false, nested_reasoning: false };
+        let o = ChatOptions { response_format: Some(ResponseFormat::Json), ..Default::default() };
+        assert_eq!(build_body("m", &[], &o, f)["response_format"]["type"], "json_object");
+        let o = ChatOptions { response_format: Some(ResponseFormat::Schema(json!({"type":"object"}))), ..Default::default() };
+        assert_eq!(build_body("m", &[], &o, f)["response_format"]["json_schema"]["schema"]["type"], "object");
+        let o = ChatOptions { response_format: Some(ResponseFormat::Json), tools: vec![spec()], ..Default::default() };
+        assert!(build_body("m", &[], &o, f).get("response_format").is_none());
+        assert!(build_body("m", &[], &ChatOptions::default(), f).get("response_format").is_none());
     }
 }

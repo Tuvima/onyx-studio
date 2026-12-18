@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Pencil, RefreshCw } from "lucide-react";
-import type { Message, ModelRef, Part } from "../../lib/api";
+import type { Message, ModelRef, Part, ToolDecision, ToolStatus } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
 import { ErrorState } from "../../components/ErrorState";
 import { cx } from "../../components/cx";
 import { useModelDirectory } from "../../components/useModelDirectory";
 import { Markdown } from "./Markdown";
+import { ToolCard } from "./ToolCard";
 import { findSwitchPoints } from "./switches";
 import { useStreamStore, type Stream } from "./streamStore";
 
@@ -29,6 +30,21 @@ export interface MessageListProps {
   busy?: boolean;
   /** A message to scroll to and mark (opened from search). */
   focusId?: string | null;
+  /** The person's choice on a tool card that is waiting. */
+  onToolAnswer?: (callId: string, decision: ToolDecision) => void;
+}
+
+type ResultPart = Extract<Part, { kind: "tool-result" }>;
+
+/** What each tool call came to, found on the `tool` messages that follow it. */
+export function toolResults(messages: Message[]): Map<string, ResultPart> {
+  const out = new Map<string, ResultPart>();
+  for (const m of messages) for (const p of m.parts) if (p.kind === "tool-result") out.set(p.callId, p);
+  return out;
+}
+
+function savedStatus(r: ResultPart | undefined): ToolStatus {
+  return r?.status === "done" ? "done" : r?.status === "declined" ? "declined" : r ? "failed" : "failed";
 }
 
 /** "‹ 2 of 3 ›" on a message that has other versions. */
@@ -150,7 +166,7 @@ function SwitchDivider({ model }: { model: ModelRef }) {
   );
 }
 
-function AssistantMessage({ message, actions }: { message: Message; actions?: ReactNode }) {
+function AssistantMessage({ message, actions, results, live }: { message: Message; actions?: ReactNode; results?: Map<string, ResultPart>; live?: Set<string> }) {
   const sessionSecs = useStreamStore((s) => s.thoughtSecs[message.id] ?? null);
   // The saved time wins (it survives restarts and model switches); the session value covers the moment before the chat reloads.
   const secs = thoughtSeconds(message.reasoningMs) ?? sessionSecs;
@@ -158,16 +174,25 @@ function AssistantMessage({ message, actions }: { message: Message; actions?: Re
   return (
     <div data-message-id={message.id} className="flex max-w-[680px] flex-col gap-2.5">
       {message.reasoning ? <Reasoning text={message.reasoning} secs={secs} live={false} /> : null}
-      <Markdown text={text} />
+      {text.trim() ? <Markdown text={text} /> : null}
+      {message.parts.map((p) =>
+        p.kind === "tool-call" && !live?.has(p.id) ? (
+          <ToolCard key={p.id} summary={p.summary} name={p.name} args={p.arguments} status={savedStatus(results?.get(p.id))} result={results?.get(p.id)?.content} />
+        ) : null,
+      )}
       <ModelLine model={message.model} stats={message.stats} />
+      {message.note ? <p className="m-0 text-xs text-text-secondary">{message.note}</p> : null}
       {actions}
     </div>
   );
 }
 
 /** The conversation: messages, the "Switched to …" dividers, and the answer being written. */
-export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId }: MessageListProps) {
+export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer }: MessageListProps) {
   const { before, trailing } = findSwitchPoints(messages, model);
+  const results = toolResults(messages);
+  // Cards the live reply already shows (for example ones that are waiting) aren't shown a second time from the saved message.
+  const live = new Set((stream?.tools ?? []).map((t) => t.callId));
   const [editing, setEditing] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -203,7 +228,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
       className="flex min-h-0 flex-1 flex-col overflow-auto"
     >
       <div role="log" aria-label="Conversation" aria-live="polite" className="mx-auto flex w-full max-w-[820px] flex-col gap-6 p-5 md:p-7">
-        {messages.map((m) => (
+        {messages.filter((m) => m.role !== "tool").map((m) => (
           <div key={m.id} className="contents">
             {before.has(m.id) ? <SwitchDivider model={before.get(m.id)!} /> : null}
             {m.role === "user" ? (
@@ -237,10 +262,12 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
             ) : (
               <AssistantMessage
                 message={m}
+                results={results}
+                live={live}
                 actions={
                   <div className="flex items-center gap-1">
                     <BranchNav message={m} onSelect={onSelectBranch} busy={busy} />
-                    {onRegenerate && m.role === "assistant" ? (
+                    {onRegenerate && m.role === "assistant" && !m.parts.some((p) => p.kind === "tool-call") ? (
                       <Button variant="ghost" size="sm" iconOnly className="size-8 border-0" aria-label="Write this answer again" disabled={busy} onClick={() => onRegenerate(m.id)}>
                         <RefreshCw size={14} aria-hidden="true" />
                       </Button>
@@ -255,16 +282,19 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
         {stream ? (
           <>
             {showPending ? <UserBubble text={stream.user.text} files={stream.user.files} /> : null}
-            <div className="flex max-w-[680px] flex-col gap-2.5">
+            {stream.sides ? null : <div className="flex max-w-[680px] flex-col gap-2.5">
               {stream.reasoning ? <Reasoning text={stream.reasoning} secs={stream.thoughtSecs} live={stream.text === "" && !stream.error} /> : null}
               {stream.text ? <Markdown text={stream.text} streaming={!stream.done} /> : null}
-              {!stream.error && !stream.text && !stream.reasoning ? <span className="text-text-secondary">Getting started…</span> : null}
+              {stream.tools.map((t) => (
+                <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
+              ))}
+              {!stream.error && !stream.text && !stream.reasoning && stream.tools.length === 0 ? <span className="text-text-secondary">Getting started…</span> : null}
               {stream.error ? (
                 <ErrorState message={stream.error.message} fixLabel={onRetry ? retryLabel : undefined} onFix={onRetry} details={stream.error.details} />
               ) : (
                 <ModelLine model={model} writing />
               )}
-            </div>
+            </div>}
           </>
         ) : null}
       </div>

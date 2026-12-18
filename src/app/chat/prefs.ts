@@ -6,6 +6,9 @@ interface Prefs {
   /** The model used last, so a new chat starts with it. */
   lastModel: ModelRef | null;
   setLastModel: (m: ModelRef) => void;
+  /** Chats where the person turned "Tools" on (by chat id; "new" is a chat not started yet). Off by default. */
+  toolsOn: Record<string, boolean>;
+  setToolsOn: (chatId: string, on: boolean) => void;
 }
 
 export const usePrefs = create<Prefs>()(
@@ -13,6 +16,8 @@ export const usePrefs = create<Prefs>()(
     (set) => ({
       lastModel: null,
       setLastModel: (lastModel) => set({ lastModel }),
+      toolsOn: {},
+      setToolsOn: (chatId, on) => set((s) => ({ toolsOn: { ...s.toolsOn, [chatId]: on } })),
     }),
     { name: "onyx.prefs" },
   ),

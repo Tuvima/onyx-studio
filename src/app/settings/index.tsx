@@ -1,20 +1,24 @@
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
-import { isMobile } from "../../lib/api";
+import { getTransportMode, isMobile } from "../../lib/api";
 import { cx } from "../../components";
 import { CloudTab } from "./CloudTab";
 import { ComputerTab } from "./ComputerTab";
+import { ConnectTab } from "./ConnectTab";
 import { DevicesTab } from "./DevicesTab";
 import { GeneralTab } from "./GeneralTab";
 import { InstructionsTab } from "./InstructionsTab";
 import { PhoneTab } from "./PhoneTab";
 import { PowerTab } from "./PowerTab";
 import { SourcesTab } from "./SourcesTab";
+import { ToolsTab } from "./ToolsTab";
 
 export const SETTINGS_TABS = [
   { id: "phone", label: "This phone" },
   { id: "general", label: "General" },
   { id: "instructions", label: "Instructions" },
+  { id: "tools", label: "Tools" },
+  { id: "connect", label: "Connect an app" },
   { id: "sources", label: "Model sources" },
   { id: "power", label: "When it runs" },
   { id: "cloud", label: "Cloud models" },
@@ -29,7 +33,9 @@ const PHONE_TABS: SettingsTabId[] = ["phone", "instructions", "cloud"];
 
 /** The tabs this device shows (a phone shows only its own). */
 export function visibleTabs(phone: boolean = isMobile()) {
-  return SETTINGS_TABS.filter((t) => (phone ? PHONE_TABS.includes(t.id) : t.id !== "phone"));
+  // Tools and Connect an app belong to the PC that runs the AI, so a device that uses another PC doesn't show them.
+  const here = getTransportMode() === "local";
+  return SETTINGS_TABS.filter((t) => (phone ? PHONE_TABS.includes(t.id) : t.id !== "phone" && (here || (t.id !== "tools" && t.id !== "connect"))));
 }
 
 /** The tab named in `?tab=`, or the first one (General, or This phone on a phone) when it is missing or unknown. */
@@ -42,6 +48,8 @@ const PANELS: Record<SettingsTabId, () => ReactNode> = {
   phone: () => <PhoneTab />,
   general: () => <GeneralTab />,
   instructions: () => <InstructionsTab />,
+  tools: () => <ToolsTab />,
+  connect: () => <ConnectTab />,
   sources: () => <SourcesTab />,
   power: () => <PowerTab />,
   cloud: () => <CloudTab />,

@@ -39,6 +39,8 @@ export interface ModelPickerProps {
   align?: "left" | "right";
   /** Greys the button out (for example while an answer is being written). */
   disabled?: boolean;
+  /** Says why a model can't be chosen here (it is shown greyed out with that reason), or `null` if it can. */
+  unavailable?: (ref: ModelRef) => string | null;
 }
 
 const ABILITY_WORDS: Record<Ability, string> = {
@@ -70,7 +72,7 @@ const HF_LINK = /^https?:\/\/huggingface\.co\//i;
  * The model chooser: a button that opens a list with three tabs — On this PC, Get models, Cloud.
  * Local and cloud choices call `onChange` with a `ModelRef`; downloads start from the Get models tab.
  */
-export function ModelPicker({ value, onChange, variant = "header", placeholder = "Choose a model", align = "right", disabled }: ModelPickerProps) {
+export function ModelPicker({ value, onChange, variant = "header", placeholder = "Choose a model", align = "right", disabled, unavailable }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("pc");
   const root = useRef<HTMLDivElement>(null);
@@ -163,7 +165,7 @@ export function ModelPicker({ value, onChange, variant = "header", placeholder =
               </button>
             ))}
           </div>
-          {tab === "pc" ? <OnThisPc value={value} onPick={pick} /> : null}
+          {tab === "pc" ? <OnThisPc value={value} onPick={pick} unavailable={unavailable} /> : null}
           {tab === "get" ? <GetModels /> : null}
           {tab === "cloud" ? <Cloud value={value} onPick={pick} onNavigate={() => setOpen(false)} /> : null}
         </div>
@@ -172,19 +174,20 @@ export function ModelPicker({ value, onChange, variant = "header", placeholder =
   );
 }
 
-function Row({ name, note, selected, tag, action, onClick }: { name: string; note?: string; selected?: boolean; tag?: React.ReactNode; action?: React.ReactNode; onClick?: () => void }) {
+function Row({ name, note, selected, tag, action, onClick, disabledReason }: { name: string; note?: string; selected?: boolean; tag?: React.ReactNode; action?: React.ReactNode; onClick?: () => void; disabledReason?: string | null }) {
   const content = (
     <>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
         <span className={cx("truncate text-stone-50", selected ? "font-semibold" : "font-normal")}>{name}</span>
         {note ? <span className="text-xs text-text-secondary">{note}</span> : null}
+        {disabledReason ? <span className="text-xs text-text-secondary">{disabledReason}</span> : null}
       </span>
       {tag}
     </>
   );
   return (
-    <div role="option" aria-selected={!!selected} className={cx("flex items-center gap-2.5 rounded-lg px-2.5 py-2", selected ? "bg-stone-850" : "bg-transparent", onClick && "hover:bg-stone-850")}>
-      {onClick ? (
+    <div role="option" aria-selected={!!selected} aria-disabled={disabledReason ? true : undefined} className={cx("flex items-center gap-2.5 rounded-lg px-2.5 py-2", selected ? "bg-stone-850" : "bg-transparent", onClick && !disabledReason && "hover:bg-stone-850", disabledReason && "opacity-60")}>
+      {onClick && !disabledReason ? (
         <button type="button" onClick={onClick} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 border-0 bg-transparent p-0 text-inherit">
           {content}
         </button>
@@ -196,7 +199,7 @@ function Row({ name, note, selected, tag, action, onClick }: { name: string; not
   );
 }
 
-function OnThisPc({ value, onPick }: { value: ModelRef | null; onPick: (r: ModelRef) => void }) {
+function OnThisPc({ value, onPick, unavailable }: { value: ModelRef | null; onPick: (r: ModelRef) => void; unavailable?: (r: ModelRef) => string | null }) {
   const local = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
   const { catalog } = useModelDirectory();
@@ -214,14 +217,16 @@ function OnThisPc({ value, onPick }: { value: ModelRef | null; onPick: (r: Model
           const name = entry?.name ?? m.file;
           const loaded = alias !== "" && !!entry && entry.id.toLowerCase().startsWith(alias);
           const selected = !!value && value.provider === "local" && (value.model === m.id || value.model === m.catalogId || (loaded && (value.model === "" || value.model.toLowerCase() === alias)));
+          const ref = localModel(loaded ? "" : (m.catalogId ?? m.id));
           return (
             <Row
               key={m.id}
               name={name}
               note={entry ? capitalize(abilityText(entry)) : formatBytes(m.size)}
+              disabledReason={unavailable?.(ref) ?? null}
               selected={selected}
               tag={<span className={cx("text-xs font-semibold", loaded ? "text-ember-400" : "text-text-secondary")}>{loaded ? "Loaded" : "Loads in ~20 s"}</span>}
-              onClick={() => onPick(localModel(loaded ? "" : (m.catalogId ?? m.id)))}
+              onClick={() => onPick(ref)}
             />
           );
         })}

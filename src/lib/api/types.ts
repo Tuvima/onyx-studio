@@ -363,12 +363,16 @@ export interface ModelRef {
   model: string;
 }
 
-export type MessageRole = "user" | "assistant" | "system";
+export type MessageRole = "user" | "assistant" | "system" | "tool";
 
 export type Part =
   | { kind: "text"; text: string }
   | { kind: "image"; file: string; mime: string }
-  | { kind: "document"; file: string; name: string; mime: string };
+  | { kind: "document"; file: string; name: string; mime: string }
+  /** A tool the AI asked to use (P33). `summary` is plain words, `arguments` is JSON text. */
+  | { kind: "tool-call"; id: string; name: string; summary: string; arguments: string }
+  /** What a tool returned (on a `tool` message). `status` is `done`, `declined` or `failed`. */
+  | { kind: "tool-result"; callId: string; name: string; status: string; content: string };
 
 /** A part the screen sends; pictures and documents carry their bytes as base64. */
 export type IncomingPart =
@@ -396,6 +400,8 @@ export interface Message {
   parentId?: string | null;
   /** Ids of every version at this spot, oldest first (only present when there is more than one). */
   siblings?: string[];
+  /** A line shown under the answer (for example that the exact answer format was off while tools were on). */
+  note?: string | null;
 }
 
 export interface Chat {
@@ -469,6 +475,63 @@ export interface Project {
 export interface ChatOptions {
   reasoningEffort?: string | null;
   temperature?: number | null;
+  /** Tools switched on for this chat (they also have to be on in Settings > Tools, on the PC that runs the AI). */
+  useTools?: boolean;
+}
+
+export type ToolStatus = "asking" | "running" | "done" | "declined" | "failed";
+export type ToolDecision = "once" | "always" | "deny";
+
+/** A tool call as shown on a card (P33). */
+export interface ToolEvent {
+  callId: string;
+  name: string;
+  /** Plain words, e.g. "Read D:\\Notes\\budget.txt". */
+  summary: string;
+  /** The arguments as JSON text (behind "Show details"). */
+  arguments: string;
+  status: ToolStatus;
+  result: string | null;
+  /** The MCP connection the tool comes from (P34). Missing for the built-in tools. */
+  server?: string | null;
+}
+
+/** Settings > Tools. Everything is off until turned on; no folders until added. */
+export interface ToolSettings {
+  readFile: boolean;
+  listFolder: boolean;
+  calculator: boolean;
+  currentTime: boolean;
+  folders: string[];
+}
+
+export type ConnectSupport = "yes" | "unconfirmed" | "no";
+
+/** One coding app's card on Settings > Connect an app (P35). */
+export interface ConnectApp {
+  id: string;
+  name: string;
+  support: ConnectSupport;
+  note: string;
+  snippet: string | null;
+  whereToPut: string | null;
+  configPath: string | null;
+  fileExists: boolean;
+  canWrite: boolean;
+  docUrls: string[];
+}
+
+export interface ConnectInfo {
+  running: boolean;
+  address: string;
+  model: string;
+  needsKey: boolean;
+  apps: ConnectApp[];
+}
+
+export interface ConnectWriteResult {
+  path: string;
+  backup: string | null;
 }
 
 /** Sent as `onyx://chat` while an answer is written (batched, at most every 50 ms). */
@@ -480,6 +543,10 @@ export interface ChatEvent {
   done: boolean;
   stats: MessageStats | null;
   error: ApiErrorShape | null;
+  /** A tool card update (P33). */
+  tool?: ToolEvent | null;
+  /** Which answer of a comparison this belongs to: 0 is the chat's own model, 1 the one compared with (P36). */
+  side?: number | null;
 }
 
 export interface ApiErrorShape {
@@ -697,4 +764,113 @@ export interface BenchShare {
   contents: string;
   /** GitHub's new-file page in Basalt's repository, with the name and contents filled in. */
   newFileUrl: string;
+}
+
+// ---- P34: MCP connections ----
+
+export type McpKind = "stdio" | "http";
+export type McpStatus = "not-checked" | "ready" | "running" | "error" | "changed";
+
+export interface McpToolInfo {
+  /** The name shown and used by the AI: letters, digits, `_`, `.` and `-` only. */
+  name: string;
+  /** The name the connection itself uses, when `name` had other characters replaced. */
+  originalName?: string | null;
+  description: string;
+  inputSchema: unknown;
+  /** "Allow without asking" for this tool; off means "Ask every time" (the default). */
+  allowWithoutAsking: boolean;
+}
+
+/** A saved connection. Secrets are never part of it. */
+export interface McpServer {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: McpKind;
+  command: string;
+  args: string[];
+  envNames: string[];
+  url: string;
+  hasToken: boolean;
+  tools: McpToolInfo[];
+  status: McpStatus;
+  error: string | null;
+  /** Exactly what runs (or the address), shown before and after adding. */
+  commandLine: string;
+  /** The full text to confirm again: the command plus the names of its secret settings. */
+  confirmLine?: string;
+  /** The saved file no longer matches what you confirmed: the connection is off until you confirm it again. */
+  changedOutside?: boolean;
+  /** Something to check about the address (for example a key in it). */
+  warning?: string | null;
+  /** Tools that were left out when the connection was checked, and why. */
+  toolsNote?: string | null;
+}
+
+export interface McpEnvVar {
+  name: string;
+  value: string;
+}
+
+export interface NewMcpServer {
+  name: string;
+  kind: McpKind;
+  command: string;
+  args: string[];
+  env: McpEnvVar[];
+  url: string;
+  token?: string | null;
+  /** What the person was shown (the command line, then the names of the secret settings); it has to match. */
+  confirmedCommand: string;
+  /** The person typed a setting name that can change which programs run (such as PATH) and ticked the warning. */
+  allowRiskyEnv?: boolean;
+}
+
+/** A connection found in an mcp.json, checked but not added. */
+export interface McpImportCandidate {
+  name: string;
+  kind: McpKind;
+  command: string;
+  args: string[];
+  env: McpEnvVar[];
+  url: string;
+  token: string | null;
+  commandLine: string;
+  /** What the person confirms: the command line, then the names of the secret settings. */
+  confirmLine?: string;
+  /** Setting names that can change which programs run; they are not imported. */
+  riskyEnv?: string[];
+  /** Something to check about the address (for example a key in it). */
+  warning?: string | null;
+  /** Why it can't be added. */
+  problem: string | null;
+}
+
+export interface McpSummary {
+  servers: number;
+  tools: number;
+}
+
+// ---- P36: answer format and compare ----
+
+export type AnswerFormatMode = "text" | "json" | "schema";
+
+export interface AnswerFormat {
+  mode: AnswerFormatMode;
+  /** The JSON Schema text (kept while another mode is chosen). */
+  schema: string;
+}
+
+export interface CompareAnswer {
+  /** 0 is the chat's own model, 1 the one compared with. */
+  side: number;
+  model: ModelRef;
+  message: Message | null;
+  error: ApiErrorShape | null;
+}
+
+export interface CompareOutcome {
+  userMessageId: string;
+  answers: CompareAnswer[];
 }

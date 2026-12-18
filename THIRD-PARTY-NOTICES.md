@@ -48,7 +48,13 @@ Added with the model library, downloads and server control:
 | Component | Publisher | Licence | How Onyx Studio gets it |
 | --- | --- | --- | --- |
 | keyring (with linux-keyutils on Linux, and the native Windows and macOS stores), regex, chrono, libc | Their respective authors | MIT or Apache-2.0 | Built into the app; keyring keeps the Hugging Face token and cloud keys in the operating system's secure store |
-| jsonschema (tests only; without its network features) | Their respective authors | MIT | Used only while testing, to check generated Basalt configs against Basalt's schema; not shipped |
+| jsonschema (without its network features) | Their respective authors | MIT | Built into the app since the answer format (Settings > Advanced) checks the schema you paste; also used while testing to check generated Basalt configs against Basalt's schema |
+
+Added with MCP connections:
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| windows-sys (Windows only) | Microsoft | MIT or Apache-2.0 | Built into the Windows app; puts the programs of a connection in a Job Object so none outlive it |
 
 Added with chats, cloud providers and other devices:
 
@@ -74,3 +80,7 @@ Added with the phone apps (Android and iOS):
 | qrcode (Rust) | kennytm and contributors | MIT or Apache-2.0 | Built into the app; draws the pairing QR code on the PC's Settings, then Devices |
 | android-native-keyring-store, keyring-core (and the jni and ndk-context crates they use) | Open Source Cooperative, André Puel, Dan Brotsky and contributors | MIT or Apache-2.0 | Built into the Android app only; keeps device keys and cloud keys in the Android Keystore (encrypted, in the app's private storage). On iOS the existing keyring crate uses the iOS Keychain |
 | Android Gradle plugin, Kotlin and AndroidX (from the project Tauri generates) | Google and JetBrains | Apache-2.0 | Used only while building the Android app; AndroidX libraries are included in the APK |
+
+Added with MCP connections and exact answer formats: no new library for MCP (Onyx Studio talks to connections with its own small client; the official Rust SDK `rmcp` is Apache-2.0 only and was not used). `jsonschema` (MIT) moved from tests-only to the app, listed above.
+
+`jsonschema` also brings in `unicode-general-category` (Apache-2.0), a small table of Unicode character categories used by its pattern matching. It is Apache-2.0 only, which is compatible with this project's licence rules.

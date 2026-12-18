@@ -112,6 +112,7 @@ pub async fn run_speed_test(
     let options = ChatOptions {
         reasoning_effort: Some("none".into()),
         temperature: Some(0.7),
+        ..Default::default()
     };
     struct Acc {
         first: Option<Instant>,

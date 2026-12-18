@@ -96,7 +96,7 @@ describe("messages", () => {
   });
 
   it("shows an answer being written, with a Stop-able caret, then an error with one fix button", () => {
-    const stream = { chatId: "c", messageId: "m", user: { text: "hi", files: [] }, text: "Writing", reasoning: "", startedAt: 0, thoughtSecs: null, done: false, error: null };
+    const stream = { chatId: "c", messageId: "m", user: { text: "hi", files: [] }, text: "Writing", reasoning: "", startedAt: 0, thoughtSecs: null, done: false, error: null, tools: [] };
     const { container, rerender } = renderWithProviders(<MessageList messages={[]} model={local} stream={stream} />);
     expect(screen.getByText("Writing")).toBeTruthy();
     expect(container.querySelector(".md.streaming")).not.toBeNull();

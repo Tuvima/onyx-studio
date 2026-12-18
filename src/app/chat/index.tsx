@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
-import { deleteChat, editMessage, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
-import type { Chat, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
+import { answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import type { Chat, CompareOutcome, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
@@ -16,6 +16,8 @@ import { toShownError, type ShownError } from "../../components/toError";
 import { useModelDirectory } from "../../components/useModelDirectory";
 import { readAttachment, type Attachment } from "./attachments";
 import { Composer } from "./Composer";
+import { TWO_LOCAL_MODELS } from "./compareRules";
+import { CompareView, type CompareColumn } from "./CompareView";
 import { deliverFile, printToPdf } from "./exportFile";
 import { FindBar } from "./FindBar";
 import { InstructionPicker } from "./InstructionPicker";
@@ -42,12 +44,41 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const stream: Stream | undefined = useStreamStore((s) => (chatId ? s.streams[chatId] : undefined));
 
   const chatQuery = useQuery({ queryKey: ["chat", chatId], queryFn: () => getChat(chatId!), enabled: !!chatId });
+
+  // P33: a reloaded PC screen or a reopened phone shows the tool cards that are still waiting for an answer.
+  const adoptPending = useStreamStore((s) => s.adoptPending);
+  useEffect(() => {
+    if (!chatId) return;
+    let cancelled = false;
+    void getPendingToolCalls(chatId).then((cards) => {
+      if (!cancelled && cards.length > 0) adoptPending(chatId, cards);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, adoptPending]);
+  // When a reply this screen only picked up (it didn't start it) ends, load what was saved.
+  const wasAdopted = useRef(false);
+  const adoptedNow = !!stream?.adopted;
+  useEffect(() => {
+    if (wasAdopted.current && !stream) void chatQuery.refetch();
+    wasAdopted.current = adoptedNow;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adoptedNow, !!stream]);
   const projects = useQuery({ queryKey: ["projects"], queryFn: listProjects });
   const settings = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
   const localModels = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
   const providerList = useQuery({ queryKey: ["providers"], queryFn: listProviders });
   const engine = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus, enabled: getTransportMode() === "local" });
+
+  // P33: tools are offered only when something is turned on in Settings > Tools (on the PC that runs the AI).
+  const toolSettings = useQuery({ queryKey: ["tool-settings"], queryFn: getToolSettings });
+  const ts = toolSettings.data;
+  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)));
+  const toolsOnMap = usePrefs((s) => s.toolsOn);
+  const setToolsOn = usePrefs((s) => s.setToolsOn);
+  const toolsOn = toolsAvailable && !!toolsOnMap[chatId ?? "new"];
 
   const instructionsQuery = useQuery({ queryKey: ["instructions"], queryFn: listInstructions });
   const instructions: Instruction[] = instructionsQuery.data ?? [];
@@ -65,6 +96,11 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
 
   const [chosenThinking, setChosenThinking] = useState<Thinking | null>(null);
   const thinking: Thinking = chosenThinking ?? settings.data?.simple.thinking ?? "quick";
+
+  // P36: "Compare with…" sends the next message to a second model too and shows both answers side by side.
+  const [compareWith, setCompareWith] = useState<ModelRef | null>(null);
+  const [pickingCompare, setPickingCompare] = useState(false);
+  const [comparison, setComparison] = useState<{ models: [ModelRef, ModelRef]; outcome: CompareOutcome | null } | null>(null);
 
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachError, setAttachError] = useState<ShownError | null>(null);
@@ -142,12 +178,33 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         id = created.id;
         void qc.invalidateQueries({ queryKey: ["chats"] });
       }
+      if (!chatId && toolsOn) setToolsOn(id, true);
       lastSends.set(id, { parts, user });
       useStreamStore.getState().begin(id, user);
       if (!chatId) void navigate(`/chat/${id}`, { replace: true });
       setLastModel(model);
       if (aiStopped) qc.setQueryData(["server-status"], await startServer());
-      const message = await sendMessage(id, parts, { reasoningEffort: EFFORT[thinking] });
+      setComparison(null);
+      if (compareWith) {
+        // Two models answer the same message. Nothing here uses tools.
+        const other = compareWith;
+        setCompareWith(null);
+        setComparison({ models: [model, other], outcome: null });
+        useStreamStore.getState().beginCompare(id, user);
+        try {
+          const outcome = await compareMessage(id, parts, other, { reasoningEffort: EFFORT[thinking] });
+          setComparison({ models: [model, other], outcome });
+          await qc.invalidateQueries({ queryKey: ["chat", id] });
+          void qc.invalidateQueries({ queryKey: ["chats"] });
+          useStreamStore.getState().finish(id);
+        } catch (e) {
+          setComparison(null);
+          useStreamStore.getState().finish(id);
+          setStartError(toShownError(e));
+        }
+        return;
+      }
+      const message = await sendMessage(id, parts, { reasoningEffort: EFFORT[thinking], useTools: toolsOn });
       await qc.invalidateQueries({ queryKey: ["chat", id] });
       void qc.invalidateQueries({ queryKey: ["chats"] });
       useStreamStore.getState().finish(id, message.id);
@@ -196,7 +253,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       useStreamStore.getState().begin(id, kind === "edit" ? { text, files: [] } : { text: "", files: [] });
       try {
         if (aiStopped) qc.setQueryData(["server-status"], await startServer());
-        const options = { reasoningEffort: EFFORT[thinking] };
+        const options = { reasoningEffort: EFFORT[thinking], useTools: toolsOn };
         const message = kind === "edit" ? await editMessage(id, messageId, text, options) : await regenerateMessage(id, messageId, options);
         await qc.invalidateQueries({ queryKey: ["chat", id] });
         void qc.invalidateQueries({ queryKey: ["chats"] });
@@ -207,8 +264,34 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chat, chatId, aiStopped, thinking],
+    [chat, chatId, aiStopped, thinking, toolsOn],
   );
+
+  /** "Keep this one": that answer becomes the shown version; the other stays as another version. */
+  async function keepAnswer(messageId: string) {
+    if (!chatId) return;
+    setSwitchError(null);
+    try {
+      qc.setQueryData(["chat", chatId], await selectBranch(chatId, messageId));
+      setComparison(null);
+    } catch (e) {
+      setSwitchError(toShownError(e));
+    }
+  }
+
+  const compareColumns = ((): [CompareColumn, CompareColumn] | null => {
+    if (!comparison) return null;
+    const col = (i: 0 | 1): CompareColumn => {
+      const ref = comparison.models[i];
+      const d = directory.describe(ref);
+      const live = stream?.sides?.[i];
+      const answer = comparison.outcome?.answers.find((a) => a.side === i);
+      if (live && !answer) return { name: d.name, cloud: d.cloud, text: live.text, done: live.done, error: live.error, stats: live.stats, messageId: null };
+      const text = answer?.message?.parts.map((p) => (p.kind === "text" ? p.text : "")).join("") ?? "";
+      return { name: d.name, cloud: d.cloud, text, done: true, error: answer?.error ? toShownError(answer.error) : null, stats: answer?.message?.stats ?? null, messageId: answer?.message?.id ?? null };
+    };
+    return [col(0), col(1)];
+  })();
 
   async function showVersion(messageId: string) {
     if (!chatId) return;
@@ -366,7 +449,8 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   }
 
   const title = chat?.title && chat.title !== "" ? chat.title : "New chat";
-  const messages = chat?.messages ?? [];
+  const compared = new Set((comparison?.outcome?.answers ?? []).flatMap((a) => (a.message ? [a.message.id] : [])));
+  const messages = (chat?.messages ?? []).filter((m) => !compared.has(m.id));
   const empty = messages.length === 0 && !stream;
 
   return (
@@ -389,6 +473,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           {described.cloud ? <Badge>Paid · leaves this PC</Badge> : null}
           <InstructionPicker disabled={generating} instructions={instructions} value={instructionId} onChange={(id) => void chooseInstruction(id)} onManage={() => void navigate("/settings?tab=instructions")} />
           <ModelPicker disabled={generating} value={model} onChange={(ref) => void switchModel(ref)} />
+          <Button variant="ghost" disabled={generating || nothingToChatWith} onClick={() => setPickingCompare(true)}>
+            Compare with…
+          </Button>
           {chatId ? (
             <Menu
               align="right"
@@ -436,6 +523,17 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           </Button>
         </div>
       ) : null}
+      {compareWith ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-850 px-5 py-2 text-[13px] text-stone-200 md:px-7">
+          <span>
+            Your next message goes to {directory.describe(model).name} and {directory.describe(compareWith).name}.
+            {directory.describe(compareWith).cloud ? " The second one is paid and sends your message off this PC." : ""}
+          </span>
+          <Button size="sm" variant="ghost" onClick={() => setCompareWith(null)}>
+            Cancel
+          </Button>
+        </div>
+      ) : null}
       {finding && chatId ? <FindBar scope={logArea} version={`${messages.length}:${stream?.text.length ?? 0}`} onClose={() => setFinding(false)} /> : null}
 
       {chatId && chatQuery.isLoading && !stream ? (
@@ -480,7 +578,19 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             onSelectBranch={(id) => void showVersion(id)}
             busy={generating}
             focusId={focusId}
+            onToolAnswer={(callId, decision) => {
+              if (chatId) void answerToolCall(chatId, callId, decision).catch((e) => setSwitchError(toShownError(e)));
+            }}
           />
+          {compareColumns ? (
+            <div className="max-h-[60%] overflow-auto px-5 pb-3 md:px-7">
+              <CompareView
+                columns={compareColumns}
+                onKeep={comparison?.outcome ? (id) => void keepAnswer(id) : undefined}
+                busy={generating}
+              />
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -505,6 +615,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         blocked={!!loadingModel || nothingToChatWith || engineWaiting}
         onSend={send}
         onStop={() => chatId && void stopGeneration(chatId)}
+        tools={toolsAvailable ? { on: toolsOn, onChange: (on) => setToolsOn(chatId ?? "new", on) } : undefined}
       />
 
       {dragging ? (
@@ -527,6 +638,29 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           </>
         }
       />
+
+      <Dialog
+        open={pickingCompare}
+        onClose={() => setPickingCompare(false)}
+        title="Compare with another model"
+        description="Your next message goes to both models, and you see the two answers side by side. Cloud models are paid and send your message off this PC."
+        footer={
+          <Button variant="ghost" onClick={() => setPickingCompare(false)}>
+            Close
+          </Button>
+        }
+      >
+        <ModelPicker
+          value={compareWith ?? model}
+          unavailable={(ref) => (model.provider === "local" && ref.provider === "local" ? TWO_LOCAL_MODELS : null)}
+          onChange={(ref) => {
+            if (ref.provider !== model.provider || ref.model !== model.model) {
+              setCompareWith(ref);
+              setPickingCompare(false);
+            }
+          }}
+        />
+      </Dialog>
 
       <Dialog
         open={confirmDelete}
