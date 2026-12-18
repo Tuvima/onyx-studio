@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Pencil, RefreshCw, Square, Volume2 } from "lucide-react";
-import type { Message, ModelRef, Part, ToolDecision, ToolStatus } from "../../lib/api";
+import type { Message, ModelRef, Part, ReplyError, ToolDecision, ToolStatus } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
 import { ErrorState } from "../../components/ErrorState";
@@ -22,6 +22,12 @@ export interface MessageListProps {
   /** Called by the error box's one fix button. */
   onRetry?: () => void;
   retryLabel?: string;
+  /** Why the last reply didn't arrive, as saved in the chat (shown under that message when nothing is being written). */
+  replyError?: ReplyError | null;
+  /** The saved error's "Try again": answers the unanswered message again. */
+  onRetrySaved?: () => void;
+  /** The saved error's "Use less memory": Standard length and Save memory, then the AI restarts. */
+  onUseLessMemory?: () => void;
   /** Save an edited message of yours as a new branch and write the answer again. */
   onEdit?: (messageId: string, text: string) => void;
   /** Write another answer to the same question. */
@@ -230,7 +236,7 @@ function AssistantMessage({ message, actions, results, live, chatId, pictures }:
 }
 
 /** The conversation: messages, the "Switched to …" dividers, and the answer being written. */
-export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer, chatId }: MessageListProps) {
+export function MessageList({ messages, model, stream, onRetry, retryLabel = "Try again", replyError, onRetrySaved, onUseLessMemory, onEdit, onRegenerate, onSelectBranch, busy, focusId, onToolAnswer, chatId }: MessageListProps) {
   const { before, trailing } = findSwitchPoints(messages, model);
   const results = toolResults(messages);
   const pictures = toolPictures(messages);
@@ -325,6 +331,22 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
           </div>
         ))}
         {trailing && !stream ? <SwitchDivider model={trailing} /> : null}
+        {!stream && replyError && replyError.afterMessageId === last?.id ? (
+          <div className="flex max-w-[680px] flex-col gap-2" data-testid="saved-reply-error">
+            <ErrorState
+              message={replyError.message}
+              fixLabel={replyError.kind === "ram-low" ? (onUseLessMemory ? "Use less memory" : undefined) : onRetrySaved ? "Try again" : undefined}
+              onFix={replyError.kind === "ram-low" ? onUseLessMemory : onRetrySaved}
+            />
+            {replyError.kind === "ram-low" && onRetrySaved ? (
+              <div>
+                <Button size="sm" variant="ghost" onClick={onRetrySaved}>
+                  Retry
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {stream ? (
           <>
             {showPending ? <UserBubble text={stream.user.text} files={stream.user.files} /> : null}

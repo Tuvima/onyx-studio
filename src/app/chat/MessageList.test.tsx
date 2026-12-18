@@ -104,3 +104,31 @@ describe("messages", () => {
     void rerender;
   });
 });
+
+describe("a reply that failed (saved with the chat)", () => {
+  const asked = [msg("u1", "user", "hello", null), msg("u2", "user", "test", null)];
+  const ram = { afterMessageId: "u2", code: "ram-low", kind: "ram-low" as const, freeMib: 949, fix: "Use less memory", message: "Your PC is almost out of free memory (about 0.9 GB free), so the AI stopped. Close some other programs, or turn on Save memory or a shorter conversation length." };
+
+  it("shows the plain explanation under the message with Use less memory and Retry", async () => {
+    let less = 0;
+    let retried = 0;
+    renderWithProviders(<MessageList messages={asked} model={local} replyError={ram} onUseLessMemory={() => (less += 1)} onRetrySaved={() => (retried += 1)} />);
+    expect(screen.getByText(/Your PC is almost out of free memory \(about 0\.9 GB free\)/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Use less memory" }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect([less, retried]).toEqual([1, 1]);
+  });
+
+  it("any other failure offers one Try again button", async () => {
+    let retried = 0;
+    renderWithProviders(<MessageList messages={asked} model={local} replyError={{ ...ram, kind: "other", code: "server", message: "Your AI isn't running. Start it first.", fix: null }} onRetrySaved={() => (retried += 1)} />);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retried).toBe(1);
+  });
+
+  it("is not shown once the conversation has moved on", () => {
+    renderWithProviders(<MessageList messages={[...asked, msg("a1", "assistant", "Hi!", local)]} model={local} replyError={ram} />);
+    expect(screen.queryByTestId("saved-reply-error")).toBeNull();
+  });
+});

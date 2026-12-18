@@ -301,6 +301,7 @@ mod tests {
             messages,
             other_messages: vec![],
             instruction_id: None,
+            reply_error: None,
         }
     }
 

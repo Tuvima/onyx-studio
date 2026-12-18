@@ -211,7 +211,7 @@ pub fn get_ffmpeg_status(basalt_dir: &Path) -> FfmpegStatus {
                 .into(),
         )
     } else if cfg!(target_os = "linux") {
-        let ld = crate::proc::output_std(std::process::Command::new("ldconfig").arg("-p"))
+        let ld = crate::proc::output_std(crate::proc::std_command("ldconfig").arg("-p"))
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
         let found = ld.as_deref().and_then(detect_in_ldconfig);

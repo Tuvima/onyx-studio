@@ -34,6 +34,21 @@ describe("General: guard rail", () => {
     expect(screen.getByRole("radio", { name: "Long" }).getAttribute("aria-checked")).toBe("true");
   });
 
+  it("shows the cautious picks and the reason when little memory is free, until the person chooses by hand", async () => {
+    api.setBrowserMemoryAdvice({ freeMib: 2000, applied: true, message: "Only about 2 GB of memory is free right now. So Onyx Studio picked a standard conversation length and Save memory for now." });
+    try {
+      renderWithProviders(<SettingsPage />, "/settings?tab=general");
+      expect(await screen.findByText(/Only about 2 GB of memory is free right now/)).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "Standard" }).getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByRole("switch", { name: "Save memory" }).getAttribute("aria-checked")).toBe("true");
+      // Choosing by hand is kept: the person picks Long again and it stays Long.
+      await userEvent.click(screen.getByRole("radio", { name: "Long" }));
+      expect(screen.getByRole("radio", { name: "Long" }).getAttribute("aria-checked")).toBe("true");
+    } finally {
+      api.setBrowserMemoryAdvice(null);
+    }
+  });
+
   it("blocks saving when the settings won't run", async () => {
     renderWithProviders(<SettingsPage />, "/settings?tab=general");
     await screen.findByText("Will start, with RAM help");

@@ -232,6 +232,14 @@ impl FitCache {
     }
 }
 
+/// A version so large that even reading it from the drive can't work (more than 25% beyond the card plus all
+/// the RAM plus the 64 GiB the drive can stand in for). Basalt's memory planner is not run for these: it would
+/// only start a program to say no, and a long list of huge versions would start one each.
+pub fn obviously_too_big(total_size: u64, vram_bytes: u64, ram_bytes: u64) -> bool {
+    let limit = (vram_bytes as f64 + ram_bytes as f64 + (64u64 << 30) as f64) * 1.25;
+    total_size as f64 > limit
+}
+
 /// The fit of every version of `model`: measured when the version is downloaded, else estimated from its size.
 /// `settings_key` names the settings the plan was made for (so a change doesn't reuse an old answer).
 pub async fn pack_fits(
@@ -255,9 +263,19 @@ pub async fn pack_fits(
         let fit = match cache.get(&key) {
             Some(f) => f,
             None => {
-                let f = match planner.measure(p).await {
-                    Some(f) => f,
-                    None => estimate_fit_with(p.total_size, vram, ram, mmap_ok),
+                let f = if obviously_too_big(p.total_size, vram, ram) {
+                    Fit {
+                        badge: FitBadge::WontRun,
+                        estimate: true,
+                        why: "Too big for this PC: this version is far larger than your graphics card and RAM together, even with the drive helping.".into(),
+                        largest_context: Default::default(),
+                        split: None,
+                    }
+                } else {
+                    match planner.measure(p).await {
+                        Some(f) => f,
+                        None => estimate_fit_with(p.total_size, vram, ram, mmap_ok),
+                    }
                 };
                 cache.put(key, f.clone());
                 f
@@ -549,10 +567,13 @@ mod tests {
         assert_eq!(rows, again);
         assert_eq!(
             planner.0.load(std::sync::atomic::Ordering::SeqCst),
-            3,
-            "cached: planned once each"
+            2,
+            "cached: planned once each, and the huge one is never planned"
         );
         pack_fits(&m, &reference_hw(), &planner, &cache, "other settings").await;
-        assert_eq!(planner.0.load(std::sync::atomic::Ordering::SeqCst), 6);
+        assert_eq!(planner.0.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert!(rows[2].fit.why.starts_with("Too big for this PC"));
+        assert!(obviously_too_big(510 * GIB, 16 * GIB, 31 * GIB));
+        assert!(!obviously_too_big(100 * GIB, 16 * GIB, 31 * GIB));
     }
 }

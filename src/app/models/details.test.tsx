@@ -114,8 +114,9 @@ describe("Models detail (browser preview API)", () => {
     });
     renderWithProviders(<ModelsPage />, "/models");
     const page = await screen.findByRole("article", { name: "Qwen4 (35B)" });
-    await userEvent.click(await within(page).findByRole("button", { name: "Model card" }));
-    const card = within(page).getByLabelText("Model card");
+    // The card is the main body: shown at once, with no toggle to open it.
+    const card = await within(page).findByLabelText("Model card");
+    expect(within(page).queryByRole("button", { name: "Model card" })).toBeNull();
     expect(card.querySelector("script")).toBeNull();
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
     expect(card.querySelectorAll("img")).toHaveLength(1);
@@ -123,6 +124,27 @@ describe("Models detail (browser preview API)", () => {
     await userEvent.click(within(card).getByRole("link", { name: "site" }));
     const dialog = await screen.findByRole("dialog", { name: "Open this page in your browser?" });
     expect(within(dialog).getByTestId("link-address").textContent).toBe("https://example.com/x");
+  });
+
+  it("puts the summary and Hugging Face facts first, then the model card, with Technical details still closed", async () => {
+    vi.spyOn(api, "getHfDetails").mockResolvedValue({
+      info: { downloads: 48213, likes: 321, lastModified: "2026-11-02T10:00:00Z", license: "apache-2.0", parameters: 35_100_000_000, baseModel: "Qwen/Qwen4-35B-A3B", task: "Image-Text-to-Text", abilities: [] },
+      fetchedAt: 0,
+      stale: false,
+      card: "# About this model\n\nIt is good.",
+    } as never);
+    renderWithProviders(<ModelsPage />, "/models");
+    const page = await screen.findByRole("article", { name: "Qwen4 (35B)" });
+    const facts = await within(page).findByLabelText("Hugging Face facts");
+    for (const label of ["Downloads", "Likes", "Updated", "Licence", "Base model"]) expect(within(facts).getByText(label)).toBeTruthy();
+    const card = within(page).getByLabelText("Model card");
+    expect(within(card).getByRole("heading", { name: "About this model" })).toBeTruthy();
+    // Order on the page: facts, then the download card, then the model card, then Technical details.
+    const pos = (el: Element) => Array.from(page.querySelectorAll("*")).indexOf(el);
+    expect(pos(facts)).toBeLessThan(pos(within(page).getByLabelText("Download")));
+    expect(pos(within(page).getByLabelText("Download"))).toBeLessThan(pos(card));
+    expect(pos(card)).toBeLessThan(pos(within(page).getByLabelText("Technical details")));
+    expect(within(page).getByRole("button", { name: "Technical details" }).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("falls back to the catalog text when Hugging Face can't be reached", async () => {

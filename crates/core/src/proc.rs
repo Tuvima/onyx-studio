@@ -9,6 +9,50 @@ use std::io;
 use std::process::{Child, ExitStatus, Output};
 use std::time::Duration;
 
+/// Windows process-creation flag: do not open a console window for the program.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A new program to run (waiting version). On Windows it never opens a black console window; every program the
+/// app starts must be built with this (or [`std_command`]) so nothing flashes on screen.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new(program);
+    quiet(&mut c);
+    c
+}
+
+/// A new program to run (blocking version), with no console window on Windows.
+pub fn std_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    quiet_std(&mut c);
+    c
+}
+
+/// Sets "no console window" on a waiting command (does nothing off Windows).
+pub fn quiet(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Sets "no console window" on a blocking command (does nothing off Windows).
+pub fn quiet_std(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// How many times a start is tried in all.
 const TRIES: u32 = 10;
 
@@ -56,27 +100,32 @@ where
 
 /// `Command::spawn` that survives "Text file busy".
 pub fn spawn_std(cmd: &mut std::process::Command) -> io::Result<Child> {
+    quiet_std(cmd);
     retry_busy(|| cmd.spawn())
 }
 
 /// `Command::output` that survives "Text file busy".
 pub fn output_std(cmd: &mut std::process::Command) -> io::Result<Output> {
+    quiet_std(cmd);
     retry_busy(|| cmd.output())
 }
 
 /// `Command::status` that survives "Text file busy".
 pub fn status_std(cmd: &mut std::process::Command) -> io::Result<ExitStatus> {
+    quiet_std(cmd);
     retry_busy(|| cmd.status())
 }
 
 /// `tokio::process::Command::spawn` that survives "Text file busy" (the pause between tries is a short block,
 /// at most 0.3 s in all, since spawning itself is not async).
 pub fn spawn(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    quiet(cmd);
     retry_busy(|| cmd.spawn())
 }
 
 /// `tokio::process::Command::output` that survives "Text file busy".
 pub async fn output(cmd: &mut tokio::process::Command) -> io::Result<Output> {
+    quiet(cmd);
     let mut n = 1;
     loop {
         match cmd.output().await {
@@ -91,6 +140,7 @@ pub async fn output(cmd: &mut tokio::process::Command) -> io::Result<Output> {
 
 /// `tokio::process::Command::status` that survives "Text file busy".
 pub async fn status(cmd: &mut tokio::process::Command) -> io::Result<ExitStatus> {
+    quiet(cmd);
     let mut n = 1;
     loop {
         match cmd.status().await {
@@ -166,6 +216,59 @@ mod tests {
         })
         .await;
         assert_eq!(r.unwrap(), 3);
+    }
+
+    /// Every program the app starts must come from `command` / `std_command` above, so none opens a console
+    /// window on Windows. Scans the non-test source of this crate and of `src-tauri` for a direct `Command::new`.
+    #[test]
+    fn no_program_is_started_without_going_through_this_file() {
+        // Genuine exceptions (file, why). Empty: nothing needs a visible window.
+        const ALLOWED: &[&str] = &[];
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        walk(&root.join("src"), &mut files);
+        walk(&root.join("../../src-tauri/src"), &mut files);
+        assert!(files.len() > 20, "the scan found too few files");
+        let mut bad = Vec::new();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            if name == "proc.rs" || name == "tests.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            // Test code starts at the first `#[cfg(test)]` and may start programs directly.
+            let live = text.split("#[cfg(test)]").next().unwrap();
+            for (i, line) in live.lines().enumerate() {
+                let t = line.trim_start();
+                if t.starts_with("//") || !line.contains("Command::new(") {
+                    continue;
+                }
+                if !ALLOWED.iter().any(|a| f.ends_with(a)) {
+                    bad.push(format!("{}:{}", f.display(), i + 1));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "start programs with proc::command / proc::std_command: {bad:?}");
+    }
+
+    /// Compile-only check on Windows: the flag is the documented "no console window" value and the helpers exist.
+    #[cfg(windows)]
+    #[test]
+    fn helpers_ask_for_no_console_window() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        let _ = std_command("cmd");
+        let _ = command("cmd");
     }
 
     #[cfg(windows)]

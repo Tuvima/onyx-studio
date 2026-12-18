@@ -365,14 +365,7 @@ pub fn estimate_fit_with(
 
 /// Stops a helper program from flashing a console window on Windows.
 pub(crate) fn no_window(cmd: &mut tokio::process::Command) {
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x0800_0000);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = cmd;
-    }
+    crate::proc::quiet(cmd);
 }
 
 /// Runs `basalt --model <path> --serve --kv <kv> --max-context <ctx> --gpu <gpu> --gpu-plan` and parses its answer.
@@ -405,7 +398,7 @@ pub async fn run_plan_with(
     if !exe.is_file() {
         return Err(OnyxError::Tool("Basalt is not installed yet".into()));
     }
-    let mut cmd = tokio::process::Command::new(&exe);
+    let mut cmd = crate::proc::command(&exe);
     cmd.current_dir(basalt_dir)
         .arg("--model")
         .arg(model_path)

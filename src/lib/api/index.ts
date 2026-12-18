@@ -62,7 +62,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings, ImageModel, AttachmentData, SpeechStatus, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
+import type { MemoryAdvice, MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings, ImageModel, AttachmentData, SpeechStatus, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
 
 export type * from "./types";
 
@@ -950,6 +950,17 @@ export async function saveSettings(settings: Settings): Promise<void> {
     return;
   }
   return invoke<void>("save_settings", { settings });
+}
+
+/** Whether free memory is short, with a plain sentence for the settings card. Maps to `get_memory_advice`. */
+export async function getMemoryAdvice(): Promise<MemoryAdvice | null> {
+  if (!isTauri()) return browserMemoryAdvice;
+  return invoke<MemoryAdvice | null>("get_memory_advice");
+}
+let browserMemoryAdvice: MemoryAdvice | null = null;
+/** Browser sample data only (tests set it). */
+export function setBrowserMemoryAdvice(a: MemoryAdvice | null): void {
+  browserMemoryAdvice = a;
 }
 
 /** The guard rail: would these settings run on this PC? Maps to `preview_settings`. */

@@ -866,6 +866,20 @@ pub async fn one_token_completion(
 
 #[cfg(test)]
 mod tests {
+    /// The app updates from GitHub's "latest release" address, which skips pre-releases and answers 404 for them.
+    /// So the release workflow must publish normal releases and check that the address answers.
+    #[test]
+    fn releases_are_published_so_the_latest_address_answers() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let yml = std::fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+        let conf = std::fs::read_to_string(root.join("src-tauri/tauri.conf.json")).unwrap();
+        assert!(conf.contains("/releases/latest/download/latest.json"));
+        assert!(!yml.contains("prerelease=true") && !yml.contains("prerelease=$"), "never publish as a pre-release");
+        assert!(yml.contains("-F prerelease=false"));
+        assert!(yml.contains("make_latest=true"));
+        assert!(yml.contains("releases/latest/download/latest.json"), "the publish job checks the update address");
+    }
+
     use super::*;
     use crate::release::write_current;
     use crate::release::{fetch_release_direct, http_client, Manifest};

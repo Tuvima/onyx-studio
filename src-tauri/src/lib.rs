@@ -365,6 +365,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::preview_settings,
+            commands::get_memory_advice,
             commands::get_basalt_config,
             commands::get_power_settings,
             commands::save_power_settings,

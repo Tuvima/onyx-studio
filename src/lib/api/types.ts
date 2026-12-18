@@ -302,6 +302,16 @@ export interface Settings {
   /** Overrides in Basalt's own names; only keys of Basalt's config schema. */
   advanced: Record<string, unknown>;
   presets: Preset[];
+  /** True once the person changed length, thinking or Save memory themselves (stops the cautious low-memory picks). */
+  simpleByHand?: boolean;
+}
+
+/** Free memory is short right now (Basalt's own guard is 2 GB). Maps to `get_memory_advice`. */
+export interface MemoryAdvice {
+  freeMib: number;
+  /** True when Standard length and Save memory are being used for this reason. */
+  applied: boolean;
+  message: string;
 }
 
 export type IdleMode = "always" | "idle" | "while-open";
@@ -430,6 +440,20 @@ export interface Chat {
   messages: Message[];
   /** The saved instruction chosen for this chat, if any. */
   instructionId?: string | null;
+  /** Why the last reply didn't arrive. Saved with the chat, so it is still there after a reload. */
+  replyError?: ReplyError | null;
+}
+
+/** A failed reply, in plain words (saved in the chat). */
+export interface ReplyError {
+  /** The message it was for; shown under it while that is still the last message. */
+  afterMessageId: string | null;
+  code: string;
+  message: string;
+  fix: string | null;
+  /** `ram-low`: the engine stopped because the PC is almost out of free memory. Otherwise `other`. */
+  kind: "ram-low" | "other";
+  freeMib: number | null;
 }
 
 /** One search result across all chats (P31). The match is `before` + `matched` + `after`. */

@@ -527,7 +527,7 @@ pub struct RealProbe;
 #[async_trait::async_trait]
 impl BasaltProbe for RealProbe {
     async fn version(&self, exe: &Path) -> Result<String> {
-        let mut cmd = tokio::process::Command::new(exe);
+        let mut cmd = crate::proc::command(exe);
         cmd.arg("--version")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);

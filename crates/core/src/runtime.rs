@@ -268,7 +268,7 @@ pub async fn setup_python(
         1,
         "Setting up Python (this downloads a few hundred MB the first time)",
     );
-    let mut cmd = tokio::process::Command::new(uv);
+    let mut cmd = crate::proc::command(uv);
     cmd.arg("sync")
         .current_dir(basalt_dir)
         .env("UV_LINK_MODE", "copy");
@@ -394,7 +394,7 @@ pub async fn setup_cublas(
     );
     let venv = basalt_dir.join(".cublas-venv");
     if !venv.is_dir() {
-        let mut cmd = tokio::process::Command::new(uv);
+        let mut cmd = crate::proc::command(uv);
         cmd.arg("venv")
             .arg(&venv)
             .current_dir(basalt_dir)
@@ -406,7 +406,7 @@ pub async fn setup_cublas(
     } else {
         venv.join("bin").join("python")
     };
-    let mut cmd = tokio::process::Command::new(uv);
+    let mut cmd = crate::proc::command(uv);
     cmd.args(["pip", "install", "--python"])
         .arg(&python)
         .arg("nvidia-cublas>=13,<14")

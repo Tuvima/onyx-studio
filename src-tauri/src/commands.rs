@@ -946,6 +946,15 @@ pub fn save_settings(settings: Settings) -> Result<(), ApiError> {
 }
 
 #[cfg(not(client_only))]
+/// Whether free memory is short right now, and whether the cautious settings are in use for it.
+#[tauri::command]
+pub async fn get_memory_advice() -> Result<Option<autoconfig::MemoryAdvice>, ApiError> {
+    let settings = autoconfig::load_settings(&current_locations()?.app)?;
+    let hardware = hardware_now().await?;
+    Ok(autoconfig::memory_advice(&settings, &hardware))
+}
+
+#[cfg(not(client_only))]
 struct ConfigInputs {
     model: ConfigModel,
     hardware: HardwareReport,
@@ -1411,6 +1420,7 @@ pub async fn dispatch(
         // P39: a paired device's model picker reads which models the PC keeps ready (it never changes them).
         "get_router" => out(onyx_core::router::load_router(&dir)),
         "get_settings" => out(autoconfig::load_settings(&dir)?),
+        "get_memory_advice" => out(get_memory_advice().await?),
         "get_power_settings" => out(power::load_power(&dir)?),
         "get_hardware_report" => out(hardware_now().await?),
         // A paired device may download a model to this PC (plan P14 done check).

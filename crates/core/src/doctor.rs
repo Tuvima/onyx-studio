@@ -224,7 +224,7 @@ pub async fn run_doctor_readonly(
     if !exe.is_file() {
         return Err(OnyxError::Tool("Basalt is not installed yet".into()));
     }
-    let mut cmd = tokio::process::Command::new(&exe);
+    let mut cmd = crate::proc::command(&exe);
     cmd.current_dir(basalt_dir)
         .args(["doctor", "--json", "--models-dir"])
         .arg(models_dir);

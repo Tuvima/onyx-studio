@@ -902,7 +902,7 @@ impl Client {
         env: &[(String, String)],
         limit: usize,
     ) -> std::result::Result<Client, String> {
-        let mut cmd = tokio::process::Command::new(program(command));
+        let mut cmd = crate::proc::command(program(command));
         cmd.args(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
