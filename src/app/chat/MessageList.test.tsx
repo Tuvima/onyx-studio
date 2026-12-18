@@ -58,7 +58,7 @@ describe("model switch divider", () => {
 describe("messages", () => {
   it("shows the stats line under a reply", () => {
     renderWithProviders(<MessageList messages={history.slice(0, 2)} model={local} />);
-    expect(screen.getByText(/on this PC · 203 words\/s/)).toBeTruthy();
+    expect(screen.getByText(/on this PC · 203 tokens\/s/)).toBeTruthy();
   });
 
   it("collapses reasoning behind a button", async () => {

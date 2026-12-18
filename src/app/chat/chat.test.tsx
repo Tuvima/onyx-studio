@@ -15,7 +15,7 @@ describe("chat screen (browser preview API)", () => {
     expect(await screen.findByText(/This is a preview answer/, undefined, { timeout: 3000 })).toBeTruthy();
     await waitFor(async () => expect((await listChats()).some((c) => c.title === "Hello there")).toBe(true));
     // Stats line appears under the finished reply.
-    expect(await screen.findByText(/on this PC · 200 words\/s/)).toBeTruthy();
+    expect(await screen.findByText(/on this PC · 200 tokens\/s/)).toBeTruthy();
   });
 
   it("offers Off, Quick and Deep thinking", async () => {
