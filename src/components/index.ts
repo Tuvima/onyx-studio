@@ -18,6 +18,7 @@ export { Progress } from "./Progress";
 export type { ProgressProps } from "./Progress";
 export { Select } from "./Select";
 export type { SelectOption, SelectProps } from "./Select";
+export { PhoneShell, phoneTabs } from "./PhoneNav";
 export { Sidebar, navItems } from "./Sidebar";
 export { Switch } from "./Switch";
 export type { SwitchProps } from "./Switch";

@@ -1,6 +1,38 @@
-/* Phone app: while the camera scans a QR code the page must be see-through (the camera is drawn behind it). */
+/* Phone app (Android and iOS). `onyx-phone` is put on <html> by App when the app runs on a phone. */
+
+/* While the camera scans a QR code the page must be see-through (the camera is drawn behind it). */
 html.onyx-scanning,
 html.onyx-scanning body,
 html.onyx-scanning #root {
   background: transparent !important;
+}
+
+/* 44 px touch targets and 16 px text in fields (so iOS does not zoom in on focus). */
+html.onyx-phone button,
+html.onyx-phone summary,
+html.onyx-phone [role="menuitem"],
+html.onyx-phone [role="option"],
+html.onyx-phone [role="tab"],
+html.onyx-phone select,
+html.onyx-phone input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+html.onyx-phone a {
+  min-height: 44px;
+}
+html.onyx-phone button:not([role="switch"]) {
+  min-width: 44px;
+}
+html.onyx-phone input,
+html.onyx-phone textarea,
+html.onyx-phone select {
+  font-size: 16px;
+}
+/* A switch keeps its look; its tappable area grows around it. */
+html.onyx-phone [role="switch"] {
+  position: relative;
+  min-height: 0;
+}
+html.onyx-phone [role="switch"]::after {
+  content: "";
+  position: absolute;
+  inset: -12px -6px;
 }

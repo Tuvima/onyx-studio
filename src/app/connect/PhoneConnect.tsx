@@ -10,7 +10,6 @@ import { saveSetupState } from "../setup/setupApi";
 import { SETUP_STATE_KEY } from "../setup/useNeedsSetup";
 import { CodeInput } from "./CodeInput";
 import { getPhoneName, savePhoneName } from "./phoneName";
-import "../../styles/phone.css";
 
 /**
  * First screen on a phone (route `/connect`): find your PC by scanning the QR code on its screen, or by

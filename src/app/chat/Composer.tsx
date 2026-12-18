@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
+import { Camera, FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
+import { isMobile } from "../../lib/api";
 import type { Thinking } from "../../lib/api";
 import { Button } from "../../components/Button";
 import { Menu } from "../../components/Menu";
@@ -30,6 +31,8 @@ const THINKING: Array<{ id: Thinking; label: string }> = [
 export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop }: ComposerProps) {
   const [text, setText] = useState(initialText ?? "");
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const phone = isMobile();
   const canSend = !blocked && (text.trim() !== "" || attachments.length > 0);
 
   function submit(e?: FormEvent) {
@@ -47,7 +50,7 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
   }
 
   return (
-    <form onSubmit={submit} className="mx-auto w-full max-w-[820px] px-5 pb-5 pt-3 md:px-7 md:pb-6">
+    <form onSubmit={submit} className={phone ? "mx-auto w-full max-w-[820px] px-3 pb-3 pt-2" : "mx-auto w-full max-w-[820px] px-5 pb-5 pt-3 md:px-7 md:pb-6"}>
       <div className="flex flex-col gap-2.5 rounded-[14px] border border-stone-700 bg-stone-900 p-3">
         {attachments.length > 0 ? (
           <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
@@ -71,7 +74,7 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Ask anything, or drop in a picture, video or document"
+          placeholder={phone ? "Message" : "Ask anything, or drop in a picture, video or document"}
           className="resize-none border-0 bg-transparent text-[15px] leading-normal text-stone-50 outline-none"
         />
         <div className="flex flex-wrap items-center gap-2">
@@ -86,7 +89,27 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
               e.target.value = "";
             }}
           />
-          <Button variant="secondary" iconOnly aria-label="Attach a file" onClick={() => fileInput.current?.click()}>
+          {phone ? (
+            <>
+              {/* The phone's camera app takes a photo and hands it back. */}
+              <input
+                ref={cameraInput}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                hidden
+                data-testid="camera-input"
+                onChange={(e) => {
+                  onAttach(Array.from(e.target.files ?? []));
+                  e.target.value = "";
+                }}
+              />
+              <Button variant="secondary" iconOnly aria-label="Take a photo" onClick={() => cameraInput.current?.click()}>
+                <Camera size={18} aria-hidden="true" />
+              </Button>
+            </>
+          ) : null}
+          <Button variant="secondary" iconOnly aria-label={phone ? "Attach a photo or file" : "Attach a file"} onClick={() => fileInput.current?.click()}>
             <Paperclip size={18} aria-hidden="true" />
           </Button>
           <Menu

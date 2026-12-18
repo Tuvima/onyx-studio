@@ -1,0 +1,146 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { renderWithProviders } from "../test-utils";
+import App from "../App";
+import { ModelsPage } from "./models";
+import { SettingsPage, visibleTabs } from "./settings";
+import { Composer } from "./chat/Composer";
+import { Dialog } from "../components";
+import * as api from "../lib/api";
+import { forgetHost, pairWithQr, setMobilePlatformForTests } from "../lib/api";
+
+const PAIRING = "onyx://pair?host=192.168.1.20&port=47600&fp=" + "ab".repeat(32) + "&code=482913";
+
+/** The phone screens at the narrowest supported width (390 px). */
+function phoneScreen() {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+  setMobilePlatformForTests("android");
+}
+
+beforeEach(phoneScreen);
+afterEach(async () => {
+  vi.restoreAllMocks();
+  setMobilePlatformForTests(undefined);
+  document.documentElement.classList.remove("onyx-phone");
+  await forgetHost();
+});
+
+describe("phone shell (390 px)", () => {
+  it("shows Chat, Models and Settings in a bottom bar, and no Dashboard", async () => {
+    renderWithProviders(<App />, "/chat");
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    expect(within(nav).getByRole("link", { name: "Chat" })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: "Models" })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: "Settings" })).toBeTruthy();
+    expect(within(nav).queryByRole("link", { name: "Dashboard" })).toBeNull();
+    expect(nav.className).toContain("safe-area-inset-bottom");
+    expect(document.documentElement.classList.contains("onyx-phone")).toBe(true);
+  });
+
+  it("starts a first launch at Connect, not at the hardware check", async () => {
+    localStorage.removeItem("onyx-preview-setup-state");
+    renderWithProviders(<App />, "/chat");
+    expect(await screen.findByRole("heading", { name: "Connect to your PC" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Welcome to Onyx Studio" })).toBeNull();
+  });
+
+  it("sends the Dashboard address to Chat", async () => {
+    renderWithProviders(<App />, "/dashboard");
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Dashboard" })).toBeNull());
+    expect(await screen.findByRole("heading", { name: "What can I help with?" })).toBeTruthy();
+  });
+
+  it("opens the chat list as a drawer", async () => {
+    renderWithProviders(<App />, "/chat");
+    await userEvent.click(await screen.findByRole("button", { name: "Chats and projects" }));
+    const drawer = await screen.findByRole("dialog", { name: "Chats and projects" });
+    expect(within(drawer).getByText("Other chats")).toBeTruthy();
+  });
+
+  it("says which PC it is using", async () => {
+    await pairWithQr(PAIRING, "Phone");
+    renderWithProviders(<App />, "/chat");
+    expect(await screen.findByText(/On Desktop PC · home network/)).toBeTruthy();
+  });
+});
+
+describe("phone screens hide what only the PC does", () => {
+  it("Settings offers only This phone and Cloud models", async () => {
+    expect(visibleTabs(true).map((t) => t.id)).toEqual(["phone", "cloud"]);
+    expect(visibleTabs(false).map((t) => t.id)).toEqual(["general", "sources", "power", "cloud", "devices", "computer"]);
+    renderWithProviders(<SettingsPage />, "/settings?tab=power");
+    const tabs = await screen.findByRole("navigation", { name: "Settings sections" });
+    expect(within(tabs).getAllByRole("link").map((l) => l.textContent)).toEqual(["This phone", "Cloud models"]);
+    // an address pointing at a PC-only tab falls back to This phone
+    expect(await screen.findByRole("heading", { name: "Your PC" })).toBeTruthy();
+    expect(screen.queryByText(/start with the computer/i)).toBeNull();
+  });
+
+  it("Settings lets the phone be unpaired and renamed", async () => {
+    await pairWithQr(PAIRING, "Phone");
+    renderWithProviders(<SettingsPage />, "/settings");
+    expect(await screen.findByText("Desktop PC", { exact: false })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Unpair this phone" }));
+    expect(await screen.findByText(/Connect to your home Wi-Fi to reach your PC/)).toBeTruthy();
+    await userEvent.clear(screen.getByRole("textbox", { name: "Name" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "Maya's phone");
+    await userEvent.click(screen.getByRole("button", { name: "Save name" }));
+    expect(localStorage.getItem("onyx.phoneName")).toBe("Maya's phone");
+  });
+
+  it("Models asks you to connect first, then lists cards with no folders or delete", async () => {
+    renderWithProviders(<ModelsPage />, "/models");
+    expect(await screen.findByText("Connect to your PC to see models")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+
+    await pairWithQr(PAIRING, "Phone");
+    renderWithProviders(<ModelsPage />, "/models");
+    const list = await screen.findByRole("list", { name: "Models" });
+    expect(await within(list).findByText("Qwen4 (35B)")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("link", { name: /Add from a link/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /More for/ })).toBeNull();
+    expect(screen.getByText(/Downloads go to Desktop PC/)).toBeTruthy();
+  });
+
+  it("Models starts a download on the PC", async () => {
+    await pairWithQr(PAIRING, "Phone");
+    const spy = vi.spyOn(api, "startDownload");
+    renderWithProviders(<ModelsPage />, "/models");
+    await userEvent.click(await screen.findByRole("button", { name: "Download Gemma 4 (12B)" }));
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+  });
+});
+
+describe("phone touch controls", () => {
+  it("a dialog is a sheet from the bottom edge", () => {
+    renderWithProviders(<Dialog open onClose={() => {}} title="Delete this chat?" />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.className).toContain("rounded-t-2xl");
+    expect(dialog.className).toContain("safe-area-inset-bottom");
+  });
+
+  it("the message box offers the camera and the photo library", async () => {
+    const onAttach = vi.fn();
+    renderWithProviders(
+      <Composer attachments={[]} onAttach={onAttach} onRemoveAttachment={() => {}} thinking="quick" onThinking={() => {}} generating={false} blocked={false} onSend={() => {}} onStop={() => {}} />,
+    );
+    expect(screen.getByRole("button", { name: "Take a photo" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Attach a photo or file" })).toBeTruthy();
+    const camera = screen.getByTestId("camera-input") as HTMLInputElement;
+    expect(camera.getAttribute("capture")).toBe("environment");
+    expect(camera.accept).toBe("image/*");
+    await userEvent.upload(camera, new File(["x"], "photo.jpg", { type: "image/jpeg" }));
+    expect(onAttach).toHaveBeenCalledTimes(1);
+  });
+
+  it("on a computer the message box has no camera button", () => {
+    setMobilePlatformForTests(null);
+    renderWithProviders(
+      <Composer attachments={[]} onAttach={() => {}} onRemoveAttachment={() => {}} thinking="quick" onThinking={() => {}} generating={false} blocked={false} onSend={() => {}} onStop={() => {}} />,
+    );
+    expect(screen.queryByRole("button", { name: "Take a photo" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Attach a file" })).toBeTruthy();
+  });
+});

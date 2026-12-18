@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { isMobile } from "../lib/api";
 import { Button } from "./Button";
+import { cx } from "./cx";
 
 export interface DialogProps {
   open: boolean;
@@ -55,15 +57,20 @@ export function Dialog({ open, onClose, title, description, children, footer }: 
   }, [open]);
 
   if (!open) return null;
+  // On a phone a dialog is a sheet that slides up from the bottom edge, above the home bar.
+  const sheet = isMobile();
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={cx("fixed inset-0 z-50 flex justify-center bg-black/60", sheet ? "items-end" : "items-center p-4")} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
-        className="flex max-h-full w-full max-w-md flex-col gap-4 overflow-auto rounded-xl border border-stone-700 bg-stone-900 p-5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]"
+        className={cx(
+          "flex max-h-full w-full flex-col gap-4 overflow-auto border border-stone-700 bg-stone-900 p-5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]",
+          sheet ? "max-h-[90dvh] rounded-t-2xl border-b-0 pb-[max(1.25rem,env(safe-area-inset-bottom))]" : "max-w-md rounded-xl",
+        )}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex flex-col gap-1">

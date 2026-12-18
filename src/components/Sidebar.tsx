@@ -75,7 +75,7 @@ export function Sidebar() {
   );
 }
 
-function ChatLists({ onNewProject }: { onNewProject: () => void }) {
+export function ChatLists({ onNewProject }: { onNewProject: () => void }) {
   const projects = useQuery({ queryKey: ["projects"], queryFn: listProjects });
   const chats = useQuery({ queryKey: ["chats"], queryFn: listChats });
   const chatMatch = useMatch("/chat/:chatId");
@@ -227,7 +227,7 @@ function RunningModel() {
   );
 }
 
-function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
