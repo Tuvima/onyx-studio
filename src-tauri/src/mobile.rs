@@ -1,0 +1,110 @@
+//! The phone apps (Android and iOS): a client only. The AI runs on your PC (found on the home network and
+//! paired with a code or QR code) or in a cloud service you connected with your own key. Nothing here
+//! installs, starts or downloads anything on the phone.
+
+use crate::commands;
+use onyx_core::chats::ChatService;
+use onyx_core::paths::default_locations;
+use onyx_core::providers::ProviderService;
+use onyx_core::remote::{EventBus, RemoteClient};
+use onyx_core::secrets::KeyringStore;
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+
+/// Starts the Onyx Studio phone app.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    // The camera scanner for the pairing QR code (only exists on phones).
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    builder
+        .setup(|app| {
+            // The phone's own private folder for the app (the desktop folders do not exist there).
+            #[cfg(mobile)]
+            onyx_core::paths::set_data_dir_override(app.path().app_local_data_dir()?);
+            let locations = default_locations()?;
+            app.manage(EventBus::default());
+            let providers = Arc::new(ProviderService::new(&locations.app, Arc::new(KeyringStore)));
+            // No AI runs on a phone; chats use the paired PC or a cloud model, so this address is never used.
+            let chats = Arc::new(ChatService::new(
+                &locations.app,
+                providers.clone(),
+                Arc::new(KeyringStore),
+                Arc::new(|| "http://127.0.0.1:8080".to_string()),
+            ));
+            app.manage(commands::Services {
+                chats,
+                providers,
+                remote_client: RemoteClient::new(&locations.app, Arc::new(KeyringStore)),
+                forwarder: Mutex::new(None),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_info,
+            commands::get_setup_state,
+            commands::save_setup_state,
+            commands::list_projects,
+            commands::save_project,
+            commands::delete_project,
+            commands::add_project_file,
+            commands::remove_project_file,
+            commands::list_chats,
+            commands::get_chat,
+            commands::save_chat,
+            commands::delete_chat,
+            commands::send_message,
+            commands::stop_generation,
+            commands::list_providers,
+            commands::connect_provider,
+            commands::disconnect_provider,
+            commands::list_cloud_models,
+            commands::get_role,
+            commands::pair_with_host,
+            commands::pair_with_qr,
+            commands::get_paired_host,
+            commands::forget_host,
+            commands::find_hosts,
+            commands::remote_call,
+            commands::remote_events,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Onyx Studio");
+}
+
+#[cfg(test)]
+mod tests {
+    /// The phone app registers only client commands: nothing that installs, starts, downloads or
+    /// changes power settings on the device may be reachable from its screens.
+    #[test]
+    fn host_only_commands_are_not_registered_on_the_phone() {
+        let src = include_str!("mobile.rs");
+        let list = src
+            .split("generate_handler![")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap();
+        for host_only in [
+            "install_basalt",
+            "run_doctor",
+            "start_server",
+            "stop_server",
+            "start_download",
+            "delete_model",
+            "move_models_folder",
+            "get_hardware_report",
+            "save_power_settings",
+            "set_sharing",
+            "start_pairing",
+            "pick_folder",
+            "open_folder",
+            "check_for_update",
+            "set_role",
+        ] {
+            assert!(!list.contains(host_only), "{host_only} must not be on the phone");
+        }
+        assert!(list.contains("pair_with_qr"));
+        assert!(list.contains("remote_call"));
+    }
+}

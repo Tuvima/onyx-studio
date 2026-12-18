@@ -1,24 +1,47 @@
 //! Onyx Studio Tauri shell: builder, plugins and command registration.
+//!
+//! Two apps share this crate: the desktop app (below) and the phone apps (`mobile.rs`, built when the
+//! `client_only` cfg is set by `build.rs`: always on Android and iOS).
 
 mod commands;
 mod events;
+#[cfg(client_only)]
+mod mobile;
+#[cfg(not(client_only))]
 mod power_os;
+#[cfg(not(client_only))]
 mod state;
+#[cfg(not(client_only))]
 mod updates;
 
+#[cfg(client_only)]
+pub use mobile::run;
+
+#[cfg(not(client_only))]
 use onyx_core::chats::ChatService;
+#[cfg(not(client_only))]
 use onyx_core::download::DownloadManager;
+#[cfg(not(client_only))]
 use onyx_core::paths::default_locations;
+#[cfg(not(client_only))]
 use onyx_core::providers::ProviderService;
+#[cfg(not(client_only))]
 use onyx_core::remote::{self, EventBus, RemoteClient, RemoteHost};
+#[cfg(not(client_only))]
 use onyx_core::secrets::KeyringStore;
+#[cfg(not(client_only))]
 use onyx_core::server::ServerManager;
+#[cfg(not(client_only))]
 use state::AppState;
+#[cfg(not(client_only))]
 use std::sync::atomic::AtomicBool;
+#[cfg(not(client_only))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(client_only))]
 use tauri::{Manager, RunEvent, WindowEvent};
 
 /// Starts the Onyx Studio desktop app.
+#[cfg(not(client_only))]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -209,6 +232,7 @@ pub fn run() {
             commands::set_devices_cloud,
             commands::start_pairing,
             commands::pair_with_host,
+            commands::pair_with_qr,
             commands::get_paired_host,
             commands::forget_host,
             commands::list_devices,
