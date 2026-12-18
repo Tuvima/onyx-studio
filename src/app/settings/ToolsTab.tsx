@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderPlus, X } from "lucide-react";
-import { getToolSettings, pickFolder, saveToolSettings } from "../../lib/api";
+import { getToolSettings, listImageModels, pickFolder, saveToolSettings } from "../../lib/api";
 import type { ToolSettings } from "../../lib/api";
 import { Button, Card, ErrorState, toShownError } from "../../components";
 import { McpConnections } from "./McpConnections";
@@ -16,6 +16,7 @@ export function ToolsTab() {
     mutationFn: (next: ToolSettings) => saveToolSettings(next),
     onSuccess: (saved) => qc.setQueryData(["tool-settings"], saved),
   });
+  const pictureModels = useQuery({ queryKey: ["image-models"], queryFn: listImageModels });
   const s = settings.data;
   if (settings.error) return <ErrorState message={toShownError(settings.error).message} fixLabel="Try again" onFix={() => void settings.refetch()} />;
   if (!s) return <p className="m-0 text-text-secondary" aria-busy="true">Loading…</p>;
@@ -42,6 +43,41 @@ export function ToolsTab() {
         <SwitchRow title="Date and time" description="Lets the AI know today’s date and your time zone." checked={s.currentTime} onChange={(v) => change({ currentTime: v })} disabled={save.isPending} />
         <SwitchRow title="Run Python code" description="Lets the AI write and run small Python programs (sums, tables, charts) in a locked box inside the app. You read the code and say yes every single time. It has no internet, can’t see your files unless you pick a folder in the card, and stops after 30 seconds." checked={s.runPython} onChange={(v) => change({ runPython: v })} disabled={save.isPending} />
       </Card>
+      {(pictureModels.data ?? []).length > 0 ? (
+        <Card title="Pictures from a cloud model" description="Paid, and your description is sent to the company that makes the picture. Every picture asks first and shows its cost on a card.">
+          <SwitchRow
+            first
+            title="Let the AI ask for a picture"
+            description="Uses the cloud model chosen below. It never makes a picture without you pressing Allow."
+            checked={s.makePicture}
+            onChange={(v) => {
+              const first = pictureModels.data![0];
+              change(v && !s.imageModel ? { makePicture: true, imageProvider: first.provider, imageModel: first.model } : { makePicture: v });
+            }}
+            disabled={save.isPending}
+          />
+          <label className="flex flex-col gap-1.5 text-text-secondary">
+            Picture model
+            <select
+              aria-label="Picture model"
+              className="min-h-10 rounded-lg border border-stone-700 bg-stone-950 px-3 text-stone-50"
+              value={`${s.imageProvider}|${s.imageModel}`}
+              disabled={save.isPending}
+              onChange={(e) => {
+                const [imageProvider, imageModel] = e.target.value.split("|");
+                change({ imageProvider, imageModel });
+              }}
+            >
+              {!s.imageModel ? <option value="|">Choose a model</option> : null}
+              {pictureModels.data!.map((m) => (
+                <option key={`${m.provider}|${m.model}`} value={`${m.provider}|${m.model}`}>
+                  {m.name} · {m.providerLabel} · {m.cost} a picture
+                </option>
+              ))}
+            </select>
+          </label>
+        </Card>
+      ) : null}
       <Card title="Folders the AI may look in" description="None until you add one. The AI can’t go outside these, even by following a shortcut.">
         {s.folders.length === 0 ? <p className="m-0 text-text-secondary">No folders shared.</p> : null}
         <ul className="m-0 flex list-none flex-col gap-2 p-0">

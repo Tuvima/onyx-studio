@@ -45,6 +45,8 @@ pub enum Tool {
     ListFolder,
     Calculator,
     CurrentTime,
+    /// P44: a picture from a cloud model. Paid; always asks, and the card shows the cost.
+    MakePicture,
     /// Python in the screens' sandbox (P42). Asked about every single time.
     RunPython,
 }
@@ -56,6 +58,7 @@ impl Tool {
             Tool::ListFolder => "list_folder",
             Tool::Calculator => "calculator",
             Tool::CurrentTime => "current_time",
+            Tool::MakePicture => "make_picture",
             Tool::RunPython => "run_python",
         }
     }
@@ -66,6 +69,7 @@ impl Tool {
             Tool::ListFolder,
             Tool::Calculator,
             Tool::CurrentTime,
+            Tool::MakePicture,
             Tool::RunPython,
         ]
         .into_iter()
@@ -81,6 +85,11 @@ pub struct ToolSettings {
     pub list_folder: bool,
     pub calculator: bool,
     pub current_time: bool,
+    /// P44: lets the AI ask for a picture from a cloud model (paid). Needs a picture model below.
+    pub make_picture: bool,
+    /// The connection and model used for pictures (for example `gemini` and `gemini-2.5-flash-image`).
+    pub image_provider: String,
+    pub image_model: String,
     /// Run Python code in the sandbox (no internet, no files unless a folder is picked for the chat).
     pub run_python: bool,
     /// Folders the AI may read from (full paths). None by default.
@@ -94,6 +103,9 @@ impl ToolSettings {
             Tool::ListFolder => self.list_folder && !self.folders.is_empty(),
             Tool::Calculator => self.calculator,
             Tool::CurrentTime => self.current_time,
+            Tool::MakePicture => {
+                self.make_picture && !self.image_provider.is_empty() && !self.image_model.is_empty()
+            }
             Tool::RunPython => self.run_python,
         }
     }
@@ -163,6 +175,13 @@ pub fn enabled_specs(s: &ToolSettings) -> Vec<ToolSpec> {
             name: "current_time".into(),
             description: "The current date, time and time zone of the person's computer.".into(),
             parameters: json!({"type":"object","properties":{}}),
+        });
+    }
+    if s.on(Tool::MakePicture) {
+        out.push(ToolSpec {
+            name: "make_picture".into(),
+            description: "Make one picture from a description with a paid cloud model. The person sees the cost and must allow it first. Use only when they ask for a picture.".into(),
+            parameters: json!({"type":"object","properties":{"prompt":{"type":"string","description":"What the picture should show"}},"required":["prompt"]}),
         });
     }
     if s.on(Tool::RunPython) {
@@ -321,7 +340,7 @@ impl Approvals {
         // Code is asked about every time. The card stays open so the person can still choose Once or No.
         if d == Decision::Always && pending.get(&key).is_some_and(|c| never_always(&c.tool)) {
             return Err(OnyxError::Invalid(
-                "Code is always asked about first. Choose \"Allow once\" or \"Don't allow\".".into(),
+                "This is always asked about first. Choose \"Allow once\" or \"Don't allow\".".into(),
             ));
         }
         if on_screen && d == Decision::Once && !runner.is_some_and(valid_runner) {
@@ -378,9 +397,10 @@ impl Approvals {
     }
 }
 
-/// Tools that are asked about every time, whatever "Always allow" was chosen on another card.
+/// Tools that are asked about every time, whatever "Always allow" was chosen on another card: code, and
+/// pictures (paid: each card shows its own cost).
 pub fn never_always(tool: &str) -> bool {
-    tool == "run_python"
+    tool == "run_python" || tool == "make_picture"
 }
 
 /// Tools whose work is done on the screen that allowed the card (Python, in that screen's sandbox).
@@ -516,6 +536,13 @@ pub fn prepare(call: &ToolCall, s: &ToolSettings) -> std::result::Result<Prepare
         }
         Tool::Calculator => format!("Work out {}", text_arg(&a, "expression")),
         Tool::CurrentTime => "Check the date and time".to_string(),
+        Tool::MakePicture => {
+            let prompt = text_arg(&a, "prompt");
+            if prompt.trim().is_empty() {
+                return Err("Describe the picture first.".into());
+            }
+            picture_summary(s, prompt.trim())
+        }
         Tool::RunPython => {
             let code = text_arg(&a, "code");
             if code.trim().is_empty() {
@@ -528,6 +555,22 @@ pub fn prepare(call: &ToolCall, s: &ToolSettings) -> std::result::Result<Prepare
         }
     };
     Ok(Prepared { tool, summary })
+}
+
+/// The card's sentence for a picture: the cost comes first, with "paid" and where the words are sent.
+pub fn picture_summary(s: &ToolSettings, prompt: &str) -> String {
+    let kind = crate::images::kind_from_id(&s.image_provider);
+    let cost = crate::images::cost_label(kind.and_then(|k| crate::images::price_for(k, &s.image_model)));
+    picture_summary_with_cost(s, prompt, &cost)
+}
+
+/// The card's sentence for a picture with a cost worked out elsewhere (for example OpenRouter's live price).
+pub fn picture_summary_with_cost(s: &ToolSettings, prompt: &str, cost: &str) -> String {
+    let shown: String = prompt.chars().take(200).collect();
+    format!(
+        "Make a picture ({cost}, paid) with {} from {}. Your description is sent to the cloud: \u{201c}{shown}\u{201d}",
+        s.image_model, s.image_provider
+    )
 }
 
 /// A picture or PDF a tool hands to the AI.
@@ -596,6 +639,8 @@ impl ToolRunner for BuiltinTools {
                     .await
                     .map_err(|_| "The tool stopped unexpectedly.".to_string())?
             }
+            // Pictures need the connected providers, so the chat service runs them itself (chats.rs).
+            Tool::MakePicture => Err("Pictures are made by the chat service.".into()),
             // Python runs in the screens' sandbox, started by the reply loop (`chats.rs`), never here.
             Tool::RunPython => Err("Python runs in the app's sandbox, not here.".into()),
         }
@@ -1008,6 +1053,7 @@ mod tests {
                 current_time: true,
                 run_python: true,
                 folders: vec![docs.to_string_lossy().into_owned()],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1041,7 +1087,7 @@ mod tests {
         // no write, delete, network or shell tool exists
         let (_d, all) = shared();
         for t in enabled_specs(&all) {
-            assert!(["read_file", "list_folder", "calculator", "current_time", "run_python"]
+            assert!(["read_file", "list_folder", "calculator", "current_time", "run_python", "make_picture"]
                 .contains(&t.name.as_str()));
         }
     }
@@ -1407,5 +1453,41 @@ mod tests {
         let _rx3 = a.ask("c", "k3", "calculator", "Work out", "{}", None);
         a.answer_from("c", "k3", Decision::Once, Some(&secret)).unwrap();
         assert!(a.take_runner("c", "k3").is_none());
+    }
+}
+
+#[cfg(test)]
+mod picture_tool_tests {
+    use super::*;
+
+    fn call(prompt: &str) -> ToolCall {
+        ToolCall { id: "1".into(), name: "make_picture".into(), arguments: json!({"prompt": prompt}).to_string(), thought_signature: None }
+    }
+
+    #[test]
+    fn the_picture_tool_is_off_until_a_picture_model_is_chosen_and_the_card_shows_the_cost() {
+        let mut s = ToolSettings { make_picture: true, ..Default::default() };
+        assert!(enabled_specs(&s).is_empty(), "no picture model chosen: not offered");
+        assert!(prepare(&call("a fox"), &s).is_err());
+        s.image_provider = "gemini".into();
+        s.image_model = "gemini-2.5-flash-image".into();
+        assert_eq!(enabled_specs(&s).iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["make_picture"]);
+        let p = prepare(&call("a fox"), &s).unwrap();
+        assert!(p.summary.contains("about $0.039") && p.summary.contains("paid") && p.summary.contains("cloud"), "{}", p.summary);
+        assert!(prepare(&call("  "), &s).is_err());
+        s.make_picture = false;
+        assert!(enabled_specs(&s).is_empty());
+    }
+
+    /// Every picture is paid, so "Always allow" is refused in core like Python's: the card stays open.
+    #[test]
+    fn always_allow_is_refused_for_pictures() {
+        let a = Approvals::default();
+        let mut rx = a.ask("c", "k", "make_picture", "Make a picture", "{}", None);
+        assert!(a.answer("c", "k", Decision::Always).is_err());
+        assert!(!a.is_always("c", "make_picture"));
+        assert!(rx.try_recv().is_err(), "still waiting");
+        a.answer("c", "k", Decision::Once).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Decision::Once);
     }
 }

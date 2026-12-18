@@ -519,7 +519,39 @@ export interface ToolSettings {
   currentTime: boolean;
   /** Run Python code in a locked box (P42). */
   runPython: boolean;
+  /** P44: lets the AI ask for a picture from a cloud model (paid; every picture asks first and shows its cost). */
+  makePicture: boolean;
+  imageProvider: string;
+  imageModel: string;
   folders: string[];
+}
+
+/** A cloud model that makes pictures (P44). Always paid; the description is sent to that provider. */
+export interface ImageModel {
+  /** The connection (`openai`, `gemini`, `openrouter`). */
+  provider: string;
+  providerLabel: string;
+  model: string;
+  name: string;
+  /** For example "about $0.04". */
+  cost: string;
+  paid: boolean;
+}
+
+/** A file kept with a chat, read for showing or saving. */
+export interface AttachmentData {
+  name: string;
+  mime: string;
+  /** Base64. */
+  data: string;
+}
+
+/** Speaking instead of typing (P43): turned into text on this computer, never sent to the cloud. */
+export interface SpeechStatus {
+  /** False on phones. */
+  available: boolean;
+  modelReady: boolean;
+  modelBytes: number;
 }
 
 export type ConnectSupport = "yes" | "unconfirmed" | "no";

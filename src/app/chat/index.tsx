@@ -3,8 +3,8 @@ import { Link, useNavigate, useParams, useSearchParams, useLocation } from "reac
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
 import { approveHere, forgetApproval, pythonCodeOf } from "../../lib/sandbox/service";
-import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
-import type { Chat, CompareOutcome, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
+import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, makePicture, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import type { Chat, CompareOutcome, ImageModel, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
@@ -24,6 +24,7 @@ import { FindBar } from "./FindBar";
 import { InstructionPicker } from "./InstructionPicker";
 import { MessageList } from "./MessageList";
 import { usePrefs } from "./prefs";
+import { speak, stopSpeaking } from "../../lib/voice/readAloud";
 import { lastSends, useStreamStore, type Stream } from "./streamStore";
 
 const EFFORT: Record<Thinking, string | null> = { off: "none", quick: "low", deep: null };
@@ -77,7 +78,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   // P33: tools are offered only when something is turned on in Settings > Tools (on the PC that runs the AI).
   const toolSettings = useQuery({ queryKey: ["tool-settings"], queryFn: getToolSettings });
   const ts = toolSettings.data;
-  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || ts.runPython || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)));
+  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || ts.runPython || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)) || (ts.makePicture && !!ts.imageModel));
   const toolsOnMap = usePrefs((s) => s.toolsOn);
   const setToolsOn = usePrefs((s) => s.setToolsOn);
   const toolsOn = toolsAvailable && !!toolsOnMap[chatId ?? "new"];
@@ -105,6 +106,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const [compareRefused, setCompareRefused] = useState(false);
   const [comparison, setComparison] = useState<{ models: [ModelRef, ModelRef]; outcome: CompareOutcome | null } | null>(null);
 
+  const [makingPicture, setMakingPicture] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachError, setAttachError] = useState<ShownError | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -127,6 +129,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const engineWaiting = getTransportMode() === "local" && model.provider === "local" && !nothingToChatWith && engine.data !== undefined && !engine.data.installed;
 
   const generating = !!stream && !stream.done;
+
+  // P43: leaving the chat stops anything being read aloud.
+  useEffect(() => () => stopSpeaking(), []);
   const aiStopped = model.provider === "local" && server.data !== undefined && server.data.state !== "running" && server.data.state !== "external" && server.data.state !== "asleep";
 
   // Video needs FFmpeg (a ~100 MB download, Windows). It is offered the first time a video is attached.
@@ -172,6 +177,8 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   }
 
   async function run(parts: IncomingPart[], user: Stream["user"]) {
+    // A new message stops whatever was being read aloud.
+    stopSpeaking();
     let id = chatId;
     lastAction.current = null;
     setStartError(null);
@@ -211,9 +218,30 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       await qc.invalidateQueries({ queryKey: ["chat", id] });
       void qc.invalidateQueries({ queryKey: ["chats"] });
       useStreamStore.getState().finish(id, message.id);
+      // "Read replies aloud automatically" (Settings > Advanced): off unless the person turned it on.
+      if (usePrefs.getState().readAloud) speak(message.id, message.parts.map((p) => (p.kind === "text" ? p.text : "")).join(""));
     } catch (e) {
       if (id) useStreamStore.getState().fail(id, e);
       else setStartError(toShownError(e));
+    }
+  }
+
+  /** "Make a picture": the cost was shown and accepted in the chat box. The picture is added to this chat. */
+  async function makePictureFor(prompt: string, m: ImageModel) {
+    stopSpeaking();
+    setMakingPicture(true);
+    try {
+      let id = chatId;
+      if (!id) {
+        const created = await saveChat({ id: "", title: "New chat", projectId: projectId ?? null, createdAt: "", updatedAt: "", model, messages: [], instructionId: draftInstruction });
+        id = created.id;
+      }
+      await makePicture(id, prompt, m.provider, m.model);
+      await qc.invalidateQueries({ queryKey: ["chat", id] });
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+      if (!chatId) void navigate(`/chat/${id}`, { replace: true });
+    } finally {
+      setMakingPicture(false);
     }
   }
 
@@ -573,6 +601,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       ) : (
         <div ref={logArea} className="flex min-h-0 flex-1 flex-col">
           <MessageList
+            chatId={chatId}
             messages={messages}
             model={model}
             stream={stream}
@@ -583,7 +612,6 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             onSelectBranch={(id) => void showVersion(id)}
             busy={generating}
             focusId={focusId}
-            chatId={chatId}
             onToolAnswer={(callId, decision) => {
               if (!chatId) return;
               // P42: the screen that allows a Python card runs it (a phone runs it on the phone), and only the
@@ -629,6 +657,8 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         blocked={!!loadingModel || nothingToChatWith || engineWaiting}
         onSend={send}
         onStop={() => chatId && void stopGeneration(chatId)}
+        onMakePicture={makePictureFor}
+        makingPicture={makingPicture}
         tools={toolsAvailable ? { on: toolsOn, onChange: (on) => setToolsOn(chatId ?? "new", on) } : undefined}
       />
 

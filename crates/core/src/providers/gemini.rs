@@ -128,6 +128,15 @@ pub fn build_body(messages: &[WireMessage], options: &ChatOptions) -> Value {
 
 #[async_trait]
 impl Provider for Gemini {
+    async fn generate_image(
+        &self,
+        key: &str,
+        model: &str,
+        prompt: &str,
+    ) -> Result<crate::images::GeneratedImage> {
+        crate::images::gemini(&self.client, &self.base, key, model, prompt).await
+    }
+
     async fn list_models(&self, key: &str) -> Result<Vec<CloudModel>> {
         let v = get_json_with(
             &self.client,

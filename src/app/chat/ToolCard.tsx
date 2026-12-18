@@ -100,6 +100,8 @@ export function ToolCard({ summary, name, args, status, result, server, callId, 
   const [open, setOpen] = useState(false);
   const asking = status === "asking" && !!onAnswer;
   const python = name === "run_python";
+  // Code and pictures (paid, each with its own cost) are asked about every time: no "Always allow".
+  const askEveryTime = python || name === "make_picture";
   const code = python ? pythonCodeOf(args) : "";
   const shown = revealHidden(code);
   const outputs = useRunOutputs(python ? chatId : undefined, python ? callId : undefined);
@@ -137,7 +139,7 @@ export function ToolCard({ summary, name, args, status, result, server, callId, 
           <Button variant="primary" onClick={() => onAnswer?.("once")}>
             Allow once
           </Button>
-          {python ? null : (
+          {askEveryTime ? null : (
             <Button variant="secondary" onClick={() => onAnswer?.("always")}>
               Always allow for this chat
             </Button>

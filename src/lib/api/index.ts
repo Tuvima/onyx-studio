@@ -62,7 +62,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
+import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolEvent, ToolSettings, ImageModel, AttachmentData, SpeechStatus, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
 
 export type * from "./types";
 
@@ -155,6 +155,13 @@ const LOCAL_ONLY = new Set([
   "get_trusted_link_sites",
   "add_trusted_link_site",
   "reset_trusted_link_sites",
+  // P43/P44: the microphone, the speech model and saving a picture belong to this device.
+  "get_speech_status",
+  "download_speech_model",
+  "remove_speech_model",
+  "transcribe_audio",
+  "arm_microphone",
+  "save_binary_file",
 ]);
 
 /**
@@ -1375,7 +1382,7 @@ function browserAnswer(chat: Chat, chatId: string): Message {
 
 // ---- P33: tools the AI can use ----
 
-const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, runPython: false, folders: [] };
+const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, runPython: false, makePicture: false, imageProvider: "", imageModel: "", folders: [] };
 
 /**
  * What the AI may use (Settings > Tools). On a phone this is the PC's setting, because tools run there.
@@ -2560,4 +2567,80 @@ export async function saveRouter(enabled: boolean, models: string[]): Promise<Ro
     return browserRouter;
   }
   return invoke<RouterSettings>("save_router", { enabled, models });
+}
+
+
+// ---- P44: pictures from cloud models (paid; the cost is shown first) ----
+
+/** Picture models of the connected cloud providers; empty (so the action is hidden) when none can make pictures. Maps to `list_image_models`. */
+export async function listImageModels(): Promise<ImageModel[]> {
+  if (!isTauri()) return [];
+  try {
+    return await invoke<ImageModel[]>("list_image_models");
+  } catch {
+    return [];
+  }
+}
+
+/** What one picture is expected to cost, for example "about $0.04". Maps to `estimate_image_cost`. */
+export async function estimateImageCost(providerId: string, model: string): Promise<string> {
+  if (!isTauri()) return "about $0.04";
+  return invoke<string>("estimate_image_cost", { providerId, model });
+}
+
+/** Makes a picture from a description and adds it to the chat (paid; sent to the cloud). Maps to `make_picture`. */
+export async function makePicture(chatId: string, prompt: string, providerId: string, model: string): Promise<Message> {
+  if (!isTauri()) throw new Error("Pictures need the Onyx Studio app and a connected cloud provider.");
+  return invoke<Message>("make_picture", { chatId, prompt, providerId, model });
+}
+
+/** A file kept with a chat (a picture), to show or save. Maps to `read_attachment`. */
+export async function readAttachment(chatId: string, file: string): Promise<AttachmentData> {
+  if (!isTauri()) throw new Error("Pictures can only be shown in the Onyx Studio app.");
+  return invoke<AttachmentData>("read_attachment", { chatId, file });
+}
+
+/** Asks where to save a picture and writes it there; returns the saved path, or null when cancelled. Desktop only. */
+export async function saveBinaryFile(fileName: string, data: string): Promise<string | null> {
+  if (!isTauri() || isMobile()) throw new Error("Saving to a folder isn't available here.");
+  return invoke<string | null>("save_binary_file", { fileName, data });
+}
+
+// ---- P43: speaking instead of typing (on this computer; nothing goes to the cloud) ----
+
+const noSpeech: SpeechStatus = { available: false, modelReady: false, modelBytes: 0 };
+
+/** Whether this computer can turn speech into text, and whether the speech model is downloaded. Maps to `get_speech_status`. */
+export async function getSpeechStatus(): Promise<SpeechStatus> {
+  if (!isTauri() || isMobile()) return noSpeech;
+  try {
+    return await invoke<SpeechStatus>("get_speech_status");
+  } catch {
+    return noSpeech;
+  }
+}
+
+/** Downloads the speech model (about 150 MB, from Hugging Face, checked by SHA-256). Progress arrives through `onProgress` with job `speech`. Maps to `download_speech_model`. */
+export async function downloadSpeechModel(): Promise<SpeechStatus> {
+  return invoke<SpeechStatus>("download_speech_model");
+}
+
+/** Deletes the speech model. Maps to `remove_speech_model`. */
+export async function removeSpeechModel(): Promise<SpeechStatus> {
+  return invoke<SpeechStatus>("remove_speech_model");
+}
+
+/** Turns a recording (16 kHz mono 16-bit samples, base64) into text on this computer. Maps to `transcribe_audio`. */
+/** Tells this computer the microphone button was pressed (Linux allows the next microphone request only then). */
+export async function armMicrophone(): Promise<void> {
+  if (!isTauri() || isMobile()) return;
+  try {
+    await invoke<void>("arm_microphone");
+  } catch {
+    // An older app without the command: the system decides on its own.
+  }
+}
+
+export async function transcribeAudio(pcm: string, language?: string): Promise<string> {
+  return invoke<string>("transcribe_audio", { pcm, language: language ?? null });
 }

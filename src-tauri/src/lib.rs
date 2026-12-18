@@ -5,6 +5,8 @@
 
 mod commands;
 mod events;
+#[cfg(not(client_only))]
+mod mic;
 #[cfg(client_only)]
 mod mobile;
 mod sandbox_scheme;
@@ -116,6 +118,11 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .setup(move |app| {
+            // P43: Linux's web view denies the microphone unless the app answers; allow it only for the button.
+            #[cfg(target_os = "linux")]
+            if let Some(w) = app.get_webview_window("main") {
+                mic::install(&w);
+            }
             let hidden = std::env::args().any(|a| a == "--hidden") || server_args.server;
             let handle = app.handle().clone();
             let locations = default_locations()?;
@@ -411,6 +418,16 @@ pub fn run() {
             commands::connect_provider,
             commands::disconnect_provider,
             commands::list_cloud_models,
+            commands::list_image_models,
+            commands::estimate_image_cost,
+            commands::make_picture,
+            commands::read_attachment,
+            commands::save_binary_file,
+            commands::get_speech_status,
+            commands::download_speech_model,
+            commands::remove_speech_model,
+            commands::transcribe_audio,
+            commands::arm_microphone,
             commands::get_role,
             commands::set_role,
             commands::get_sharing,

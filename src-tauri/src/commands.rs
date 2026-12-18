@@ -1199,7 +1199,7 @@ pub async fn dispatch(
                 .send_message(
                     &arg::<String>(&args, "chatId")?,
                     arg(&args, "parts")?,
-                    options.unwrap_or_default(),
+                    remote::options_for(&dir, caller, options.unwrap_or_default())?,
                     crate::events::chat_emitter(app.clone()),
                 )
                 .await?)
@@ -1222,7 +1222,7 @@ pub async fn dispatch(
                     &arg::<String>(&args, "chatId")?,
                     &arg::<String>(&args, "messageId")?,
                     &arg::<String>(&args, "text")?,
-                    options.unwrap_or_default(),
+                    remote::options_for(&dir, caller, options.unwrap_or_default())?,
                     crate::events::chat_emitter(app.clone()),
                 )
                 .await?)
@@ -1237,7 +1237,7 @@ pub async fn dispatch(
                 .regenerate(
                     &arg::<String>(&args, "chatId")?,
                     &arg::<String>(&args, "messageId")?,
-                    options.unwrap_or_default(),
+                    remote::options_for(&dir, caller, options.unwrap_or_default())?,
                     crate::events::chat_emitter(app.clone()),
                 )
                 .await?)
@@ -1271,11 +1271,17 @@ pub async fn dispatch(
         // P33: a paired phone answers the approval card for a tool call that runs on this PC. It can read the
         // tool settings but never change them (folders are chosen only on this PC).
         "answer_tool_call" => {
+            let (chat_id, call_id) = (arg::<String>(&args, "chatId")?, arg::<String>(&args, "callId")?);
+            let decision: onyx_core::tools::Decision = arg(&args, "decision")?;
+            // P44: a picture is paid with the owner's keys; a device without "use my cloud models" can't allow one.
+            if let Some(card) = services.chats.pending_tool_calls(&chat_id).into_iter().find(|c| c.call_id == call_id) {
+                remote::check_card_answer(&dir, caller, &card.name, decision)?;
+            }
             // `runner`: the secret of the screen that will run Python if this is "Allow once" on a Python card.
             services.chats.answer_tool_call_from(
-                &arg::<String>(&args, "chatId")?,
-                &arg::<String>(&args, "callId")?,
-                arg(&args, "decision")?,
+                &chat_id,
+                &call_id,
+                decision,
                 arg::<Option<String>>(&args, "runner")?.as_deref(),
             )?;
             Ok(Value::Null)
@@ -1323,7 +1329,7 @@ pub async fn dispatch(
                     &arg::<String>(&args, "chatId")?,
                     arg(&args, "parts")?,
                     other,
-                    options.unwrap_or_default(),
+                    remote::options_for(&dir, caller, options.unwrap_or_default())?,
                     crate::events::chat_emitter(app.clone()),
                 )
                 .await?)
@@ -1333,6 +1339,36 @@ pub async fn dispatch(
             caller,
             services.providers.list_providers()?,
         )?),
+        // P44: pictures from cloud models. Paid, so a paired device needs the owner's "use my cloud models" switch.
+        "read_attachment" => out(chats::read_attachment(
+            &dir,
+            &arg::<String>(&args, "chatId")?,
+            &arg::<String>(&args, "file")?,
+        )?),
+        "list_image_models" => out(remote::cloud_list_for(
+            &dir,
+            caller,
+            services.providers.list_image_models()?,
+        )?),
+        "estimate_image_cost" => {
+            remote::check_cloud(&dir, caller)?;
+            out(services
+                .providers
+                .estimate_image(&arg::<String>(&args, "providerId")?, &arg::<String>(&args, "model")?)
+                .await?)
+        }
+        "make_picture" => {
+            remote::check_cloud(&dir, caller)?;
+            out(services
+                .chats
+                .make_picture(
+                    &arg::<String>(&args, "chatId")?,
+                    &arg::<String>(&args, "prompt")?,
+                    &arg::<String>(&args, "providerId")?,
+                    &arg::<String>(&args, "model")?,
+                )
+                .await?)
+        }
         "list_cloud_models" => {
             if !remote::cloud_allowed_for(&dir, caller)? {
                 return out(Vec::<CloudModel>::new());
@@ -1943,6 +1979,118 @@ pub async fn list_cloud_models(
     provider_id: String,
 ) -> Result<Vec<CloudModel>, ApiError> {
     Ok(services.providers.list_cloud_models(&provider_id).await?)
+}
+
+// ---- P44: pictures from cloud models (paid; the screen shows the cost first) ----
+
+/// One file of a chat (a picture a cloud model made), to show or save.
+#[tauri::command]
+pub fn read_attachment(chat_id: String, file: String) -> Result<onyx_core::chats::AttachmentData, ApiError> {
+    Ok(chats::read_attachment(&app_dir()?, &chat_id, &file)?)
+}
+
+#[cfg(not(client_only))]
+/// Asks where to save a picture and writes it there (`data` is base64); returns the saved path, or null when
+/// cancelled. Phones share the picture with the system share sheet from the screen instead.
+#[tauri::command]
+pub async fn save_binary_file(app: AppHandle, file_name: String, data: String) -> Result<Option<String>, ApiError> {
+    use base64::Engine;
+    use tauri_plugin_dialog::DialogExt;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| OnyxError::Invalid("That picture couldn't be read.".into()))?;
+    let name = chats::safe_name(&file_name);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_file_name(name).save_file(move |path| {
+        let _ = tx.send(path.and_then(|p| p.into_path().ok()));
+    });
+    let Some(path) = rx.await.unwrap_or(None) else {
+        return Ok(None);
+    };
+    std::fs::write(&path, bytes).map_err(OnyxError::from)?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// The picture models of the connected cloud providers. Empty when none can make pictures.
+#[tauri::command]
+pub fn list_image_models(
+    services: State<'_, Services>,
+) -> Result<Vec<onyx_core::images::ImageModel>, ApiError> {
+    Ok(services.providers.list_image_models()?)
+}
+
+/// What one picture is expected to cost ("about $0.04"), shown before anything is made.
+#[tauri::command]
+pub async fn estimate_image_cost(
+    services: State<'_, Services>,
+    provider_id: String,
+    model: String,
+) -> Result<String, ApiError> {
+    Ok(services.providers.estimate_image(&provider_id, &model).await?)
+}
+
+/// Makes a picture from a description (paid, sent to the cloud provider) and adds it to the chat.
+#[tauri::command]
+pub async fn make_picture(
+    services: State<'_, Services>,
+    chat_id: String,
+    prompt: String,
+    provider_id: String,
+    model: String,
+) -> Result<Message, ApiError> {
+    Ok(services
+        .chats
+        .make_picture(&chat_id, &prompt, &provider_id, &model)
+        .await?)
+}
+
+// ---- P43: speaking instead of typing. Speech is turned into text on this computer; nothing goes to the cloud. ----
+
+#[cfg(not(client_only))]
+/// Whether speech can be turned into text here, and whether the speech model is downloaded.
+#[tauri::command]
+pub fn get_speech_status() -> Result<onyx_core::speech::SpeechStatus, ApiError> {
+    Ok(onyx_core::speech::status(&app_dir()?))
+}
+
+#[cfg(not(client_only))]
+/// Downloads the speech model (about 150 MB) from Hugging Face, checked by its SHA-256. Progress arrives as
+/// `onyx://progress` with job `speech`.
+#[tauri::command]
+pub async fn download_speech_model(app: AppHandle) -> Result<onyx_core::speech::SpeechStatus, ApiError> {
+    let dir = app_dir()?;
+    let emit = progress_emitter(app);
+    onyx_core::speech::download_model(&dir, &emit).await?;
+    Ok(onyx_core::speech::status(&dir))
+}
+
+#[cfg(not(client_only))]
+/// Deletes the speech model to free the space.
+#[tauri::command]
+pub fn remove_speech_model() -> Result<onyx_core::speech::SpeechStatus, ApiError> {
+    let dir = app_dir()?;
+    onyx_core::speech::remove_model(&dir)?;
+    Ok(onyx_core::speech::status(&dir))
+}
+
+#[cfg(not(client_only))]
+/// The microphone button was pressed: on Linux, the next microphone request in the next few seconds is allowed
+/// (see `mic.rs`). Elsewhere the system asks the person itself, so this does nothing there.
+#[tauri::command]
+pub fn arm_microphone() {
+    crate::mic::arm();
+}
+
+#[cfg(not(client_only))]
+/// Turns a recording into text on this computer. `pcm` is 16 kHz mono 16-bit samples, base64. The text is only
+/// returned: the screen puts it in the message box and never sends it by itself.
+#[tauri::command]
+pub async fn transcribe_audio(pcm: String, language: Option<String>) -> Result<String, ApiError> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(pcm.trim())
+        .map_err(|_| OnyxError::Invalid("The recording wasn't valid.".into()))?;
+    Ok(onyx_core::speech::transcribe(&app_dir()?, bytes, language).await?)
 }
 
 // ----- host and client -----
