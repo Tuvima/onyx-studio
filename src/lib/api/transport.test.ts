@@ -46,6 +46,16 @@ describe("client transport switch", () => {
     expect(invokeMock).toHaveBeenCalledWith("get_paired_host", undefined);
   });
 
+  it("keeps the trusted link sites on this device when it is a client", async () => {
+    setTransportMode("remote");
+    invokeMock.mockResolvedValue(["huggingface.co"]);
+    const { loadTrustedSites, trustSite, clearTrustedSites } = await import("./index");
+    await loadTrustedSites();
+    await trustSite("huggingface.co");
+    await clearTrustedSites();
+    expect(invokeMock.mock.calls.map((c) => c[0])).toEqual(["get_trusted_link_sites", "add_trusted_link_site", "reset_trusted_link_sites"]);
+  });
+
   it("pairs from a scanned code on this device, never through a host", async () => {
     setTransportMode("remote");
     invokeMock.mockResolvedValue({ address: "10.0.0.2:47600", fingerprint: "ab", hostName: "PC", deviceName: "Phone" });

@@ -1,5 +1,5 @@
-import { useCallback, useState, type ReactNode } from "react";
-import { getTrustedSites, openExternalUrl, trustSite } from "../lib/api";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { getTrustedSites, loadTrustedSites, openExternalUrl, trustSite } from "../lib/api";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { decideLink } from "./links";
@@ -18,6 +18,10 @@ export function useLinkPrompt(): { openLink: (url: string) => void; dialog: Reac
   const [pending, setPending] = useState<Pending | null>(null);
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The saved "Don't ask again" sites come from the app's settings; read them once when the screen starts.
+  useEffect(() => {
+    void loadTrustedSites().catch(() => undefined);
+  }, []);
 
   const open = useCallback(async (url: string) => {
     try {
@@ -57,7 +61,7 @@ export function useLinkPrompt(): { openLink: (url: string) => void; dialog: Reac
           <Button
             variant="primary"
             onClick={() => {
-              if (remember) trustSite(pending.host);
+              if (remember) void trustSite(pending.host).catch(() => undefined);
               void open(pending.url);
             }}
           >

@@ -57,6 +57,9 @@ pub fn validate_submitter(name: &str) -> Result<String> {
     if name.chars().any(|c| c.is_whitespace()) {
         return bad("Use one name with no spaces, for example MyName or my-name.");
     }
+    if name.starts_with('-') {
+        return bad("Start the name with a letter or number, not a dash.");
+    }
     if name.chars().any(|c| c.is_control()) {
         return bad("That name has characters that can't be shown.");
     }
@@ -130,8 +133,12 @@ pub enum BenchOutcome {
     Refused { message: String },
 }
 
-/// Reads the row the bench wrote under `<dir>/runs/<model>/<id>.json` (the newest file).
-pub fn read_written_row(community_dir: &Path) -> Result<BenchEntry> {
+/// Reads the row the bench wrote under `<dir>/runs/<model>/<id>.json` (the newest file). Only files changed at or
+/// after `started` count, so an older result left in the folder is never offered as the new one.
+pub fn read_written_row(
+    community_dir: &Path,
+    started: std::time::SystemTime,
+) -> Result<BenchEntry> {
     let runs = community_dir.join("runs");
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
     for model_dir in std::fs::read_dir(&runs)?.flatten() {
@@ -147,6 +154,9 @@ pub fn read_written_row(community_dir: &Path) -> Result<BenchEntry> {
                 .metadata()
                 .and_then(|m| m.modified())
                 .unwrap_or(std::time::UNIX_EPOCH);
+            if t < started {
+                continue;
+            }
             if newest.as_ref().is_none_or(|(n, _)| t > *n) {
                 newest = Some((t, p));
             }
@@ -386,9 +396,11 @@ pub fn build_share(entry: &BenchEntry, notes: &str) -> Result<BenchShare> {
     let contents = entry_file_contents(&entry.row, &notes);
     let file_name = format!("{id}.json");
     let dir = format!("{RUNS_PATH}/{slug}");
+    // The folder name goes into the link's path, so it is encoded too (a space, `%` or `&` must not change the link).
+    let dir_in_url = format!("{RUNS_PATH}/{}", url_encode(&slug));
     Ok(BenchShare {
         new_file_url: format!(
-            "https://github.com/{COMMUNITY_REPO}/new/{COMMUNITY_BRANCH}/{dir}?filename={}&value={}",
+            "https://github.com/{COMMUNITY_REPO}/new/{COMMUNITY_BRANCH}/{dir_in_url}?filename={}&value={}",
             url_encode(&file_name),
             url_encode(&contents)
         ),
@@ -456,30 +468,40 @@ pub async fn run_bench(
         cmd.env(k, v);
     }
     no_window(&mut cmd);
+    // Taken just before the run: any result file older than this is left over from an earlier run.
+    // (A little slack covers file systems that store coarse modification times.)
+    let started = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
     let mut child = cmd
         .spawn()
         .map_err(|e| OnyxError::Tool(format!("Basalt's speed test could not start ({e})")))?;
-    let mut out = child.stdout.take().map(BufReader::new);
-    let mut err = child.stderr.take().map(BufReader::new);
+    // `next_line` is cancel safe: if the other branch of the select wins, no half-read line is lost.
+    let mut out = child.stdout.take().map(|s| BufReader::new(s).lines());
+    let mut err = child.stderr.take().map(|s| BufReader::new(s).lines());
     let (mut out_text, mut err_text) = (String::new(), String::new());
     let (mut out_done, mut err_done) = (out.is_none(), err.is_none());
     while !(out_done && err_done) {
-        let (mut o, mut e) = (String::new(), String::new());
         tokio::select! {
             _ = cancel.cancelled() => {
                 let _ = child.kill().await;
                 return Err(OnyxError::Cancelled);
             }
-            n = async { out.as_mut().unwrap().read_line(&mut o).await }, if !out_done => {
-                if n.unwrap_or(0) == 0 { out_done = true } else { out_text.push_str(&o) }
+            n = async { out.as_mut().unwrap().next_line().await }, if !out_done => {
+                match n {
+                    Ok(Some(line)) => { out_text.push_str(&line); out_text.push('\n'); }
+                    _ => out_done = true,
+                }
             }
-            n = async { err.as_mut().unwrap().read_line(&mut e).await }, if !err_done => {
-                if n.unwrap_or(0) == 0 { err_done = true } else {
-                    err_text.push_str(&e);
-                    let line = e.trim();
-                    if !line.is_empty() {
-                        progress(Progress::new("bench", "running", 0, 0, line));
+            n = async { err.as_mut().unwrap().next_line().await }, if !err_done => {
+                match n {
+                    Ok(Some(line)) => {
+                        err_text.push_str(&line);
+                        err_text.push('\n');
+                        let line = line.trim();
+                        if !line.is_empty() {
+                            progress(Progress::new("bench", "running", 0, 0, line));
+                        }
                     }
+                    _ => err_done = true,
                 }
             }
         }
@@ -490,7 +512,7 @@ pub async fn run_bench(
             message: refusal_text(&out_text, &err_text),
         });
     }
-    match read_written_row(community_dir) {
+    match read_written_row(community_dir, started) {
         Ok(entry) => Ok(BenchOutcome::Done { entry }),
         // The bench exited cleanly but printed no row (it refuses with a message and a non-zero status, but
         // be safe): show its words.
@@ -624,6 +646,45 @@ mod tests {
         bad.model = "../x".into();
         assert!(build_share(&bad, "").is_err());
         assert!(build_share(&entry, &"n".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn the_share_link_encodes_the_folder_and_file_name() {
+        let mut entry = entry_from_row(row(), "abf32eb6b9ba").unwrap();
+        entry.model = "My Model 100%&x".into();
+        let share = build_share(&entry, "").unwrap();
+        assert!(
+            share
+                .new_file_url
+                .contains("/runs/my%20model%20100%25%26x?filename=abf32eb6b9ba.json&value="),
+            "{}",
+            share.new_file_url
+        );
+        // Only the real separators remain unencoded in the part before the contents.
+        let before_value = share.new_file_url.split("&value=").next().unwrap();
+        assert_eq!(before_value.matches('&').count(), 0, "{before_value}");
+        assert!(!before_value.contains(' '));
+    }
+
+    #[test]
+    fn a_name_starting_with_a_dash_is_refused() {
+        assert!(validate_submitter("-rf").is_err());
+        assert!(validate_submitter("--help").is_err());
+        assert!(validate_submitter("my-name").is_ok());
+    }
+
+    #[test]
+    fn an_old_result_is_not_offered_as_the_new_one() {
+        let comm = tempfile::tempdir().unwrap();
+        let d = comm.path().join("runs/qwen3.8-flash-next");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("abf32eb6b9ba.json"), ROW).unwrap();
+        // A run that started after the file was written does not see it.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        assert!(read_written_row(comm.path(), later).is_err());
+        // A run that started before the file was written does.
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        assert!(read_written_row(comm.path(), earlier).is_ok());
     }
 
     #[test]

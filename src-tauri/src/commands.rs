@@ -877,6 +877,27 @@ pub fn get_settings() -> Result<Settings, ApiError> {
     Ok(autoconfig::load_settings(&current_locations()?.app)?)
 }
 
+/// The sites whose links open without asking (phones open links too, so this is not host-only).
+#[tauri::command]
+pub fn get_trusted_link_sites() -> Result<Vec<String>, ApiError> {
+    Ok(onyx_core::autoconfig::get_trusted_link_sites(&app_dir()?)?)
+}
+
+/// Stops asking before opening links to this site.
+#[tauri::command]
+pub fn add_trusted_link_site(host: String) -> Result<Vec<String>, ApiError> {
+    Ok(onyx_core::autoconfig::add_trusted_link_site(
+        &app_dir()?,
+        &host,
+    )?)
+}
+
+/// Asks again for every site.
+#[tauri::command]
+pub fn reset_trusted_link_sites() -> Result<(), ApiError> {
+    Ok(onyx_core::autoconfig::reset_trusted_link_sites(&app_dir()?)?)
+}
+
 #[cfg(not(client_only))]
 /// Saves the settings.
 #[tauri::command]

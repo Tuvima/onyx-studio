@@ -69,6 +69,10 @@ pub struct Settings {
     /// Overrides in Basalt's own names (only keys the config schema knows). They win over the automatic values.
     pub advanced: BTreeMap<String, Value>,
     pub presets: Vec<Preset>,
+    /// Sites the person chose "Don't ask again" for before a link opens in their browser (host names only).
+    /// Changed only through [`add_trusted_link_site`] and [`reset_trusted_link_sites`]; saving the settings
+    /// screen never overwrites it.
+    pub trusted_link_sites: Vec<String>,
 }
 
 /// The model being served.
@@ -134,7 +138,47 @@ pub fn save_settings(app_dir: &Path, settings: &Settings) -> Result<()> {
         validate_advanced(&p.advanced)?;
     }
     validate_presets(&settings.presets)?;
-    save_json(&settings_file(app_dir), settings)
+    // The trusted-sites list has its own commands; a screen holding an older copy must not undo them.
+    let mut to_save = settings.clone();
+    // A damaged settings file must not block the save that repairs it, so a failed read keeps no sites.
+    to_save.trusted_link_sites = load_settings(app_dir)
+        .map(|s| s.trusted_link_sites)
+        .unwrap_or_default();
+    save_json(&settings_file(app_dir), &to_save)
+}
+
+/// The sites that open without the "Open this page in your browser?" question.
+pub fn get_trusted_link_sites(app_dir: &Path) -> Result<Vec<String>> {
+    Ok(load_settings(app_dir)?.trusted_link_sites)
+}
+
+/// Stops asking before opening links to `host`. Returns the new list.
+pub fn add_trusted_link_site(app_dir: &Path, host: &str) -> Result<Vec<String>> {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty()
+        || host.len() > 253
+        || host.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@' | '?' | '#')
+        })
+    {
+        return Err(OnyxError::Invalid("That isn't a web site name.".into()));
+    }
+    let mut s = load_settings(app_dir)?;
+    if !s.trusted_link_sites.contains(&host) {
+        s.trusted_link_sites.push(host);
+        save_json(&settings_file(app_dir), &s)?;
+    }
+    Ok(s.trusted_link_sites)
+}
+
+/// Asks again for every site.
+pub fn reset_trusted_link_sites(app_dir: &Path) -> Result<()> {
+    let mut s = load_settings(app_dir)?;
+    if !s.trusted_link_sites.is_empty() {
+        s.trusted_link_sites.clear();
+        save_json(&settings_file(app_dir), &s)?;
+    }
+    Ok(())
 }
 
 /// Names of the presets that ship with Onyx Studio. They can't be reused or deleted.
@@ -539,6 +583,30 @@ pub async fn generate_config(req: &ConfigRequest<'_>) -> Result<(Value, Fit)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trusted_link_sites_can_be_added_and_reset_and_survive_a_stale_settings_save() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(get_trusted_link_sites(dir.path()).unwrap().is_empty());
+        let stale = load_settings(dir.path()).unwrap();
+        add_trusted_link_site(dir.path(), " HuggingFace.co ").unwrap();
+        add_trusted_link_site(dir.path(), "huggingface.co").unwrap();
+        assert_eq!(
+            get_trusted_link_sites(dir.path()).unwrap(),
+            vec!["huggingface.co"]
+        );
+        assert!(add_trusted_link_site(dir.path(), "a b").is_err());
+        assert!(add_trusted_link_site(dir.path(), "").is_err());
+        assert!(add_trusted_link_site(dir.path(), "evil.com/x").is_err());
+        // The settings screen saving an older copy does not undo the list.
+        save_settings(dir.path(), &stale).unwrap();
+        assert_eq!(
+            get_trusted_link_sites(dir.path()).unwrap(),
+            vec!["huggingface.co"]
+        );
+        reset_trusted_link_sites(dir.path()).unwrap();
+        assert!(get_trusted_link_sites(dir.path()).unwrap().is_empty());
+    }
+
     use super::*;
     use crate::hardware::*;
     use crate::plan::parse_plan;

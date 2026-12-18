@@ -80,6 +80,9 @@ pub fn run() {
             commands::remote_call,
             commands::remote_events,
             commands::open_external_url,
+            commands::get_trusted_link_sites,
+            commands::add_trusted_link_site,
+            commands::reset_trusted_link_sites,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Onyx Studio");
@@ -163,5 +166,12 @@ mod tests {
         assert!(list.contains("remote_call"));
         // Links open in the phone's own browser, after the "Open this page?" question.
         assert!(list.contains("open_external_url"));
+        for c in [
+            "get_trusted_link_sites",
+            "add_trusted_link_site",
+            "reset_trusted_link_sites",
+        ] {
+            assert!(list.contains(c), "{c}");
+        }
     }
 }
