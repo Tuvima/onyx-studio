@@ -155,6 +155,28 @@ mod tests {
             "save_answer_format",
             "get_connect_info",
             "write_connect_config",
+            // P37/P39: finding, updating and tidying models, and choosing which ones stay ready, happen on the
+            // PC that holds them. A phone only reads which models are ready (through `remote_call`).
+            "search_hf_models",
+            "get_community_warning",
+            "accept_community_warning",
+            "get_model_updates",
+            "check_model_updates",
+            "update_model",
+            "list_cleanup",
+            "remove_cleanup",
+            "get_router",
+            "save_router",
+            // P38: graphics cards, several requests at once and Auto-tune change the PC that runs the AI.
+            "get_more_speed_info",
+            "preview_gpu_modes",
+            "preview_max_running",
+            "start_autotune",
+            "cancel_autotune",
+            "get_autotune_state",
+            "keep_autotune",
+            "discard_autotune",
+            "undo_autotune",
         ] {
             assert!(
                 !list.contains(host_only),

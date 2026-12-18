@@ -2,11 +2,12 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, MoreHorizontal, Pause } from "lucide-react";
 import { getHfDetails, getPackFits, isMobile } from "../../lib/api";
-import type { DriveInfo, FitBadge, HardwareReport, PackFit } from "../../lib/api";
+import type { DownloadItem, DriveInfo, FitBadge, HardwareReport, ModelUpdate, PackFit } from "../../lib/api";
 import { Badge, Button, Menu, Progress, SafeMarkdown, cx, downloadDetails, formatBytes, useLinkPrompt } from "../../components";
 import { AbilityChip } from "./AbilityChip";
 import { FIT_LABELS, SOURCE_LABELS, chipAbilities } from "./modelRows";
 import type { ModelRow } from "./modelRows";
+import { COMMUNITY_LABEL } from "./HfSearch";
 
 const HF = "https://huggingface.co";
 
@@ -128,10 +129,46 @@ export interface DetailProps {
   onOpenFolder: () => void;
   /** Present below 900 px, where the detail is its own view. */
   onBack?: () => void;
+  /** P37: the download of this model's newer version, when one is running. */
+  updateDownload?: DownloadItem | null;
+  onUpdate?: () => void;
+}
+
+/** P37: "A new version of this model is out · Update", and what the update is doing. */
+export function UpdateNotice({ name, update, download, busy, onUpdate }: { name: string; update: ModelUpdate; download: DownloadItem | null | undefined; busy: boolean; onUpdate?: () => void }) {
+  const downloading = update.status === "downloading" && download && download.state !== "done";
+  const percent = download && download.totalSize > 0 ? Math.min(100, Math.floor((download.doneBytes / download.totalSize) * 100)) : null;
+  return (
+    <section aria-label="A new version is out" className="flex flex-col gap-2 rounded-xl border border-ember-500 bg-stone-900 p-4">
+      <h3 className="m-0 text-base font-semibold text-stone-50">A new version of this model is out</h3>
+      <p className="m-0 text-[13px] text-text-secondary">
+        The version on Hugging Face has changed since you downloaded {name}. Updating downloads the new one beside your current copy. Your current copy keeps working, and it is only replaced once the new one is checked and has started once.
+      </p>
+      {downloading ? (
+        <div className="flex flex-col gap-1.5">
+          <Progress value={percent} label={`Downloading the new version of ${name}`} />
+          <span className="text-[13px] text-stone-200">{downloadDetails(download)}</span>
+        </div>
+      ) : update.status === "testing" ? (
+        <span role="status" className="text-[13px] text-stone-200">The new version is downloaded and checked. Making sure it starts…</span>
+      ) : update.status === "downloading" ? (
+        <span role="status" className="text-[13px] text-stone-200">Finishing the update…</span>
+      ) : (
+        <>
+          {update.message ? <span role="status" className={cx("text-[13px]", update.status === "failed" ? "text-error" : "text-text-secondary")}>{update.message}</span> : null}
+          <div>
+            <Button variant="primary" disabled={busy || !onUpdate} aria-label={`Update ${name}`} onClick={onUpdate}>
+              {update.status === "failed" ? "Try the update again" : `Update · ${formatBytes(update.newPack.totalSize)}`}
+            </Button>
+          </div>
+        </>
+      )}
+    </section>
+  );
 }
 
 /** The right-hand pane: this PC, the model, the download card, what it can do, technical details. */
-export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack }: DetailProps) {
+export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate }: DetailProps) {
   const [tech, setTech] = useState(false);
   const [showCard, setShowCard] = useState(false);
   const { openLink, dialog: linkDialog } = useLinkPrompt();
@@ -148,6 +185,8 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
   const chips = chipAbilities(r.abilities, info?.abilities);
   const downloading = r.state === "downloading" || r.state === "paused";
   const dl = r.download;
+  // A community file with no published checksum can't be verified, so it isn't offered.
+  const noChecksum = r.source === "community" && !!pack && pack.parts.some((f) => !f.sha256);
 
   return (
     <article aria-label={r.name} className="flex min-w-0 flex-col gap-5 p-5 md:p-7">
@@ -190,6 +229,25 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
             </li>
           ) : null}
         </ul>
+      ) : null}
+
+      {r.update ? <UpdateNotice name={r.name} update={r.update} download={updateDownload} busy={busy} onUpdate={onUpdate} /> : null}
+
+      {r.source === "community" ? (
+        <section aria-label="Community upload" className="flex flex-col gap-1.5 rounded-xl border border-stone-700 bg-stone-900 p-4">
+          <span className="flex flex-wrap items-center gap-2">
+            <Badge tone="warn">Community</Badge>
+            <span className="font-semibold text-stone-50">{COMMUNITY_LABEL}</span>
+          </span>
+          <span className="text-[13px] text-text-secondary">Uploaded by {r.maker}. Onyx Studio can&apos;t tell you what this model does or whether its maker can be trusted.</span>
+          {pack ? (
+            noChecksum ? (
+              <span role="status" className="text-[13px] text-error">Hugging Face doesn&apos;t list a checksum for this file, so Onyx Studio can&apos;t check it and won&apos;t download it.</span>
+            ) : (
+              <span className="text-[13px] text-text-secondary">Downloads are still checked: Onyx Studio verifies each file&apos;s size and the SHA-256 checksum Hugging Face lists for it.</span>
+            )
+          ) : null}
+        </section>
       ) : null}
 
       <section aria-label="Download" className="flex flex-col gap-3.5 rounded-xl border border-stone-850 bg-stone-900 p-4">
@@ -260,7 +318,7 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
           </div>
         ) : (
           <div>
-            <Button variant="primary" size="lg" disabled={busy || !pack} aria-label={`Download ${r.name}`} onClick={onDownload}>
+            <Button variant="primary" size="lg" disabled={busy || !pack || noChecksum} aria-label={`Download ${r.name}`} onClick={onDownload}>
               {pack ? `Download ${formatBytes(pack.totalSize)}` : "Download"}
             </Button>
           </div>

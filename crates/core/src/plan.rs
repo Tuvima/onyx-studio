@@ -141,6 +141,9 @@ pub struct Plan {
     /// The plan was made with `--mmap-experts` (experts read from the drive instead of copied to RAM).
     #[serde(default)]
     pub mmap_experts: bool,
+    /// Basalt's own name for the model's engine (`arch` in the plan), for example `qwen4exp`.
+    #[serde(default)]
+    pub arch: String,
 }
 
 /// Basalt's own verdict words.
@@ -154,6 +157,8 @@ pub enum Verdict {
 
 #[derive(Debug, Deserialize, Default)]
 struct RawPlan {
+    #[serde(default)]
+    arch: String,
     #[serde(default)]
     error: String,
     #[serde(default)]
@@ -271,6 +276,7 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         warning: raw.warning,
         split,
         mmap_experts: false,
+        arch: raw.arch,
     })
 }
 
@@ -379,6 +385,22 @@ pub async fn run_plan(
     mmap_experts: bool,
     env: &[(String, String)],
 ) -> Result<Plan> {
+    run_plan_with(basalt_dir, model_path, kv, ctx, gpu, mmap_experts, &[], env).await
+}
+
+/// [`run_plan`] with more of Basalt's own options after `--gpu-plan` (for example `--gpu-mode peer` or
+/// `--max-running 4`), so the plan answers for the choice that would really start.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_plan_with(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    mmap_experts: bool,
+    extra: &[String],
+    env: &[(String, String)],
+) -> Result<Plan> {
     let exe = basalt_dir.join("bin").join(basalt_exe());
     if !exe.is_file() {
         return Err(OnyxError::Tool("Basalt is not installed yet".into()));
@@ -402,13 +424,14 @@ pub async fn run_plan(
         } else {
             &[][..]
         })
+        .args(extra)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     for (k, v) in env {
         cmd.env(k, v);
     }
     no_window(&mut cmd);
-    let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
+    let out = tokio::time::timeout(Duration::from_secs(90), crate::proc::output(&mut cmd))
         .await
         .map_err(|_| OnyxError::Tool("Basalt took too long to check this model.".into()))?
         .map_err(|e| OnyxError::Tool(format!("Basalt could not start ({e})")))?;
@@ -441,14 +464,29 @@ pub async fn run_plan_auto(
     user_choice: Option<bool>,
     env: &[(String, String)],
 ) -> Result<Plan> {
+    run_plan_auto_with(basalt_dir, model_path, kv, ctx, gpu, user_choice, &[], env).await
+}
+
+/// [`run_plan_auto`] with more of Basalt's own options (see [`run_plan_with`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_plan_auto_with(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    user_choice: Option<bool>,
+    extra: &[String],
+    env: &[(String, String)],
+) -> Result<Plan> {
     if user_choice == Some(true) {
-        return run_plan(basalt_dir, model_path, kv, ctx, gpu, true, env).await;
+        return run_plan_with(basalt_dir, model_path, kv, ctx, gpu, true, extra, env).await;
     }
-    let first = run_plan(basalt_dir, model_path, kv, ctx, gpu, false, env).await?;
+    let first = run_plan_with(basalt_dir, model_path, kv, ctx, gpu, false, extra, env).await?;
     if !needs_mmap_retry(&first, user_choice) {
         return Ok(first);
     }
-    match run_plan(basalt_dir, model_path, kv, ctx, gpu, true, env).await {
+    match run_plan_with(basalt_dir, model_path, kv, ctx, gpu, true, extra, env).await {
         Ok(second) if second.verdict != Verdict::No => Ok(second),
         _ => Ok(first),
     }
@@ -457,6 +495,271 @@ pub async fn run_plan_auto(
 /// Whether a plan that says "won't run" is worth trying again with experts read from the drive.
 pub fn needs_mmap_retry(plan: &Plan, user_choice: Option<bool>) -> bool {
     plan.verdict == Verdict::No && user_choice != Some(false)
+}
+
+// ---------- P38: using several graphics cards, and several requests at once ----------
+
+/// Where plans come from, so the previews below can be tested without Basalt.
+#[async_trait::async_trait]
+pub trait PlanSource: Send + Sync {
+    /// Basalt's memory plan for graphics cards `gpu` (its `--gpu` value) plus `extra` options after `--gpu-plan`.
+    async fn plan(&self, gpu: &str, extra: &[String]) -> Result<Plan>;
+}
+
+/// Plans from the installed Basalt, the way Onyx Studio would start the model.
+pub struct BasaltPlans<'a> {
+    pub basalt_dir: &'a Path,
+    pub model_path: &'a Path,
+    pub kv: &'a str,
+    pub ctx: u64,
+    /// The Advanced "Where model parts live" choice, when the person made one.
+    pub user_mmap: Option<bool>,
+    pub env: &'a [(String, String)],
+}
+
+#[async_trait::async_trait]
+impl PlanSource for BasaltPlans<'_> {
+    async fn plan(&self, gpu: &str, extra: &[String]) -> Result<Plan> {
+        run_plan_auto_with(
+            self.basalt_dir,
+            self.model_path,
+            self.kv,
+            self.ctx,
+            gpu,
+            self.user_mmap,
+            extra,
+            self.env,
+        )
+        .await
+    }
+}
+
+/// Basalt's three ways for cards to work together (`gpu-mode`), in the order Onyx Studio recommends them when the
+/// memory check ties. docs/configuration/gpus.md: peer "where one card is much larger or faster", split "for a model
+/// or context that does not fit one card" (it costs a fixed part of every step to cross between cards), and the
+/// server's pool answers several requests at once, each one on a single card.
+pub const GPU_MODES: [&str; 3] = ["peer", "split", "pool"];
+
+/// The name and plain-words meaning of a mode, from what Basalt's documents say about it.
+pub fn mode_words(mode: &str) -> (&'static str, &'static str) {
+    match mode {
+        "peer" => (
+            "Share the work",
+            "Your main card runs the model; the other cards hold and work on the parts that don't fit on it (and help read long prompts), so less of the model waits in RAM. Usually the fastest for one person.",
+        ),
+        "split" => (
+            "Split the model in layers",
+            "The model's layers are divided between the cards, so each card holds a part. Best when the model doesn't fit on one card; every step passes from one card to the next, which costs a little speed.",
+        ),
+        _ => (
+            "A copy on each card",
+            "Each card runs its own whole copy of the model. One answer is no faster, but several requests are answered at the same time. Every card needs room for the whole model.",
+        ),
+    }
+}
+
+/// One way of using all the cards, checked by Basalt's memory planner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuModePreview {
+    /// Basalt's word: `peer`, `split` or `pool`.
+    pub mode: String,
+    pub title: String,
+    pub plain: String,
+    /// The planner says the model can start this way.
+    pub available: bool,
+    /// The planner's verdict for this way (None when it could not plan it).
+    pub fit: Option<Fit>,
+    /// Why it can't be used, in Basalt's words (empty when available).
+    pub unavailable_why: String,
+    /// The way Onyx Studio picks for you.
+    pub recommended: bool,
+}
+
+fn verdict_rank(v: Verdict) -> u8 {
+    match v {
+        Verdict::Fits => 2,
+        Verdict::Ram => 1,
+        Verdict::No => 0,
+    }
+}
+
+/// "Across your 2 graphics cards (48.0 GB) the model uses …", the multi-card version of the memory sentence.
+fn describe_cards(split: &MemorySplit, cards: usize) -> String {
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let card_total = split.gpu_model + split.conversation + split.free;
+    let mut t = format!(
+        "Across your {cards} graphics cards ({} together) the model uses {} and the conversation memory {}, leaving {} free.",
+        gb(card_total),
+        gb(split.gpu_model),
+        gb(split.conversation),
+        gb(split.free)
+    );
+    if split.ram_model > 0 {
+        t.push_str(&format!(
+            " Another {} of the model {}.",
+            gb(split.ram_model),
+            if split.from_ssd {
+                "is read from your SSD"
+            } else {
+                "sits in RAM"
+            }
+        ));
+    } else {
+        t.push_str(" The whole model fits on the cards.");
+    }
+    t
+}
+
+/// Asks the planner about each mode and picks the recommended one. Peer and split are planned as Basalt's engine
+/// starts them (`--gpu <cards> --gpu-mode <mode> --gpu-plan`). Pool is the server's mode: the engine's planner does
+/// not take it, and each replica is a single-card engine that needs room for the whole model, so it is planned card
+/// by card (`--gpu <card> --gpu-plan`) and fits only as well as its tightest card.
+///
+/// The recommendation is peer or split, whichever the planner rates better (ties go to peer, Basalt's advice for
+/// one person); pool is recommended only when neither of them can run, since it makes no single answer faster.
+pub async fn preview_gpu_modes(
+    src: &dyn PlanSource,
+    gpu: &str,
+    cards: usize,
+) -> Vec<GpuModePreview> {
+    let mut out = Vec::new();
+    let mut best: Option<(usize, u8)> = None;
+    for (i, mode) in GPU_MODES.iter().enumerate() {
+        let (title, plain) = mode_words(mode);
+        let planned = if *mode == "pool" {
+            plan_pool(src, gpu).await
+        } else {
+            src.plan(gpu, &["--gpu-mode".to_string(), mode.to_string()])
+                .await
+        };
+        let (available, fit, why) = match planned {
+            Ok(plan) if plan.verdict != Verdict::No => {
+                let mut fit = fit_from_plan(&plan);
+                if *mode != "pool" {
+                    if let Some(split) = fit.split.as_mut() {
+                        split.sentence = describe_cards(split, cards);
+                    }
+                }
+                let counts = *mode != "pool" || best.is_none();
+                if counts && best.is_none_or(|(_, r)| verdict_rank(plan.verdict) > r) {
+                    best = Some((i, verdict_rank(plan.verdict)));
+                }
+                (true, Some(fit), String::new())
+            }
+            Ok(plan) => {
+                let fit = fit_from_plan(&plan);
+                let why = if plan.why.is_empty() {
+                    "The memory check says the model is too big this way.".to_string()
+                } else {
+                    plan.why.clone()
+                };
+                (false, Some(fit), why)
+            }
+            Err(e) => (false, None, e.message()),
+        };
+        out.push(GpuModePreview {
+            mode: mode.to_string(),
+            title: title.into(),
+            plain: plain.into(),
+            available,
+            fit,
+            unavailable_why: why,
+            recommended: false,
+        });
+    }
+    if let Some((i, _)) = best {
+        out[i].recommended = true;
+    }
+    out
+}
+
+/// A pool planned replica by replica: each card alone. The answer is the tightest card's plan.
+async fn plan_pool(src: &dyn PlanSource, gpu: &str) -> Result<Plan> {
+    let cards: Vec<&str> = gpu.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    if cards.len() < 2 || cards.contains(&"all") {
+        return Err(OnyxError::Invalid(
+            "A copy on each card needs two or more cards.".into(),
+        ));
+    }
+    let mut worst: Option<Plan> = None;
+    for card in cards {
+        let plan = src.plan(card, &[]).await?;
+        let tighter = worst.as_ref().is_none_or(|w| {
+            verdict_rank(plan.verdict) < verdict_rank(w.verdict)
+                || (verdict_rank(plan.verdict) == verdict_rank(w.verdict)
+                    && plan.split.as_ref().map(|s| s.free) < w.split.as_ref().map(|s| s.free))
+        });
+        if tighter {
+            worst = Some(plan);
+        }
+    }
+    worst.ok_or_else(|| OnyxError::Invalid("No cards to check.".into()))
+}
+
+/// What answering several requests at once costs, by the memory planner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConcurrencyPreview {
+    pub requests: u32,
+    /// Graphics memory that is no longer free compared with one request at a time (bytes).
+    pub extra_bytes: u64,
+    pub badge: FitBadge,
+    /// Plain-words sentence for the screen.
+    pub sentence: String,
+}
+
+/// Plans `base` (the choice of cards, without `--max-running`) and the same with `--max-running <requests>`,
+/// and says what the difference is. Basalt sizes its batch buffers for this number at start, so more costs memory.
+pub async fn preview_max_running(
+    src: &dyn PlanSource,
+    gpu: &str,
+    base: &[String],
+    requests: u32,
+) -> Result<ConcurrencyPreview> {
+    let requests = requests.clamp(1, 8);
+    let one = src.plan(gpu, base).await?;
+    if requests == 1 {
+        return Ok(ConcurrencyPreview {
+            requests,
+            extra_bytes: 0,
+            badge: fit_from_plan(&one).badge,
+            sentence: "One request at a time. Nothing extra is reserved.".into(),
+        });
+    }
+    let mut args = base.to_vec();
+    args.extend(["--max-running".to_string(), requests.to_string()]);
+    let many = src.plan(gpu, &args).await?;
+    let free = |p: &Plan| p.split.as_ref().map(|s| s.free).unwrap_or(0);
+    let extra = free(&one).saturating_sub(free(&many));
+    let fit = fit_from_plan(&many);
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let sentence = match (fit.badge, extra) {
+        (FitBadge::WontRun, _) => format!(
+            "Answering {requests} requests at once doesn't fit on your PC with these settings. Pick a smaller number."
+        ),
+        (_, 0) => format!(
+            "Answering {requests} requests at once: Basalt's memory check shows no extra graphics memory to reserve."
+        ),
+        (_, e) => format!(
+            "Answering {requests} requests at once reserves about {} more graphics memory, which leaves {} free.",
+            gb(e),
+            gb(free(&many))
+        ),
+    };
+    Ok(ConcurrencyPreview {
+        requests,
+        extra_bytes: extra,
+        badge: fit.badge,
+        sentence,
+    })
+}
+
+/// How many requests to suggest answering at once: 1 for one person; more when paired devices or a coding app
+/// also use this PC (you, each device, and the app each count as one user), never above 4.
+pub fn suggest_max_running(paired_devices: usize, coding_app_connected: bool) -> u32 {
+    let users = 1 + paired_devices + usize::from(coding_app_connected);
+    (users.min(4)) as u32
 }
 
 #[cfg(test)]
@@ -664,5 +967,121 @@ mod tests {
             .await
             .unwrap();
         assert!(p.mmap_experts);
+    }
+}
+
+#[cfg(test)]
+mod multi_gpu_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use serde_json::Value;
+
+    const PEER: &str = include_str!("../tests/fixtures/basalt-plan-two-cards-peer.json");
+    const PEER_X4: &str = include_str!("../tests/fixtures/basalt-plan-two-cards-peer-x4.json");
+    const SPLIT: &str = include_str!("../tests/fixtures/basalt-plan-two-cards-split.json");
+    const POOL: &str = include_str!("../tests/fixtures/basalt-plan-two-cards-pool.json");
+
+    /// Answers like Basalt's `--gpu-plan` would for each option, from fixtures.
+    struct Fixtures {
+        asked: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl PlanSource for Fixtures {
+        async fn plan(&self, gpu: &str, extra: &[String]) -> Result<Plan> {
+            self.asked.lock().unwrap().push(format!("--gpu {gpu} {}", extra.join(" ")));
+            let text = if extra.iter().any(|a| a == "--max-running") {
+                PEER_X4
+            } else if extra.iter().any(|a| a == "split") {
+                SPLIT
+            } else if !gpu.contains(',') {
+                // One card alone: what each replica of a pool is planned as.
+                POOL
+            } else {
+                PEER
+            };
+            parse_plan(text)
+        }
+    }
+
+    #[tokio::test]
+    async fn previews_each_mode_and_recommends_the_best_fit() {
+        let src = Fixtures { asked: Mutex::new(vec![]) };
+        let p = preview_gpu_modes(&src, "0,1", 2).await;
+        assert_eq!(p.iter().map(|m| m.mode.as_str()).collect::<Vec<_>>(), ["peer", "split", "pool"]);
+        assert_eq!(p.iter().map(|m| m.available).collect::<Vec<_>>(), [true, true, false]);
+        assert_eq!(p.iter().map(|m| m.recommended).collect::<Vec<_>>(), [true, false, false]);
+        assert!(p[0].fit.as_ref().unwrap().split.as_ref().unwrap().sentence.starts_with("Across your 2 graphics cards"));
+        assert!(p[2].unavailable_why.contains("too big"));
+        let asked = src.asked.lock().unwrap();
+        assert_eq!(asked[0], "--gpu 0,1 --gpu-mode peer");
+        // Basalt's engine planner takes only peer, split and tensor: a pool is planned card by card.
+        assert!(!asked.iter().any(|a| a.contains("pool")), "{asked:?}");
+        assert_eq!(asked[2], "--gpu 0 ");
+    }
+
+    /// Answers every plan with one verdict, or refuses the modes listed.
+    struct Verdicts {
+        multi: &'static str,
+        single: &'static str,
+        refuse: Vec<&'static str>,
+    }
+
+    #[async_trait::async_trait]
+    impl PlanSource for Verdicts {
+        async fn plan(&self, gpu: &str, extra: &[String]) -> Result<Plan> {
+            if self.refuse.iter().any(|m| extra.iter().any(|a| a == m)) {
+                return Err(OnyxError::Tool("gpu-mode: the model does not run it".into()));
+            }
+            let mut text: Value = serde_json::from_str(PEER).unwrap();
+            let v = if gpu.contains(',') { self.multi } else { self.single };
+            text["memory"]["verdict"] = Value::String(v.into());
+            parse_plan(&text.to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pool_is_never_recommended_over_peer_or_split_for_one_person() {
+        // The pool fits better (each card holds every expert) but makes no single answer faster.
+        let src = Verdicts { multi: "ram", single: "fits", refuse: vec![] };
+        let p = preview_gpu_modes(&src, "0,1", 2).await;
+        assert!(p[2].available);
+        assert_eq!(p.iter().map(|m| m.recommended).collect::<Vec<_>>(), [true, false, false]);
+        // Only when neither peer nor split can run is the pool the one to pick.
+        let src = Verdicts { multi: "ram", single: "fits", refuse: vec!["peer", "split"] };
+        let p = preview_gpu_modes(&src, "0,1", 2).await;
+        assert_eq!(p.iter().map(|m| m.recommended).collect::<Vec<_>>(), [false, false, true]);
+        assert!(p[0].unavailable_why.contains("does not run it"));
+    }
+
+    #[test]
+    fn the_layer_split_words_match_basalts_docs() {
+        // Qwen4-35B-A3B's DFlash 2 drafter runs with a layer split (docs/models/qwen4-35b-a3b.md); only `dmtp` doesn't.
+        let (_, split) = mode_words("split");
+        assert!(!split.contains("don't run"), "{split}");
+        assert!(split.contains("doesn't fit on one card"));
+        assert!(mode_words("pool").1.contains("no faster"));
+    }
+
+    #[tokio::test]
+    async fn max_running_shows_the_memory_cost() {
+        let src = Fixtures { asked: Mutex::new(vec![]) };
+        let base = vec!["--gpu-mode".to_string(), "peer".to_string()];
+        let one = preview_max_running(&src, "0,1", &base, 1).await.unwrap();
+        assert_eq!(one.extra_bytes, 0);
+        let four = preview_max_running(&src, "0,1", &base, 4).await.unwrap();
+        // 2 cards × (900 MB − 100 MB) of conversation memory.
+        assert_eq!(four.extra_bytes, 1_600_000_000);
+        assert!(four.sentence.contains("1.6 GB"), "{}", four.sentence);
+        assert!(src.asked.lock().unwrap().iter().any(|a| a.ends_with("--max-running 4")));
+    }
+
+    #[test]
+    fn suggests_two_to_four_when_others_use_this_pc() {
+        assert_eq!(suggest_max_running(0, false), 1);
+        assert_eq!(suggest_max_running(1, false), 2);
+        assert_eq!(suggest_max_running(0, true), 2);
+        assert_eq!(suggest_max_running(2, true), 4);
+        assert_eq!(suggest_max_running(9, true), 4);
     }
 }

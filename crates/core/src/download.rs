@@ -91,6 +91,9 @@ pub struct DownloadRequest {
     pub repo: String,
     pub parts: Vec<PackFile>,
     pub models_dir: PathBuf,
+    /// P37: a newer version of a model already on this PC. The files go beside the old ones (in
+    /// `<models>/.onyx-updates/`) and are swapped in only after they were verified and started once.
+    pub beside: bool,
 }
 
 impl DownloadRequest {
@@ -106,6 +109,7 @@ impl DownloadRequest {
             repo: model.repo.clone(),
             parts: pack.parts.clone(),
             models_dir: models_dir.to_path_buf(),
+            beside: false,
         })
     }
 }
@@ -140,8 +144,16 @@ pub struct DownloadManager {
     inner: Arc<Inner>,
 }
 
-fn downloads_file(app_dir: &Path) -> PathBuf {
+pub(crate) fn downloads_file(app_dir: &Path) -> PathBuf {
     app_dir.join("config").join("downloads.json")
+}
+
+/// P37: the folder (inside the models folder) where a newer version of a model is fetched beside the old one.
+pub const UPDATES_DIR: &str = ".onyx-updates";
+
+/// The download id of a model update (kept apart from the id of the copy already on this PC).
+pub fn update_download_id(repo: &str, first_file: &str) -> String {
+    format!("update:{repo}/{first_file}")
 }
 
 /// Free bytes on the drive that holds `path` (walks up to the nearest folder that exists).
@@ -172,7 +184,7 @@ pub fn check_space(need: u64, free: u64) -> Result<()> {
     Ok(())
 }
 
-fn safe_relative(file: &str) -> Result<PathBuf> {
+pub(crate) fn safe_relative(file: &str) -> Result<PathBuf> {
     let p = Path::new(file);
     let bad = file.is_empty()
         || p.is_absolute()
@@ -186,7 +198,7 @@ fn safe_relative(file: &str) -> Result<PathBuf> {
     Ok(p.to_path_buf())
 }
 
-fn part_path(dest: &Path) -> PathBuf {
+pub(crate) fn part_path(dest: &Path) -> PathBuf {
     let mut n = dest.file_name().unwrap_or_default().to_os_string();
     n.push(".part");
     dest.with_file_name(n)
@@ -282,7 +294,11 @@ impl DownloadManager {
         }
         let repo_name = req.repo.rsplit('/').next().unwrap_or(&req.repo).to_string();
         safe_relative(&repo_name)?;
-        let dest_dir = req.models_dir.join(&repo_name);
+        let dest_dir = if req.beside {
+            req.models_dir.join(UPDATES_DIR).join(&repo_name)
+        } else {
+            req.models_dir.join(&repo_name)
+        };
         let mut remaining = 0u64;
         for p in &req.parts {
             let rel = safe_relative(&p.name)?;
@@ -301,7 +317,11 @@ impl DownloadManager {
                 check_space(remaining + GIB, free)?;
             }
         }
-        let id = format!("{}/{}", req.repo, req.parts[0].name);
+        let id = if req.beside {
+            update_download_id(&req.repo, &req.parts[0].name)
+        } else {
+            format!("{}/{}", req.repo, req.parts[0].name)
+        };
         let file_count = req.parts.len() as u32;
         let item = {
             let mut st = self.inner.state.lock().unwrap();
@@ -316,6 +336,14 @@ impl DownloadManager {
                     existing.state = DownloadState::Queued;
                     existing.error = None;
                     existing.dest_dir = dest_dir.clone();
+                    if req.beside {
+                        // A newer version again: the files to fetch are the ones just asked for.
+                        existing.total_size = req.parts.iter().map(|p| p.size).sum();
+                        existing.parts = req.parts.clone();
+                        existing.file_count = file_count;
+                        existing.done_bytes = 0;
+                        existing.verified.clear();
+                    }
                 }
                 existing.clone()
             } else {
@@ -898,6 +926,10 @@ pub fn manifest_remove(models_dir: &Path, rels: &[String]) -> Result<()> {
 /// The models folder and the list entries (`<repo folder>/<file>`) of a download.
 fn item_manifest_entries(item: &DownloadItem) -> Option<(PathBuf, Vec<String>)> {
     let models_dir = item.dest_dir.parent()?.to_path_buf();
+    // A version fetched beside the old one is not on the list until it has been swapped in.
+    if models_dir.file_name().is_some_and(|n| n == UPDATES_DIR) {
+        return None;
+    }
     let repo_dir = item.dest_dir.file_name()?.to_string_lossy().to_string();
     Some((
         models_dir,
@@ -958,8 +990,12 @@ fn walk_basalt(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() && depth < 3 {
-            walk_basalt(&p, depth + 1, out);
+        // Hidden folders (the `.onyx-updates` staging folder) never hold models in the list.
+        let hidden = e.file_name().to_string_lossy().starts_with('.');
+        if p.is_dir() {
+            if depth < 3 && !hidden {
+                walk_basalt(&p, depth + 1, out);
+            }
         } else if p
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("basalt"))
@@ -1450,6 +1486,7 @@ mod tests {
 
     fn request(f: &Fixture, sha256: String) -> DownloadRequest {
         DownloadRequest {
+            beside: false,
             model_id: "Tiny".into(),
             repo: "me/Tiny-Basalt".into(),
             parts: vec![PackFile {
@@ -1485,6 +1522,34 @@ mod tests {
         let saved: Vec<DownloadItem> =
             load_json(&downloads_file(&f.dir.path().join("app"))).unwrap();
         assert_eq!(saved[0].state, DownloadState::Done);
+    }
+
+    #[tokio::test]
+    async fn p37_an_update_downloads_beside_the_old_copy_and_stays_out_of_the_lists() {
+        let f = fixture(0).await;
+        let (m, _) = manager(&f);
+        let models = f.dir.path().join("models");
+        m.start_download(request(&f, sha(&f.data))).await.unwrap();
+        m.wait_idle().await;
+        let old = models.join("Tiny-Basalt/Tiny-NVFP4.basalt");
+        assert!(old.is_file());
+        let before = manifest_read(&models);
+        // The same pack again, as an update: it has its own download and its own folder.
+        let mut req = request(&f, sha(&f.data));
+        req.beside = true;
+        let item = m.start_download(req).await.unwrap();
+        assert_eq!(item.id, update_download_id("me/Tiny-Basalt", "Tiny-NVFP4.basalt"));
+        m.wait_idle().await;
+        let beside = models.join(".onyx-updates/Tiny-Basalt/Tiny-NVFP4.basalt");
+        assert_eq!(std::fs::read(&beside).unwrap(), f.data);
+        assert!(old.is_file(), "the old copy is untouched");
+        assert_eq!(manifest_read(&models), before, "an update beside is not listed yet");
+        assert!(!models.join(UPDATES_DIR).join(MANIFEST_NAME).exists());
+        // The models list shows one model, not two.
+        let listed = list_local_models(&models, &[]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].path, old);
+        assert_eq!(m.list_downloads().len(), 2);
     }
 
     #[tokio::test]
@@ -1959,6 +2024,7 @@ mod tests {
         .with_free_space(|_| Some(100 * GIB));
         let item = m
             .start_download(DownloadRequest {
+                beside: false,
                 model_id: "Multi".into(),
                 repo: "me/Multi-Basalt".into(),
                 parts: vec![

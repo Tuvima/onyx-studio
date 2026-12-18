@@ -25,6 +25,26 @@ pub struct Metrics {
     pub context_capacity: u64,
     /// Basalt's own state word, for example `idle` or `generating`.
     pub state: String,
+    /// P38: one line per graphics card (memory and busy-ness), for PCs with several cards.
+    #[serde(default)]
+    pub gpus: Vec<GpuLive>,
+    /// P38: how many requests Basalt was asked to answer at once, and how many it could fit.
+    #[serde(default)]
+    pub batch_slots_asked: Option<u64>,
+    #[serde(default)]
+    pub batch_slots_granted: Option<u64>,
+}
+
+/// One graphics card's live numbers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuLive {
+    pub index: u32,
+    pub name: String,
+    pub vram_used_mib: u64,
+    pub vram_total_mib: u64,
+    /// How busy the card is right now, 0 to 100.
+    pub util_percent: Option<f64>,
 }
 
 fn f(v: &Value) -> Option<f64> {
@@ -60,19 +80,53 @@ pub fn parse_metrics(json: &[u8], vram_total_mib: Option<u64>) -> Result<Metrics
     let used: f64 = gpus.iter().map(|g| f(&g["mem_used"]).unwrap_or(0.0)).sum();
     let total: f64 = gpus.iter().map(|g| f(&g["mem_total"]).unwrap_or(0.0)).sum();
 
+    let names = v["hardware_static"]["gpus"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let per_card: Vec<GpuLive> = gpus
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let index = g["index"].as_u64().unwrap_or(i as u64) as u32;
+            let name = names
+                .iter()
+                .find(|n| n["index"].as_u64() == Some(u64::from(index)))
+                .and_then(|n| n["name"].as_str())
+                .unwrap_or("")
+                .trim_start_matches("NVIDIA ")
+                .to_string();
+            GpuLive {
+                index,
+                name,
+                vram_used_mib: (f(&g["mem_used"]).unwrap_or(0.0) / MIB).round() as u64,
+                vram_total_mib: (f(&g["mem_total"]).unwrap_or(0.0) / MIB).round() as u64,
+                util_percent: f(&g["util"]),
+            }
+        })
+        .collect();
+
     let engine = &v["engine"];
     Ok(Metrics {
         tok_s_last,
         ttft_s,
         drafts_accept_rate,
         vram_used_mib: (used / MIB).round() as u64,
-        vram_total_mib: vram_total_mib.unwrap_or((total / MIB).round() as u64),
+        // With several cards the total is the sum Basalt reports, not one card's memory.
+        vram_total_mib: if gpus.len() > 1 {
+            (total / MIB).round() as u64
+        } else {
+            vram_total_mib.unwrap_or((total / MIB).round() as u64)
+        },
         experts_on_gpu: u(&engine["expert_slots"]),
         experts_total: u(&engine["expert_total"]),
         experts_spilled: u(&engine["spill"]["experts"]),
         context_used: u(&live["kv"]["used_tokens"]),
         context_capacity: u(&live["kv"]["capacity_tokens"]),
         state: live["state"].as_str().unwrap_or("unknown").to_string(),
+        gpus: per_card,
+        batch_slots_asked: engine["batch_slots_asked"].as_u64(),
+        batch_slots_granted: engine["batch_slots_granted"].as_u64(),
     })
 }
 
@@ -149,5 +203,24 @@ mod tests {
             .unwrap();
         assert_eq!(m.experts_total, 10_240);
         assert!(get_metrics("http://127.0.0.1:1", None, None).await.is_err());
+    }
+
+    #[test]
+    fn reads_each_card_and_the_slots_basalt_granted() {
+        let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+        let g0 = v["hardware"]["gpus"][0].clone();
+        let mut g1 = g0.clone();
+        g1["index"] = 1.into();
+        g1["util"] = 12.into();
+        v["hardware"]["gpus"] = Value::Array(vec![g0, g1]);
+        v["hardware_static"]["gpus"] = serde_json::json!([{"index": 0, "name": "NVIDIA GeForce RTX 5090"}, {"index": 1, "name": "NVIDIA GeForce RTX 5080"}]);
+        v["engine"]["batch_slots_asked"] = 4.into();
+        v["engine"]["batch_slots_granted"] = 2.into();
+        let m = parse_metrics(v.to_string().as_bytes(), None).unwrap();
+        assert_eq!(m.gpus.len(), 2);
+        assert_eq!(m.gpus[1].name, "GeForce RTX 5080");
+        assert_eq!(m.gpus[1].util_percent, Some(12.0));
+        assert_eq!(m.gpus[0].vram_used_mib, 15_125);
+        assert_eq!((m.batch_slots_asked, m.batch_slots_granted), (Some(4), Some(2)));
     }
 }

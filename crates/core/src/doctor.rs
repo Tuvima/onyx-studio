@@ -232,8 +232,7 @@ pub async fn run_doctor_readonly(
         cmd.env(k, v);
     }
     cmd.stdin(std::process::Stdio::null());
-    let out = cmd
-        .output()
+    let out = crate::proc::output(&mut cmd)
         .await
         .map_err(|e| OnyxError::Tool(format!("Basalt could not start ({e})")))?;
     let stdout = String::from_utf8_lossy(&out.stdout);

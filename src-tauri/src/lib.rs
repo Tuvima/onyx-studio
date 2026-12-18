@@ -145,6 +145,8 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 loop {
                     commands::daily_update_check(&update_handle).await;
+                    // P37: the same daily rhythm looks for newer versions of the downloaded models.
+                    commands::daily_model_check(&update_handle).await;
                     tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
                 }
             });
@@ -203,6 +205,16 @@ pub fn run() {
             commands::list_downloads,
             commands::list_local_models,
             commands::delete_model,
+            commands::search_hf_models,
+            commands::get_community_warning,
+            commands::accept_community_warning,
+            commands::get_model_updates,
+            commands::check_model_updates,
+            commands::update_model,
+            commands::list_cleanup,
+            commands::remove_cleanup,
+            commands::get_router,
+            commands::save_router,
             commands::scan_existing,
             commands::cancel_scan,
             commands::inspect_engine_folder,
@@ -220,6 +232,15 @@ pub fn run() {
             commands::get_hf_details,
             commands::start_bench,
             commands::cancel_bench,
+            commands::get_more_speed_info,
+            commands::preview_gpu_modes,
+            commands::preview_max_running,
+            commands::start_autotune,
+            commands::cancel_autotune,
+            commands::get_autotune_state,
+            commands::keep_autotune,
+            commands::discard_autotune,
+            commands::undo_autotune,
             commands::prepare_bench_share,
             commands::open_external_url,
             commands::get_trusted_link_sites,

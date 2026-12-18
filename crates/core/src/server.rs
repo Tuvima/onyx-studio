@@ -360,7 +360,7 @@ impl ServerManager {
         #[cfg(unix)]
         cmd.process_group(0);
         no_window(&mut cmd);
-        let mut child = match cmd.spawn() {
+        let mut child = match crate::proc::spawn(&mut cmd) {
             Ok(c) => c,
             Err(e) => {
                 // Basalt never read the key, so don't leave it lying around.
@@ -631,7 +631,7 @@ async fn terminate_gracefully(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     no_window(&mut c);
-    let _ = c.status().await;
+    let _ = crate::proc::status(&mut c).await;
 }
 
 #[cfg(windows)]
@@ -641,7 +641,7 @@ async fn kill_hard(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     no_window(&mut c);
-    let _ = c.status().await;
+    let _ = crate::proc::status(&mut c).await;
 }
 
 // ---------- choosing a port ----------
@@ -703,6 +703,10 @@ pub struct StartParams<'a> {
     pub started_by_os: bool,
     pub api_key: Option<String>,
     pub first_port: u16,
+    /// P39: the other models kept ready beside `model` (empty = the usual single model), with their display names.
+    pub extra_models: Vec<(ConfigModel, String)>,
+    /// P39: the name `model` is shown under (only used with `extra_models`).
+    pub model_name: String,
 }
 
 /// Plans the memory, writes the config and starts Basalt, or attaches to one that already runs on the first port.
@@ -738,7 +742,14 @@ pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<Ser
         power: p.power,
         server: &server,
     };
-    let (config, fit) = generate_config(&req).await?;
+    let (config, fit) = if p.extra_models.is_empty() {
+        generate_config(&req).await?
+    } else {
+        let (config, fit, verdict) =
+            crate::router::generate_router_config(&req, &p.model_name, &p.extra_models).await?;
+        let _ = crate::router::remember_plan(&p.locations.app, &verdict);
+        (config, fit)
+    };
     if fit.badge == FitBadge::WontRun {
         return Err(OnyxError::Server(format!("This model won't run on your PC with these settings. {} Close other apps that use a lot of memory, or pick a smaller model. In Settings, a shorter conversation length also helps.", fit.why)));
     }

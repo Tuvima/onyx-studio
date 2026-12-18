@@ -1,15 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import * as api from "../../lib/api";
 import { compareMessage, saveChat, getChat, selectBranch, localModel } from "../../lib/api";
 import type { ChatEvent } from "../../lib/api";
 import { renderWithProviders } from "../../test-utils";
-import { ModelPicker } from "../../components/ModelPicker";
-import { TWO_LOCAL_MODELS } from "./compareRules";
 import { CompareView, type CompareColumn } from "./CompareView";
 import { ToolCard } from "./ToolCard";
 import { useStreamStore } from "./streamStore";
+import { bothReadyOnSeparateCards } from "../../components/routerModels";
+import type { RouterSettings } from "../../lib/api";
 
 const col = (over: Partial<CompareColumn>): CompareColumn => ({ name: "A", cloud: false, text: "hello", done: true, error: null, stats: { tokens: 10, tokS: 120, ttftS: 0.4 }, messageId: "m1", ...over });
 const ev = (side: number, over: Partial<ChatEvent>): ChatEvent => ({ chatId: "c", messageId: `m${side}`, delta: "", reasoningDelta: "", done: false, stats: null, error: null, side, ...over });
@@ -67,33 +66,22 @@ describe("Compare", () => {
   });
 });
 
-describe("Compare with… on this PC", () => {
-  it("shows models on this PC greyed out with the reason", async () => {
-    const local = vi.spyOn(api, "listLocalModels").mockResolvedValue([{ id: "a", file: "a.gguf", path: "/a", size: 1, catalogId: null }, { id: "b", file: "b.gguf", path: "/b", size: 1, catalogId: null }]);
-    const picked = vi.fn();
-    const chatModel = localModel("a");
-    renderWithProviders(<ModelPicker value={chatModel} onChange={picked} unavailable={(ref) => (chatModel.provider === "local" && ref.provider === "local" ? TWO_LOCAL_MODELS : null)} />);
-    await userEvent.click(screen.getByRole("button", { name: /a.gguf|Choose a model|a\b/ }));
-    const options = await screen.findAllByRole("option");
-    expect(options).toHaveLength(2);
-    for (const o of options) {
-      expect(o.getAttribute("aria-disabled")).toBe("true");
-      expect(o.textContent).toContain("Comparing two models on this PC comes in a later update. You can compare with a cloud model or a model on another PC.");
-      expect(o.querySelector("button")).toBeNull();
-    }
-    expect(picked).not.toHaveBeenCalled();
-    local.mockRestore();
-  });
-
-  it("is refused by the PC's own check text for two local models", () => {
-    expect(TWO_LOCAL_MODELS).toBe("Comparing two models on this PC comes in a later update. You can compare with a cloud model or a model on another PC.");
-  });
-});
-
 describe("tool cards from a connection", () => {
   it("name the connection", () => {
     renderWithProviders(<ToolCard summary="Use read from Notes" name="mcp_ab_read" args="{}" status="asking" server="Notes" onAnswer={vi.fn()} />);
     expect(screen.getByText(/From the connection “Notes”/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+});
+
+describe("Compare two models on this PC", () => {
+  const member = (alias: string, gpu: number) => ({ id: alias, name: alias, alias, gpu });
+  const router = (ready: ReturnType<typeof member>[], enabled = true): RouterSettings => ({ enabled, models: ready.map((r) => r.id), plan: { fitsTogether: true, ready, sleeping: [], maxLoaded: ready.length, parkMib: 0, message: "" } });
+  it("is allowed only when both are ready on separate graphics cards", () => {
+    expect(bothReadyOnSeparateCards(router([member("a", 0), member("b", 1)]), "a", "b")).toBe(true);
+    expect(bothReadyOnSeparateCards(router([member("a", 0), member("b", 0)]), "a", "b")).toBe(false);
+    expect(bothReadyOnSeparateCards(router([member("a", 0)]), "a", "b")).toBe(false);
+    expect(bothReadyOnSeparateCards(router([member("a", 0), member("b", 1)], false), "a", "b")).toBe(false);
+    expect(bothReadyOnSeparateCards(undefined, "a", "b")).toBe(false);
   });
 });

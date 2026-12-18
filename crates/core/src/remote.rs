@@ -1374,14 +1374,16 @@ mod tests {
         let r = rig_with(Some(ttl)).await;
         let started = Instant::now();
         let p = r.host.start_pairing().unwrap();
-        let wrong = if p.code == "000000" {
-            "111111"
-        } else {
-            "000000"
-        };
+        // Every digit shifted by one: always a different code (a random one could be the real one).
+        let wrong: String = p
+            .code
+            .chars()
+            .map(|c| char::from_digit((c.to_digit(10).unwrap() + 1) % 10, 10).unwrap())
+            .collect();
+        assert_ne!(wrong, p.code);
         let e = r
             .client
-            .pair_with_host(&r.addr, wrong, "Phone", None)
+            .pair_with_host(&r.addr, &wrong, "Phone", None)
             .await
             .unwrap_err();
         assert!(e.message().contains("isn't right"), "{e}");

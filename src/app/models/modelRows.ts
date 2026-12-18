@@ -1,5 +1,5 @@
 // Pure helpers for the Models screen: turn the catalog, local files and downloads into rows, then filter and sort them.
-import type { Ability, CatalogModel, DownloadItem, Fit, FitBadge, LocalModel, ModelSource, ServerStatus, Sources } from "../../lib/api";
+import type { Ability, CatalogModel, DownloadItem, Fit, FitBadge, LocalModel, ModelSource, ModelUpdate, ServerStatus, Sources } from "../../lib/api";
 
 export type RowState = "loaded" | "downloaded" | "downloading" | "paused" | "failed" | "new";
 
@@ -27,6 +27,13 @@ export interface ModelRow {
   error: string | null;
   /** The engine's pick for this PC (no goals): shown as "Best fit for this PC". */
   best: boolean;
+  /** P37: a newer version of this downloaded model is out on Hugging Face. */
+  update?: ModelUpdate | null;
+}
+
+/** The id the download manager gives to a model update (it is kept apart from the copy already on this PC). */
+export function updateDownloadId(u: ModelUpdate): string {
+  return `update:${u.repo}/${u.newPack.parts[0]?.name ?? u.firstFile}`;
 }
 
 export const SOURCE_LABELS: Record<ModelSource, string> = {
@@ -99,10 +106,15 @@ export interface BuildInput {
   status: ServerStatus | undefined;
   /** Catalog id of the model recommended for this PC. */
   bestId?: string | null;
+  /** P37: models with a newer version on Hugging Face. */
+  updates?: ModelUpdate[];
 }
 
 /** One row per catalog model from a source that is switched on, plus downloaded files the catalog does not know. */
-export function buildRows({ catalog, local, downloads, fits, sources, status, bestId = null }: BuildInput): ModelRow[] {
+export function buildRows({ catalog, local, downloads: all, fits, sources, status, bestId = null, updates = [] }: BuildInput): ModelRow[] {
+  // A newer version downloading beside the old one is not the model itself being downloaded: the row keeps its
+  // "on this PC" state and the update has its own progress.
+  const downloads = all.filter((d) => !d.id.startsWith("update:"));
   const active = (d: DownloadItem) => d.state !== "done" && d.state !== "cancelled";
   const rows: ModelRow[] = [];
   const usedLocal = new Set<string>();
@@ -133,6 +145,7 @@ export function buildRows({ catalog, local, downloads, fits, sources, status, be
       download,
       error: download?.error ?? null,
       best: m.id === bestId,
+      update: file ? (updates.find((u) => u.modelId === m.id) ?? null) : null,
     });
   }
   for (const l of local) {

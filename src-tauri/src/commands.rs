@@ -598,6 +598,8 @@ pub async fn start_download(
         .iter()
         .find(|m| m.id == model_id)
         .ok_or_else(|| OnyxError::NotFound("That model isn't in the list any more.".into()))?;
+    // P37: a community upload needs the one-time warning accepted first (the screen shows it before this call).
+    onyx_core::modelcare::require_community_ack(&loc.app, model.source)?;
     let req = DownloadRequest::from_catalog(model, &pack_file, &loc.models)?;
     Ok(state.downloads.start_download(req).await?)
 }
@@ -774,10 +776,43 @@ pub(crate) async fn start_server_impl(
     started_by_os: bool,
 ) -> Result<ServerStatus, ApiError> {
     let loc = current_locations()?;
+    // P39: with "Keep more than one model ready" on, the AI starts with the chosen models together. Asking for
+    // one specific model that is not among them starts just that one (the default stays one model).
+    let router = onyx_core::router::load_router(&loc.app);
+    let model_id = match (&model_id, router.enabled && router.models.len() >= 2) {
+        (None, true) => router.models.first().cloned(),
+        _ => model_id,
+    };
     let model = resolve_model(&loc, model_id).await?;
+    let (mut extra_models, mut model_name) = (Vec::new(), model.id.clone());
+    if router.enabled && router.models.len() >= 2 {
+        let local = local_models(&loc).await?;
+        let catalog = load_catalog(&loc).await.unwrap_or_default();
+        let members: Vec<(ConfigModel, String)> = router
+            .models
+            .iter()
+            .filter_map(|id| router_member(&local, &catalog, id).ok())
+            .collect();
+        if let Some((_, name)) = members.iter().find(|(m, _)| m.path == model.path) {
+            model_name = name.clone();
+            extra_models = members
+                .into_iter()
+                .filter(|(m, _)| m.path != model.path)
+                .collect();
+        }
+    }
     let hw = hardware_now().await?;
     let settings = autoconfig::load_settings(&loc.app)?;
     let power = power::load_power(&loc.app)?;
+    // The clean-up page offers models that were not started for a month.
+    for path in std::iter::once(&model.path).chain(extra_models.iter().map(|(m, _)| &m.path)) {
+        let p = std::path::Path::new(path);
+        let id = p
+            .strip_prefix(&loc.models)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.clone());
+        onyx_core::modelcare::note_used(&loc.app, &id);
+    }
     let _ = onyx_core::store::save_json(
         &last_model_file(&loc),
         &serde_json::json!({ "id": model.id }),
@@ -801,6 +836,8 @@ pub(crate) async fn start_server_impl(
         started_by_os,
         api_key,
         first_port: 8080,
+        extra_models,
+        model_name,
     };
     let status = server::start_server(&state.server, params).await?;
     watch_first_start(state, &loc.app);
@@ -1241,6 +1278,8 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "get_metrics" => out(get_metrics_impl(&state).await?),
         "list_local_models" => out(local_models(&current_locations()?).await?),
         "get_catalog" => out(load_catalog(&current_locations()?).await?),
+        // P39: a paired device's model picker reads which models the PC keeps ready (it never changes them).
+        "get_router" => out(onyx_core::router::load_router(&dir)),
         "get_settings" => out(autoconfig::load_settings(&dir)?),
         "get_power_settings" => out(power::load_power(&dir)?),
         "get_hardware_report" => out(hardware_now().await?),
@@ -2320,38 +2359,22 @@ pub async fn start_bench(
             state.server.status().state,
             ServerState::Running | ServerState::Asleep | ServerState::Starting
         );
-        if was_on {
-            emit(onyx_core::Progress::new(
-                "bench",
-                "stopping",
-                0,
-                0,
-                "Stopping your AI so the graphics card is free…",
-            ));
-            state.server.stop_server().await?;
-        }
         let env = runtime::runtime_env(&basalt_dir);
-        let outcome = onyx_core::bench::run_bench(
-            &basalt_dir,
-            std::path::Path::new(&model.path),
-            &submitter,
-            &loc.app.join("bench-community"),
-            &env,
-            &emit,
-            &token,
-        )
+        let host = PausedAi { state: &state, topic: "bench", emit: &emit };
+        // The speed result is saved by the measurement itself; a failed stop or restart is reported plainly.
+        let outcome = onyx_core::pause::with_ai_paused(&host, was_on, async {
+            onyx_core::bench::run_bench(
+                &basalt_dir,
+                std::path::Path::new(&model.path),
+                &submitter,
+                &loc.app.join("bench-community"),
+                &env,
+                &emit,
+                &token,
+            )
+            .await
+        })
         .await;
-        if was_on {
-            emit(onyx_core::Progress::new(
-                "bench",
-                "restarting",
-                0,
-                0,
-                "Starting your AI again…",
-            ));
-            // The speed result matters more than the restart: a failed restart is shown on the Dashboard.
-            let _ = start_server_impl(&state, None, false).await;
-        }
         emit(onyx_core::Progress::new("bench", "done", 0, 0, ""));
         Ok::<_, ApiError>(outcome?)
     }
@@ -2382,4 +2405,608 @@ pub fn prepare_bench_share(
     notes: String,
 ) -> Result<onyx_core::bench::BenchShare, ApiError> {
     Ok(onyx_core::bench::build_share(&entry, &notes)?)
+}
+
+// ---------- P38: more speed ----------
+
+#[cfg(not(client_only))]
+/// What the "More speed" rows in Settings > Advanced need to know.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoreSpeedInfo {
+    pub gpus: hardware::GpuOptions,
+    /// The cards and mode now in the settings (`gpu` empty = one card).
+    pub gpu: String,
+    pub gpu_mode: String,
+    pub max_running: u32,
+    /// 1 for one person; 2 to 4 when devices are paired or a coding app is connected.
+    pub suggested_requests: u32,
+    pub paired_devices: usize,
+    pub coding_app: bool,
+}
+
+#[cfg(not(client_only))]
+/// Cards in this PC, the current choices, and how many requests to suggest answering at once.
+#[tauri::command]
+pub async fn get_more_speed_info(services: State<'_, Services>) -> Result<MoreSpeedInfo, ApiError> {
+    let hw = hardware_now().await?;
+    let settings = autoconfig::load_settings(&current_locations()?.app)?;
+    let paired = services.remote_host.list_devices().len();
+    let coding_app = onyx_core::connect::coding_app_connected();
+    let (gpu, extra) = autoconfig::gpu_choice(&settings);
+    Ok(MoreSpeedInfo {
+        gpus: hardware::assess_gpus(&hw.gpus, &hw.os.arch),
+        gpu: if gpu == "0" { String::new() } else { gpu },
+        gpu_mode: extra.get(1).cloned().unwrap_or_default(),
+        max_running: autoconfig::max_running(&settings),
+        suggested_requests: onyx_core::plan::suggest_max_running(paired, coding_app),
+        paired_devices: paired,
+        coding_app,
+    })
+}
+
+#[cfg(not(client_only))]
+struct PlannerSetup {
+    basalt_dir: PathBuf,
+    env: Vec<(String, String)>,
+    model: ConfigModel,
+    model_path: PathBuf,
+    kv: &'static str,
+    ctx: u64,
+    user_mmap: Option<bool>,
+    settings: Settings,
+}
+
+#[cfg(not(client_only))]
+impl PlannerSetup {
+    async fn load(model_id: Option<String>) -> Result<Self, ApiError> {
+        let loc = current_locations()?;
+        let settings = autoconfig::load_settings(&loc.app)?;
+        let model = resolve_model(&loc, model_id).await?;
+        let basalt_dir = runtime::get_install_status(&loc.basalt)
+            .path
+            .ok_or_else(|| OnyxError::Server("Basalt isn't installed yet. Finish setup first.".into()))?;
+        let env = runtime::runtime_env(&basalt_dir);
+        let ctx = autoconfig::requested_context(&settings.simple, model.max_context).min(131_072);
+        Ok(PlannerSetup {
+            basalt_dir,
+            env,
+            kv: autoconfig::kv_for(&settings.simple),
+            ctx,
+            user_mmap: autoconfig::user_mmap_choice(&settings),
+            model_path: PathBuf::from(&model.path),
+            model,
+            settings,
+        })
+    }
+
+    fn plans(&self) -> onyx_core::plan::BasaltPlans<'_> {
+        onyx_core::plan::BasaltPlans {
+            basalt_dir: &self.basalt_dir,
+            model_path: &self.model_path,
+            kv: self.kv,
+            ctx: self.ctx,
+            user_mmap: self.user_mmap,
+            env: &self.env,
+        }
+    }
+}
+
+#[cfg(not(client_only))]
+/// "Use all graphics cards": each of Basalt's modes (peer, split, pool) checked by the memory planner, with the
+/// recommended one marked. Empty when this PC has fewer than two RTX 50-series cards.
+#[tauri::command]
+pub async fn preview_gpu_modes(model_id: Option<String>) -> Result<Vec<onyx_core::plan::GpuModePreview>, ApiError> {
+    let hw = hardware_now().await?;
+    let options = hardware::assess_gpus(&hw.gpus, &hw.os.arch);
+    if !options.offer {
+        return Ok(Vec::new());
+    }
+    let setup = PlannerSetup::load(model_id).await?;
+    let plans = setup.plans();
+    Ok(onyx_core::plan::preview_gpu_modes(&plans, &options.gpu, options.cards.iter().filter(|c| c.supported).count()).await)
+}
+
+#[cfg(not(client_only))]
+/// "Answer several requests at once": the memory it costs, by the planner (1 to 8).
+#[tauri::command]
+pub async fn preview_max_running(requests: u32, model_id: Option<String>) -> Result<onyx_core::plan::ConcurrencyPreview, ApiError> {
+    let setup = PlannerSetup::load(model_id).await?;
+    let plans = setup.plans();
+    let (gpu, base) = autoconfig::planned_gpu(&setup.settings);
+    Ok(onyx_core::plan::preview_max_running(&plans, &gpu, &base, requests).await?)
+}
+
+#[cfg(not(client_only))]
+/// Stops and starts the AI for a flow that needs the graphics card free (Auto-tune, Share your speed).
+struct PausedAi<'a> {
+    state: &'a AppState,
+    topic: &'static str,
+    emit: &'a (dyn Fn(onyx_core::Progress) + Send + Sync),
+}
+
+#[cfg(not(client_only))]
+#[async_trait::async_trait]
+impl onyx_core::pause::AiHost for PausedAi<'_> {
+    async fn stop(&self) -> onyx_core::Result<()> {
+        self.state.server.stop_server().await
+    }
+    async fn start(&self) -> onyx_core::Result<()> {
+        start_server_impl(self.state, None, false)
+            .await
+            .map(|_| ())
+            .map_err(|e| OnyxError::Server(e.message))
+    }
+    fn say(&self, step: &str) {
+        let msg = if step == "stopping" {
+            "Stopping your AI so the graphics card is free…"
+        } else {
+            "Starting your AI again…"
+        };
+        (self.emit)(onyx_core::Progress::new(self.topic, step, 0, 0, msg));
+    }
+}
+
+#[cfg(not(client_only))]
+static AUTOTUNE_CANCEL: Mutex<Option<CancellationToken>> = Mutex::new(None);
+
+#[cfg(not(client_only))]
+/// Auto-tune: stops the AI, tries a few of Basalt's documented settings with its speed test, starts the AI again
+/// with the settings unchanged, and returns what was found (waiting for Keep). Progress is job `autotune`.
+#[tauri::command]
+pub async fn start_autotune(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    services: State<'_, Services>,
+    model_id: Option<String>,
+) -> Result<onyx_core::autotune::TuneResult, ApiError> {
+    use onyx_core::server::ServerState;
+    if services.chats.is_generating() {
+        return Err(OnyxError::Invalid("Wait for the reply that is being written to finish, then tune.".into()).into());
+    }
+    let token = CancellationToken::new();
+    {
+        let mut slot = AUTOTUNE_CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(OnyxError::Invalid("Auto-tune is already running.".into()).into());
+        }
+        *slot = Some(token.clone());
+    }
+    let result = async {
+        let loc = current_locations()?;
+        let setup = PlannerSetup::load(model_id).await?;
+        let hw = hardware_now().await?;
+        let emit = progress_emitter(app.clone());
+        let was_on = matches!(
+            state.server.status().state,
+            ServerState::Running | ServerState::Asleep | ServerState::Starting
+        );
+        let host = PausedAi { state: &state, topic: "autotune", emit: &emit };
+        let tuned = onyx_core::pause::with_ai_paused(&host, was_on, async {
+            let run = async {
+            let inputs = ConfigInputs::load(&loc, Some(setup.model.id.clone())).await.map_err(|e| OnyxError::Server(e.message))?;
+            let (config, _) = autoconfig::generate_config(&inputs.request(&setup.settings)).await?;
+            let entry = config["models"][0].clone();
+            let plans = setup.plans();
+            let (gpu, extra) = autoconfig::planned_gpu(&setup.settings);
+            let arch = onyx_core::plan::PlanSource::plan(&plans, &gpu, &extra).await.map(|p| p.arch).unwrap_or_default();
+            // One placement file per model, in Onyx's own folder (the config writer keeps it per model too).
+            let profile = autoconfig::expert_profile_path(&loc.app.join(autoconfig::EXPERT_PROFILES_DIR), &setup.model.id);
+            std::fs::create_dir_all(profile.parent().unwrap_or(&loc.app)).map_err(OnyxError::from)?;
+            let tuner = onyx_core::autotune::BenchTuner {
+                basalt_dir: &setup.basalt_dir,
+                model_path: &setup.model_path,
+                entry: &entry,
+                plans: &plans,
+                settings: &setup.settings,
+                env: &setup.env,
+                progress: &emit,
+            };
+            let result = onyx_core::autotune::run_autotune(
+                &loc.app,
+                &tuner,
+                &setup.settings,
+                &setup.model.id,
+                &arch,
+                hw.cpu.cores,
+                Some(&profile),
+                &emit,
+                &token,
+            )
+            .await?;
+            Ok::<_, OnyxError>(result)
+        }
+            .await;
+            run
+        })
+        .await
+        .map_err(ApiError::from);
+        emit(onyx_core::Progress::new("autotune", "done", 0, 0, ""));
+        tuned
+    }
+    .await;
+    *AUTOTUNE_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+#[cfg(not(client_only))]
+/// Stops Auto-tune. The settings are left exactly as they were and the AI is started again.
+#[tauri::command]
+pub fn cancel_autotune() -> Result<(), ApiError> {
+    if let Some(t) = AUTOTUNE_CANCEL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        t.cancel();
+    }
+    Ok(())
+}
+
+#[cfg(not(client_only))]
+/// The result waiting for Keep, and the last one that was kept (for Undo).
+#[tauri::command]
+pub fn get_autotune_state() -> Result<onyx_core::autotune::TuneState, ApiError> {
+    Ok(onyx_core::autotune::load_state(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Keep: saves the found settings (the screen then restarts the AI).
+#[tauri::command]
+pub fn keep_autotune() -> Result<onyx_core::autotune::KeptTune, ApiError> {
+    Ok(onyx_core::autotune::keep(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// "Go back to how it was" for a result that was not kept. Nothing had been changed.
+#[tauri::command]
+pub fn discard_autotune() -> Result<(), ApiError> {
+    Ok(onyx_core::autotune::discard(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Undo a kept Auto-tune: every setting it changed goes back (the screen then restarts the AI).
+#[tauri::command]
+pub fn undo_autotune() -> Result<onyx_core::autotune::UndoReport, ApiError> {
+    Ok(onyx_core::autotune::undo(&app_dir()?)?)
+}
+
+// ---------- P37: find and tidy models ----------
+
+#[cfg(not(client_only))]
+/// "Search Hugging Face": repositories that hold Basalt model files. Results stay in the list as community uploads.
+#[tauri::command]
+pub async fn search_hf_models(query: String) -> Result<Vec<catalog::HfSearchResult>, ApiError> {
+    Ok(catalog_service(&current_locations()?)?.search_hf(&query).await?)
+}
+
+#[cfg(not(client_only))]
+/// Whether the one-time community warning was already accepted.
+#[tauri::command]
+pub fn get_community_warning() -> Result<bool, ApiError> {
+    Ok(onyx_core::modelcare::community_warning_accepted(
+        &current_locations()?.app,
+    ))
+}
+
+#[cfg(not(client_only))]
+/// Remembers that the community warning was accepted.
+#[tauri::command]
+pub fn accept_community_warning() -> Result<(), ApiError> {
+    Ok(onyx_core::modelcare::accept_community_warning(
+        &current_locations()?.app,
+    )?)
+}
+
+#[cfg(not(client_only))]
+fn emit_model_updates(app: &AppHandle, updates: &onyx_core::modelcare::ModelUpdates) {
+    use tauri::Emitter;
+    let _ = app.emit("onyx://model-updates", updates.clone());
+}
+
+#[cfg(not(client_only))]
+/// What is known about newer versions of the downloaded models (no network).
+#[tauri::command]
+pub fn get_model_updates() -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    Ok(onyx_core::modelcare::load_updates(&current_locations()?.app))
+}
+
+#[cfg(not(client_only))]
+async fn check_models_now(app: &AppHandle) -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    let loc = current_locations()?;
+    let svc = std::sync::Arc::new(catalog_service(&loc)?);
+    let found = onyx_core::modelcare::check_for_updates(&loc.app, &loc.models, |repo| {
+        let svc = svc.clone();
+        async move { svc.fetch_listing(&repo).await.ok() }
+    })
+    .await;
+    emit_model_updates(app, &found);
+    Ok(found)
+}
+
+#[cfg(not(client_only))]
+/// Looks at Hugging Face now for newer versions of the downloaded models (file lists only).
+#[tauri::command]
+pub async fn check_model_updates(
+    app: AppHandle,
+) -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    check_models_now(&app).await
+}
+
+#[cfg(not(client_only))]
+/// The daily check, run beside the Basalt update check (same switch, same once-a-day rhythm).
+pub(crate) async fn daily_model_check(app: &AppHandle) {
+    let Ok(loc) = current_locations() else { return };
+    let state = onyx_core::update::get_update_state(&loc);
+    if state.auto_check && onyx_core::modelcare::check_due(&loc.app, onyx_core::update::now_secs())
+    {
+        let _ = check_models_now(app).await;
+    }
+    finish_ready_updates(app).await;
+}
+
+#[cfg(not(client_only))]
+static FINISHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(client_only))]
+/// Whether the AI is running this model (or keeps it ready), so its files can't be replaced right now.
+async fn model_in_use(state: &AppState, loc: &Locations, model_id: &str) -> bool {
+    use onyx_core::server::ServerState::*;
+    let status = state.server.status();
+    if !matches!(status.state, Starting | Running | Asleep | External) {
+        return false;
+    }
+    let router = onyx_core::router::load_router(&loc.app);
+    if router.enabled {
+        let local = local_models(loc).await.unwrap_or_default();
+        if router.models.iter().any(|m| {
+            local
+                .iter()
+                .any(|l| l.id == *m && l.catalog_id.as_deref() == Some(model_id))
+        }) {
+            return true;
+        }
+    }
+    let alias = status.model.unwrap_or_default().to_lowercase();
+    alias.is_empty() || model_id.to_lowercase().starts_with(&alias)
+}
+
+#[cfg(not(client_only))]
+/// Finishes the updates whose files have arrived beside the old copies: checks them, starts them once, swaps.
+pub(crate) async fn finish_ready_updates(app: &AppHandle) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if FINISHING.swap(true, SeqCst) {
+        return;
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            FINISHING.store(false, SeqCst);
+        }
+    }
+    let _release = Release;
+    let Ok(loc) = current_locations() else { return };
+    let state = app.state::<AppState>();
+    let waiting: Vec<_> = onyx_core::modelcare::load_updates(&loc.app)
+        .updates
+        .into_iter()
+        .filter(|u| {
+            matches!(
+                u.status,
+                onyx_core::modelcare::UpdateStatus::Downloading
+                    | onyx_core::modelcare::UpdateStatus::Testing
+            )
+        })
+        .collect();
+    for u in waiting {
+        let id = onyx_core::download::update_download_id(&u.repo, &u.new_pack.parts[0].name);
+        let done = state
+            .downloads
+            .list_downloads()
+            .iter()
+            .any(|d| d.id == id && d.state == onyx_core::download::DownloadState::Done);
+        if !done {
+            continue;
+        }
+        let in_use = model_in_use(&state, &loc, &u.model_id).await;
+        let Some(basalt_dir) = runtime::get_install_status(&loc.basalt).path else {
+            continue;
+        };
+        let env = runtime::runtime_env(&basalt_dir);
+        let simple = autoconfig::load_settings(&loc.app)
+            .map(|s| s.simple)
+            .unwrap_or_default();
+        let kv = autoconfig::kv_for(&simple);
+        // The start test: Basalt opens the new file and plans its memory for this PC (the AI you are using is
+        // never stopped for it).
+        let test = async |file: &std::path::Path| -> onyx_core::Result<()> {
+            let plan = onyx_core::plan::run_plan_auto(&basalt_dir, file, kv, 8192, "0", None, &env)
+                .await?;
+            if plan.verdict == onyx_core::plan::Verdict::No {
+                return Err(OnyxError::Server(
+                    "It doesn't fit on this PC.".into(),
+                ));
+            }
+            Ok(())
+        };
+        let result =
+            onyx_core::modelcare::finish_update(&loc.app, &loc.models, &u.model_id, in_use, test)
+                .await;
+        if let Err(e) = result {
+            onyx_core::modelcare::mark_failed(&loc.app, &u.model_id, &e.message());
+        }
+        emit_model_updates(app, &onyx_core::modelcare::load_updates(&loc.app));
+    }
+}
+
+#[cfg(not(client_only))]
+/// "Update" on a model: downloads the new version beside the old one. It is swapped in by itself once it was
+/// verified and passed its start test; until then the old copy stays in use.
+#[tauri::command]
+pub async fn update_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<onyx_core::modelcare::ModelUpdates, ApiError> {
+    let loc = current_locations()?;
+    let req = onyx_core::modelcare::update_request(&loc.app, &loc.models, &model_id)?;
+    state.downloads.start_download(req).await?;
+    onyx_core::modelcare::mark_downloading(&loc.app, &model_id);
+    let updates = onyx_core::modelcare::load_updates(&loc.app);
+    emit_model_updates(&app, &updates);
+    // Watch it: when the files have arrived, finish. (A restart is covered by the daily loop.)
+    let watcher = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = watcher.state::<AppState>();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let active = st.downloads.list_downloads().into_iter().any(|d| {
+                d.id.starts_with("update:")
+                    && matches!(
+                        d.state,
+                        onyx_core::download::DownloadState::Queued
+                            | onyx_core::download::DownloadState::Downloading
+                            | onyx_core::download::DownloadState::Verifying
+                    )
+            });
+            if !active {
+                break;
+            }
+        }
+        finish_ready_updates(&watcher).await;
+    });
+    Ok(updates)
+}
+
+#[cfg(not(client_only))]
+async fn in_use_ids(state: &AppState, loc: &Locations, local: &[LocalModel]) -> Vec<String> {
+    use onyx_core::server::ServerState::*;
+    let status = state.server.status();
+    let up = matches!(status.state, Starting | Running | Asleep | External);
+    let mut ids = Vec::new();
+    if !up {
+        return ids;
+    }
+    let alias = status.model.unwrap_or_default().to_lowercase();
+    for l in local {
+        let by_alias = alias.is_empty()
+            || l.catalog_id
+                .as_deref()
+                .is_some_and(|c| c.to_lowercase().starts_with(&alias))
+            || l.file.to_lowercase().starts_with(&alias);
+        if by_alias {
+            ids.push(l.id.clone());
+        }
+    }
+    let router = onyx_core::router::load_router(&loc.app);
+    if router.enabled {
+        ids.extend(router.models);
+    }
+    ids
+}
+
+#[cfg(not(client_only))]
+/// Settings › This computer › Free up space: what can be removed, with sizes and last-used dates.
+#[tauri::command]
+pub async fn list_cleanup(
+    state: State<'_, AppState>,
+) -> Result<Vec<onyx_core::modelcare::CleanupItem>, ApiError> {
+    let loc = current_locations()?;
+    let local = local_models(&loc).await?;
+    let catalog = load_catalog(&loc).await.unwrap_or_default();
+    let in_use = in_use_ids(&state, &loc, &local).await;
+    let names = |m: &LocalModel| {
+        m.catalog_id
+            .as_deref()
+            .and_then(|c| catalog.iter().find(|x| x.id == c))
+            .map(|x| x.name.clone())
+            .or_else(|| m.name.clone())
+            .unwrap_or_else(|| m.file.trim_end_matches(".basalt").to_string())
+    };
+    Ok(onyx_core::modelcare::list_cleanup(
+        &loc,
+        &local,
+        &names,
+        &in_use,
+        onyx_core::update::now_secs(),
+    ))
+}
+
+#[cfg(not(client_only))]
+/// Removes one "Free up space" row after the person confirmed it. Returns the bytes freed.
+#[tauri::command]
+pub async fn remove_cleanup(
+    state: State<'_, AppState>,
+    id: String,
+    confirmed: bool,
+) -> Result<u64, ApiError> {
+    let loc = current_locations()?;
+    let local = local_models(&loc).await?;
+    let in_use = in_use_ids(&state, &loc, &local).await;
+    let now = onyx_core::update::now_secs();
+    blocking(move || onyx_core::modelcare::remove_cleanup(&loc, &local, &in_use, &id, confirmed, now))
+        .await?
+        .map_err(Into::into)
+}
+
+// ---------- P39: several models at once ----------
+
+#[cfg(not(client_only))]
+/// The saved "Keep more than one model ready" choice and what the memory planner said about it. Read-only
+/// copies are also available to paired devices (the model picker uses it).
+#[tauri::command]
+pub fn get_router() -> Result<onyx_core::router::RouterSettings, ApiError> {
+    Ok(onyx_core::router::load_router(&current_locations()?.app))
+}
+
+#[cfg(not(client_only))]
+fn router_member(
+    local: &[LocalModel],
+    catalog: &[CatalogModel],
+    id: &str,
+) -> Result<(ConfigModel, String), ApiError> {
+    let l = local.iter().find(|l| l.id == id).ok_or_else(|| {
+        OnyxError::NotFound("One of those models isn't on this PC any more.".into())
+    })?;
+    let entry = l
+        .catalog_id
+        .as_deref()
+        .and_then(|c| catalog.iter().find(|m| m.id == c));
+    let name = entry
+        .map(|e| e.name.clone())
+        .or_else(|| l.name.clone())
+        .unwrap_or_else(|| l.file.trim_end_matches(".basalt").to_string());
+    Ok((ConfigModel::from_local(l, entry), name))
+}
+
+#[cfg(not(client_only))]
+/// Saves the choice of models to keep ready (it takes effect the next time the AI starts) and runs Basalt's
+/// memory planner on them, so the screen can say which fit together and which sleeps.
+#[tauri::command]
+pub async fn save_router(
+    enabled: bool,
+    models: Vec<String>,
+) -> Result<onyx_core::router::RouterSettings, ApiError> {
+    let loc = current_locations()?;
+    let mut s = onyx_core::router::RouterSettings {
+        enabled,
+        models,
+        plan: None,
+    };
+    onyx_core::router::validate_choice(&s)?;
+    if s.models.len() >= 2 {
+        let local = local_models(&loc).await?;
+        let catalog = load_catalog(&loc).await.unwrap_or_default();
+        let members = s
+            .models
+            .iter()
+            .map(|id| router_member(&local, &catalog, id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let settings = autoconfig::load_settings(&loc.app)?;
+        let inputs = ConfigInputs::load(&loc, Some(s.models[0].clone())).await?;
+        let req = ConfigRequest {
+            model: &members[0].0,
+            settings: &settings,
+            ..inputs.request(&settings)
+        };
+        s.plan = Some(onyx_core::router::plan_for_models(&req, &members).await?.0);
+    }
+    onyx_core::router::save_router(&loc.app, &s)?;
+    Ok(s)
 }

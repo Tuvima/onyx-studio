@@ -259,6 +259,20 @@ pub fn info(port: Option<u16>, model: Option<&str>, needs_key: bool) -> ConnectI
     }
 }
 
+/// P38: whether a coding app is set up to use this PC's AI that Onyx Studio can see: Codex's settings file has the
+/// `[model_providers.onyx]` part ("Write it for me" or a copy of it). Apps whose settings Onyx can't read aren't seen.
+pub fn coding_app_connected() -> bool {
+    codex_config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|t| text_has_onyx_provider(&t))
+}
+
+/// Whether a Codex settings text names the Onyx provider.
+pub fn text_has_onyx_provider(text: &str) -> bool {
+    text.lines()
+        .any(|l| l.trim().starts_with("[model_providers.onyx"))
+}
+
 /// Writes `content` to `path`. A missing file is created. An existing file is left alone unless `replace`
 /// is true; then a copy is saved first (and checked), and only then is the file replaced atomically.
 pub fn write_with_backup(path: &Path, content: &str, replace: bool) -> Result<WriteOutcome> {
@@ -547,5 +561,11 @@ mod tests {
         assert!(write_config("cursor", Some(1), Some("m"), false, false).is_err());
         assert!(write_config("opencode", Some(1), Some("m"), false, false).is_err());
         assert!(write_config("codex", Some(1), None, false, false).is_err());
+    }
+
+    #[test]
+    fn sees_the_onyx_provider_in_a_codex_file() {
+        assert!(text_has_onyx_provider(&codex_snippet(Some(8080), "m", false)));
+        assert!(!text_has_onyx_provider("model = \"x\"\n[model_providers.other]\n"));
     }
 }

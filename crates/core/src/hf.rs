@@ -129,6 +129,60 @@ pub fn parse_model_info(repo: &str, json: &[u8]) -> Result<HfInfo> {
     })
 }
 
+/// P37: one repository in a Hugging Face search answer (`GET /api/models?search=…`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfSearchHit {
+    /// "owner/name".
+    pub repo: String,
+    /// Who uploaded it (the part before the slash).
+    pub uploader: String,
+    pub downloads: Option<u64>,
+    pub likes: Option<u64>,
+    pub last_modified: Option<String>,
+}
+
+/// Parses the answer of a Hugging Face model search. Entries without a usable "owner/name" are dropped.
+pub fn parse_search_results(json: &[u8]) -> Result<Vec<HfSearchHit>> {
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    struct Raw {
+        id: String,
+        #[serde(rename = "modelId")]
+        model_id: String,
+        downloads: Option<u64>,
+        likes: Option<u64>,
+        last_modified: Option<String>,
+        private: bool,
+        gated: serde_json::Value,
+    }
+    let raw: Vec<Raw> = serde_json::from_slice(json)
+        .map_err(|_| OnyxError::Invalid("Hugging Face sent something we couldn't read.".into()))?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|r| {
+            let repo = if r.id.is_empty() { r.model_id } else { r.id };
+            // Private and gated repositories can't be downloaded without terms the person has not accepted here.
+            let gated = !matches!(r.gated, serde_json::Value::Null | serde_json::Value::Bool(false));
+            if r.private || gated {
+                return None;
+            }
+            let link = parse_hf_link(&format!("{HF_BASE}/{repo}"))?;
+            if link.repo != repo {
+                return None;
+            }
+            let uploader = repo.split('/').next().unwrap_or_default().to_string();
+            Some(HfSearchHit {
+                repo,
+                uploader,
+                downloads: r.downloads,
+                likes: r.likes,
+                last_modified: r.last_modified,
+            })
+        })
+        .collect())
+}
+
 /// Removes the YAML block (`---` … `---`) at the top of a model card and cuts very long cards.
 pub fn strip_front_matter(readme: &str) -> String {
     let text = readme.trim_start_matches('\u{feff}');
@@ -270,6 +324,26 @@ mod tests {
         assert!(i.abilities.contains(&Ability::Reasoning));
         assert!(i.abilities.contains(&Ability::Tools));
         assert!(!i.abilities.contains(&Ability::Video));
+    }
+
+    #[test]
+    fn parses_a_search_answer_and_drops_private_gated_and_odd_names() {
+        let json = br#"[
+          {"id":"alice/Tiny-Basalt","downloads":12,"likes":3,"lastModified":"2026-12-01T00:00:00.000Z"},
+          {"id":"bob/Locked-Basalt","gated":"manual"},
+          {"id":"carol/Hidden","private":true},
+          {"id":"a/b/..\\x"},
+          {"modelId":"dave/Older-Shape"},
+          {"id":"eve/Open","gated":false}
+        ]"#;
+        let hits = parse_search_results(json).unwrap();
+        let repos: Vec<_> = hits.iter().map(|h| h.repo.as_str()).collect();
+        assert_eq!(repos, ["alice/Tiny-Basalt", "dave/Older-Shape", "eve/Open"]);
+        assert_eq!(hits[0].uploader, "alice");
+        assert_eq!(hits[0].downloads, Some(12));
+        assert_eq!(hits[0].last_modified.as_deref(), Some("2026-12-01T00:00:00.000Z"));
+        assert!(parse_search_results(b"<html>").is_err());
+        assert!(parse_search_results(b"[]").unwrap().is_empty());
     }
 
     #[test]

@@ -204,17 +204,94 @@ fn find_nvidia_smi() -> Option<PathBuf> {
     None
 }
 
+// ---------- P38: two or more graphics cards ----------
+
+/// One NVIDIA card as the "Use all graphics cards" row shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardLine {
+    /// The card's number, as `nvidia-smi` numbers it (what Basalt's `--gpu` takes).
+    pub index: u32,
+    pub name: String,
+    pub vram_mib: u64,
+    /// An RTX 50-series (Blackwell) card of the kind this PC's Basalt runs on.
+    pub supported: bool,
+}
+
+/// What can be done with the cards in this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuOptions {
+    /// Every NVIDIA card found.
+    pub cards: Vec<CardLine>,
+    /// "Use all graphics cards" is offered: two or more supported cards.
+    pub offer: bool,
+    /// Basalt's `--gpu` value naming the supported cards ("0,1"); empty when not offered.
+    pub gpu: String,
+    /// Plain words about the cards (why some are left out, or why the choice is not offered). Empty for one card.
+    pub explanation: String,
+}
+
+/// Looks at every card and decides whether "Use all graphics cards" is offered. Only 2 or more RTX 50-series
+/// (Blackwell) cards qualify; other cards are named and left out, never offered.
+pub fn assess_gpus(gpus: &[GpuInfo], arch: &str) -> GpuOptions {
+    let cards: Vec<CardLine> = gpus
+        .iter()
+        .map(|g| CardLine {
+            index: g.index,
+            name: g.name.trim_start_matches("NVIDIA ").to_string(),
+            vram_mib: g.vram_mib,
+            supported: gpu_is_supported(g, arch),
+        })
+        .collect();
+    let good: Vec<&CardLine> = cards.iter().filter(|c| c.supported).collect();
+    let bad: Vec<&CardLine> = cards.iter().filter(|c| !c.supported).collect();
+    let names = |v: &[&CardLine]| {
+        v.iter()
+            .map(|c| format!("{} (card {})", c.name, c.index + 1))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let offer = good.len() >= 2;
+    let explanation = match (cards.len(), good.len(), bad.len()) {
+        (0 | 1, _, _) => String::new(),
+        (_, 0, _) => "None of the graphics cards in this PC is an RTX 50-series card, which Basalt needs.".to_string(),
+        (_, 1, _) => format!(
+            "Only one of your graphics cards is an RTX 50-series card. Basalt can use several cards together only when they all are, so it runs on {} alone. Not used: {}.",
+            good[0].name,
+            names(&bad)
+        ),
+        (_, _, 0) => String::new(),
+        _ => format!(
+            "Basalt can use several cards together only when they are RTX 50-series cards. It will use {}. Not used: {}.",
+            names(&good),
+            names(&bad)
+        ),
+    };
+    GpuOptions {
+        gpu: if offer {
+            good.iter()
+                .map(|c| c.index.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            String::new()
+        },
+        cards,
+        offer,
+        explanation,
+    }
+}
+
 /// Reads the NVIDIA cards. No `nvidia-smi` (or a failing one) means no cards.
 pub fn detect_gpus() -> Vec<GpuInfo> {
     let Some(smi) = find_nvidia_smi() else {
         return Vec::new();
     };
-    let out = Command::new(smi)
-        .args([
-            "--query-gpu=index,name,memory.total,memory.used,driver_version,compute_cap",
-            "--format=csv,noheader,nounits",
-        ])
-        .output();
+    let out = crate::proc::output_std(Command::new(smi).args([
+        "--query-gpu=index,name,memory.total,memory.used,driver_version,compute_cap",
+        "--format=csv,noheader,nounits",
+    ]));
     match out {
         Ok(o) if o.status.success() => parse_nvidia_smi(&String::from_utf8_lossy(&o.stdout)),
         _ => Vec::new(),
@@ -263,7 +340,7 @@ fn detect_glibc() -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let out = Command::new("ldd").arg("--version").output().ok()?;
+    let out = crate::proc::output_std(Command::new("ldd").arg("--version")).ok()?;
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     parse_glibc_version(&text)
@@ -533,15 +610,33 @@ pub fn build_checks(r: &HardwareReport, min_driver: u32) -> Vec<Check> {
             } else {
                 (CheckStatus::Ok, "", None)
             };
+            let all = if r.gpus.len() > 1 {
+                format!(
+                    " This PC has {} NVIDIA graphics cards: {}.",
+                    r.gpus.len(),
+                    r.gpus
+                        .iter()
+                        .map(|c| format!(
+                            "{} ({} GB)",
+                            c.name.trim_start_matches("NVIDIA "),
+                            c.vram_mib.div_ceil(1024)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else {
+                String::new()
+            };
             check(
                 "gpu",
                 status,
                 "Graphics card",
                 format!(
-                    "NVIDIA {} with {} GB of memory{}",
+                    "NVIDIA {} with {} GB of memory{}{}",
                     g.name.trim_start_matches("NVIDIA "),
                     g.vram_mib.div_ceil(1024),
-                    extra
+                    extra,
+                    all
                 ),
                 fix,
             )
@@ -1070,5 +1165,42 @@ mod tests {
         let r = get_hardware_report(None);
         assert!(r.ram.total_bytes > 0);
         assert!(!r.checks.is_empty());
+    }
+
+    #[test]
+    fn detects_two_blackwell_cards_from_fake_nvidia_smi_output() {
+        let text = include_str!("../tests/fixtures/nvidia-smi-two-cards.csv");
+        let gpus = parse_nvidia_smi(text);
+        assert_eq!(gpus.len(), 2);
+        let o = assess_gpus(&gpus, "x64");
+        assert!(o.offer);
+        assert_eq!(o.gpu, "0,1");
+        assert_eq!(o.cards.len(), 2);
+        assert!(o.explanation.is_empty());
+        let mut r = report(OsFamily::Windows, gpus, 64);
+        r.checks = build_checks(&r, 580);
+        let gpu = r.checks.iter().find(|c| c.id == "gpu").unwrap();
+        assert!(gpu.detail.contains("2 NVIDIA graphics cards"), "{}", gpu.detail);
+        assert!(gpu.detail.contains("RTX 5080"));
+    }
+
+    #[test]
+    fn mixed_or_single_cards_are_explained_not_offered() {
+        let mixed = parse_nvidia_smi(include_str!("../tests/fixtures/nvidia-smi-mixed-cards.csv"));
+        let o = assess_gpus(&mixed, "x64");
+        assert!(!o.offer && o.gpu.is_empty());
+        assert!(o.explanation.contains("RTX 4090 (card 2)"), "{}", o.explanation);
+        assert!(o.cards.iter().any(|c| !c.supported));
+        let one = assess_gpus(&mixed[..1], "x64");
+        assert!(!one.offer && one.explanation.is_empty());
+        let none = assess_gpus(&[], "x64");
+        assert!(!none.offer);
+        // Three cards, two usable: only those two are named in `gpu`.
+        let mut three = parse_nvidia_smi(include_str!("../tests/fixtures/nvidia-smi-two-cards.csv"));
+        three.push(GpuInfo { index: 2, ..mixed[1].clone() });
+        let o = assess_gpus(&three, "x64");
+        assert!(o.offer);
+        assert_eq!(o.gpu, "0,1");
+        assert!(o.explanation.contains("Not used"));
     }
 }

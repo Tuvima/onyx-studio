@@ -6,6 +6,7 @@ import { Badge, Button, Card, Dialog, ErrorState, formatBytes, toShownError } fr
 import { BasaltUpdateBanner } from "../dashboard/BasaltUpdate";
 import { EngineFolderDialog } from "./EngineFolderDialog";
 import { MoveModelsDialog } from "./MoveModelsDialog";
+import { FreeUpSpace } from "./FreeUpSpace";
 
 const ROLE_TEXT: Record<Role, { name: string; text: string }> = {
   host: { name: "Host", text: "This PC runs the AI, and can share it with your other devices." },
@@ -91,6 +92,8 @@ export function ComputerTab() {
           }
         />
       </Card>
+
+      {role.data && role.data !== "client" ? <FreeUpSpace /> : null}
 
       <Card title="Basalt engine" description="The program that runs your AI. New versions bring speed and fixes, and a bad one never replaces a working one.">
         <BasaltUpdateBanner always />

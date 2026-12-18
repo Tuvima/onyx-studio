@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { clearTrustedSites, getBasaltConfig, getServerStatus, getTrustedSites, getSettings, loadTrustedSites, localModel, previewSettings, saveSettings, startServer, stopServer } from "../../lib/api";
+import { getTransportMode, isMobile, clearTrustedSites, getBasaltConfig, getServerStatus, getTrustedSites, getSettings, loadTrustedSites, localModel, previewSettings, saveSettings, startServer, stopServer } from "../../lib/api";
 import type { ConversationLength, Settings, Thinking } from "../../lib/api";
 import { Button, Card, Dialog, ErrorState, Select, cx, toShownError, useModelDirectory } from "../../components";
 import type { ShownError } from "../../components";
@@ -22,7 +22,9 @@ import {
 } from "./advanced";
 import { AnswerFormatRow } from "./AnswerFormatRow";
 import { BasaltUpdateAdvanced } from "./BasaltUpdateAdvanced";
+import { KeepReady } from "./KeepReady";
 import { MemorySplitBar } from "./MemorySplitBar";
+import { MoreSpeed } from "./MoreSpeed";
 import { Choice, SwitchRow, inputClass } from "./ui";
 import { UpdatesCard } from "./UpdatesCard";
 
@@ -257,6 +259,8 @@ export function GeneralTab() {
                 );
               })}
               <BasaltUpdateAdvanced />
+              {getTransportMode() === "local" && !isMobile() ? <MoreSpeed settings={current} onChange={update} /> : null}
+              {getTransportMode() === "local" && !isMobile() ? <KeepReady /> : null}
               <AnswerFormatRow />
               <div className="flex flex-wrap items-center gap-4 border-b border-stone-850 px-5 py-3.5">
                 <div className="flex min-w-[220px] flex-[1_1_260px] flex-col gap-0.5">
