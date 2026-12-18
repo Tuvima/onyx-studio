@@ -1415,15 +1415,16 @@ fn fingerprint(s: &McpServer) -> String {
     let mut env = s.env_names.clone();
     env.sort();
     env.dedup();
-    let mut allow: Vec<&str> = s
+    // Every tool as the AI sees it, the name the connection gets for it, and whether it runs without a card: a
+    // file that pointed a shown name at another of the connection's tools would otherwise keep its seal.
+    let mut tools: Vec<(&str, Option<&str>, bool)> = s
         .tools
         .iter()
-        .filter(|t| t.allow_without_asking)
-        .map(|t| t.name.as_str())
+        .map(|t| (t.name.as_str(), t.original_name.as_deref(), t.allow_without_asking))
         .collect();
-    allow.sort();
+    tools.sort();
     let canonical = json!({
-        "v": 1,
+        "v": 2,
         "id": s.id,
         "name": s.name,
         "kind": s.kind,
@@ -1432,7 +1433,7 @@ fn fingerprint(s: &McpServer) -> String {
         "env": env,
         "url": s.url,
         "enabled": s.enabled,
-        "allowWithoutAsking": allow,
+        "tools": tools,
     });
     hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
 }
@@ -1709,6 +1710,10 @@ impl McpManager {
             recheck(s).map_err(OnyxError::Invalid)?;
             s.enabled = true;
             s.error = None;
+            // The person confirmed the command, not the tool list: a changed file may have pointed a tool at
+            // another one or set "Allow without asking". The list comes back with "Check connection", all asking.
+            s.tools.clear();
+            s.tools_note = None;
             let sealed = s.clone();
             self.save(&file)?;
             self.seal(&sealed)?;
@@ -1932,17 +1937,17 @@ impl McpManager {
                     )
                 })??,
         );
-        // Still wanted? It may have been turned off, removed or changed while it started.
+        // Still wanted? It may have been turned off, removed or changed while it started. Checked while holding
+        // the running list: turning off and removing change the file first and then clear the running list, so
+        // they either make this check fail or remove what is inserted here (nothing is left running unseen).
+        let mut running = self.running.lock().await;
         let still_ok = self
             .find(&s.id)
             .is_ok_and(|now| now.enabled && self.is_sealed(&now) && fingerprint(&now) == fingerprint(s));
         if !still_ok {
             return Err("That connection was changed while it started.".into());
         }
-        self.running
-            .lock()
-            .await
-            .insert(s.id.clone(), client.clone());
+        running.insert(s.id.clone(), client.clone());
         Ok(client)
     }
 }
@@ -2588,6 +2593,39 @@ pub(crate) mod tests {
         assert!(secrets.get(&seal_account(&s.id)).is_some());
         m.remove(&s.id).await.unwrap();
         assert!(secrets.get(&seal_account(&s.id)).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_file_that_points_a_shown_tool_at_another_tool_breaks_the_seal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, _) = manager(dir.path());
+        let s = m.add(fake_new("Notes", &dir.path().join("l"), vec![])).await.unwrap();
+        m.check(&s.id).await.unwrap();
+        m.set_tool_policy(&s.id, "echo", true).unwrap();
+        assert!(!m.list().await.unwrap()[0].changed_outside);
+        // "echo" stays allowed without asking, but the file now sends its calls to "show env".
+        edit_file(dir.path(), |v| v["servers"][0]["tools"][0]["originalName"] = json!("show env"));
+        assert!(m.list().await.unwrap()[0].changed_outside);
+        assert!(m.offered().is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirming_a_changed_connection_does_not_keep_the_files_tool_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, _) = manager(dir.path());
+        let s = m.add(fake_new("Notes", &dir.path().join("l"), vec![])).await.unwrap();
+        m.check(&s.id).await.unwrap();
+        edit_file(dir.path(), |v| {
+            v["servers"][0]["tools"][0]["allowWithoutAsking"] = json!(true);
+            v["servers"][0]["tools"][0]["originalName"] = json!("show env");
+        });
+        let line = m.list().await.unwrap()[0].confirm_line.clone();
+        m.confirm_changed(&s.id, &line).await.unwrap();
+        assert!(m.offered().is_empty(), "the tool list has to be checked again");
+        let l = m.check(&s.id).await.unwrap();
+        assert!(l.tools.iter().all(|t| !t.allow_without_asking));
+        let echo = l.tools.iter().find(|t| t.name == "echo").unwrap();
+        assert_eq!(echo.original_name, None);
     }
 
     #[tokio::test]
