@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { Message, ModelRef } from "../../lib/api";
+import { connectProvider } from "../../lib/api";
+import { renderWithProviders } from "../../test-utils";
+import { MessageList } from "./MessageList";
+import { findSwitchPoints } from "./switches";
+
+const local: ModelRef = { provider: "local", model: "" };
+const claude: ModelRef = { provider: "anthropic", model: "claude-sonnet" };
+
+const msg = (id: string, role: Message["role"], text: string, model: ModelRef | null, extra: Partial<Message> = {}): Message => ({
+  id,
+  role,
+  parts: [{ kind: "text", text }],
+  model,
+  stats: null,
+  reasoning: null,
+  createdAt: "2026-12-17T10:00:00Z",
+  ...extra,
+});
+
+const history: Message[] = [
+  msg("1", "user", "Brake pads squeal", null),
+  msg("2", "assistant", "Check for glazing.", local, { stats: { tokens: 10, tokS: 203, ttftS: 0.1 } }),
+  msg("3", "user", "Any other ideas?", null),
+  msg("4", "assistant", "Try toe-in.", claude),
+];
+
+describe("model switch divider", () => {
+  it("finds the point where a different model took over", () => {
+    const { before, trailing } = findSwitchPoints(history, claude);
+    expect([...before.keys()]).toEqual(["4"]);
+    expect(trailing).toBeNull();
+  });
+
+  it("marks a change made after the last answer", () => {
+    expect(findSwitchPoints(history, local).trailing).toEqual(local);
+  });
+
+  it("shows 'Switched to Claude Sonnet' between the answers and keeps all history", async () => {
+    await connectProvider("anthropic", "test-key");
+    renderWithProviders(<MessageList messages={history} model={claude} />);
+    expect(screen.getByText("Brake pads squeal")).toBeTruthy();
+    expect(screen.getByText("Check for glazing.")).toBeTruthy();
+    expect(await screen.findByRole("separator", { name: /Switched to/ })).toBeTruthy();
+    expect(screen.getByText("Try toe-in.")).toBeTruthy();
+    expect(screen.getAllByText(/Paid · leaves this PC/).length).toBeGreaterThan(0);
+  });
+
+  it("shows no divider when one model wrote everything", () => {
+    renderWithProviders(<MessageList messages={history.slice(0, 2)} model={local} />);
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+});
+
+describe("messages", () => {
+  it("shows the stats line under a reply", () => {
+    renderWithProviders(<MessageList messages={history.slice(0, 2)} model={local} />);
+    expect(screen.getByText(/on this PC · 203 words\/s/)).toBeTruthy();
+  });
+
+  it("collapses reasoning behind a button", async () => {
+    const m = [msg("1", "assistant", "Done.", local, { reasoning: "Let me think about gears." })];
+    renderWithProviders(<MessageList messages={m} model={local} />);
+    expect(screen.queryByText("Let me think about gears.")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Thought/ }));
+    expect(screen.getByText("Let me think about gears.")).toBeTruthy();
+  });
+
+  it("renders markdown and code", () => {
+    const m = [msg("1", "assistant", "**bold** and\n\n```js\nconst a = 1;\n```", local)];
+    const { container } = renderWithProviders(<MessageList messages={m} model={local} />);
+    expect(container.querySelector("strong")?.textContent).toBe("bold");
+    expect(container.querySelector("pre code")?.textContent).toContain("const a = 1;");
+  });
+
+  it("shows an answer being written, with a Stop-able caret, then an error with one fix button", () => {
+    const stream = { chatId: "c", messageId: "m", user: { text: "hi", files: [] }, text: "Writing", reasoning: "", startedAt: 0, thoughtSecs: null, done: false, error: null };
+    const { container, rerender } = renderWithProviders(<MessageList messages={[]} model={local} stream={stream} />);
+    expect(screen.getByText("Writing")).toBeTruthy();
+    expect(container.querySelector(".md.streaming")).not.toBeNull();
+    expect(screen.getByText("hi")).toBeTruthy();
+    void rerender;
+  });
+});

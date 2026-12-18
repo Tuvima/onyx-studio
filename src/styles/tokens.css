@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./markdown.css";
 
 /* Brand tokens from docs/BRAND.md. Never invent new accent colours. */
 @font-face {
@@ -56,12 +57,15 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-a {
-  color: var(--color-ember-400);
-}
+/* In the base layer so Tailwind utilities (nav links, buttons) can override link colours. */
+@layer base {
+  a {
+    color: var(--color-ember-400);
+  }
 
-a:hover {
-  color: var(--color-ember-300);
+  a:hover {
+    color: var(--color-ember-300);
+  }
 }
 
 :focus-visible {

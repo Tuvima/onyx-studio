@@ -1,0 +1,109 @@
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
+import type { Thinking } from "../../lib/api";
+import { Button } from "../../components/Button";
+import { Menu } from "../../components/Menu";
+import type { Attachment } from "./attachments";
+
+export interface ComposerProps {
+  attachments: Attachment[];
+  onAttach: (files: File[]) => void;
+  onRemoveAttachment: (index: number) => void;
+  thinking: Thinking;
+  onThinking: (t: Thinking) => void;
+  generating: boolean;
+  /** True while a model is loading, so sending would fail. */
+  blocked?: boolean;
+  onSend: (text: string) => void;
+  onStop: () => void;
+}
+
+const THINKING: Array<{ id: Thinking; label: string }> = [
+  { id: "off", label: "Off" },
+  { id: "quick", label: "Quick" },
+  { id: "deep", label: "Deep" },
+];
+
+/** The message box: attach, Thinking picker, and Send (which becomes Stop while an answer is written). */
+export function Composer({ attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop }: ComposerProps) {
+  const [text, setText] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const canSend = !blocked && (text.trim() !== "" || attachments.length > 0);
+
+  function submit(e?: FormEvent) {
+    e?.preventDefault();
+    if (generating) return onStop();
+    if (!canSend) return;
+    onSend(text.trim());
+    setText("");
+  }
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      if (!generating) submit();
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="mx-auto w-full max-w-[820px] px-5 pb-5 pt-3 md:px-7 md:pb-6">
+      <div className="flex flex-col gap-2.5 rounded-[14px] border border-stone-700 bg-stone-900 p-3">
+        {attachments.length > 0 ? (
+          <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
+            {attachments.map((a, i) => (
+              <li key={`${a.name}-${i}`} className="flex items-center gap-2 rounded-lg bg-stone-850 py-1 pl-2.5 pr-1 text-stone-200">
+                {a.kind === "image" ? <ImageIcon size={16} aria-hidden="true" /> : <FileText size={16} aria-hidden="true" />}
+                <span className="max-w-48 truncate">{a.name}</span>
+                <Button variant="secondary" size="sm" iconOnly className="size-7 min-h-0 bg-transparent" aria-label={`Remove ${a.name}`} onClick={() => onRemoveAttachment(i)}>
+                  <X size={14} aria-hidden="true" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <label htmlFor="message" className="sr-only">
+          Message
+        </label>
+        <textarea
+          id="message"
+          rows={2}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Ask anything, or drop in a picture, video or document"
+          className="resize-none border-0 bg-transparent text-[15px] leading-normal text-stone-50 outline-none"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            data-testid="file-input"
+            onChange={(e) => {
+              onAttach(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+          <Button variant="secondary" iconOnly aria-label="Attach a file" onClick={() => fileInput.current?.click()}>
+            <Paperclip size={18} aria-hidden="true" />
+          </Button>
+          <Menu
+            up
+            label={`Thinking: ${THINKING.find((t) => t.id === thinking)?.label}`}
+            items={THINKING.map((t) => ({ id: t.id, label: t.label, checked: t.id === thinking, onSelect: () => onThinking(t.id) }))}
+          />
+          <span className="flex-1" />
+          {generating ? (
+            <Button type="submit" variant="primary" aria-label="Stop" className="px-[18px]">
+              Stop
+            </Button>
+          ) : (
+            <Button type="submit" variant="primary" aria-label="Send" disabled={!canSend} className="px-[18px]">
+              Send
+            </Button>
+          )}
+        </div>
+      </div>
+    </form>
+  );
+}

@@ -1,16 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { screen } from "@testing-library/react";
+import { renderWithProviders } from "./test-utils";
 import App from "./App";
 import { getAppInfo } from "./lib/api";
 
 describe("App shell", () => {
   it("shows the four navigation links", () => {
-    render(
-      <MemoryRouter initialEntries={["/chat"]}>
-        <App />
-      </MemoryRouter>,
-    );
+    renderWithProviders(<App />, "/chat");
     const nav = screen.getByRole("navigation", { name: "Main" });
     expect(nav.querySelector('a[href="/chat"]')).not.toBeNull();
     expect(screen.getByRole("link", { name: "Chat" })).toBeTruthy();

@@ -57,3 +57,9 @@ Added with chats, cloud providers and other devices:
 | rcgen | Their respective authors | MIT or Apache-2.0 | Built into the app; makes the sharing certificate on this PC |
 | mdns-sd | Their respective authors | MIT or Apache-2.0 | Built into the app; lets devices find this PC on the home network (`_onyxstudio._tcp`) |
 | tokio `test-util` feature (tests only) | The Tokio authors | MIT | Used only while testing; not shipped |
+
+Added with the screens (chat, projects and shared components):
+
+| Component | Publisher | Licence | How Onyx Studio gets it |
+| --- | --- | --- | --- |
+| zustand, @tanstack/react-query, react-markdown, remark-gfm, rehype-highlight (with highlight.js, BSD-3-Clause), lucide-react (ISC) | Their respective authors | MIT, ISC or BSD-3-Clause | Built into the app |
