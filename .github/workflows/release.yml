@@ -1,20 +1,103 @@
 name: Release
 
-# Builds the installers for every platform and attaches them to a DRAFT GitHub release.
-# Nothing is published until someone checks the draft and presses Publish.
+# Fully automatic releases. Every push to main checks the app version; when that version has no
+# release yet, this workflow builds the installers for every platform and publishes the release.
+#
+#   1. check   - reads the version and stops unless it is new (and the three version files agree)
+#   2. create  - makes a hidden draft release with notes
+#   3. build   - builds the installers on Windows, Linux and both kinds of Mac and adds them
+#   4. publish - makes the release public, only if every installer built
+#
+# If any build fails, the release stays a hidden draft, so nobody downloads a half-finished one.
+# To release: raise the version (`pnpm release patch`) in a pull request and merge it.
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  release:
-    name: Build ${{ matrix.target }}
+  check:
+    name: Is this a new version?
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.exists.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the version (all three files must agree)
+        id: version
+        run: |
+          app=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          cargo=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)
+          echo "tauri.conf.json=$app package.json=$pkg Cargo.toml=$cargo"
+          if [ "$app" != "$pkg" ] || [ "$app" != "$cargo" ]; then
+            echo "::error::The version differs between files. Run 'pnpm release <version>' to set all three."
+            exit 1
+          fi
+          echo "version=$app" >> "$GITHUB_OUTPUT"
+      - name: Is there already a release for it?
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.version.outputs.version }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v${{ steps.version.outputs.version }} is already released; nothing to do."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  create:
+    name: Create the draft release
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.create.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create a hidden draft with release notes
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cat > notes.md <<'EOF'
+          Onyx Studio installs and runs AI models on your own computer.
+
+          **Which computer does what**
+          - Windows and Linux PCs with an NVIDIA RTX 50-series graphics card can be a **host**: the computer that runs the models for your home.
+          - Macs and other PCs can be **clients**: they use a host on your network, or a cloud model you connect with your own key.
+
+          **Which file to download**
+          - Windows: `Onyx.Studio_<version>_x64-setup.exe` (or the `.msi`)
+          - Linux: the `.AppImage` (any distribution) or the `.deb` (Ubuntu, Debian)
+          - Mac: `aarch64.dmg` for Apple silicon (M1 and later), `x64.dmg` for Intel Macs
+
+          **Installers are not yet code-signed.** Your computer will warn you the first time you open the app:
+          - **Windows:** SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
+          - **macOS:** right-click (or Control-click) the app, choose **Open**, then **Open** again.
+          EOF
+          prerelease=""
+          case "$VERSION" in 0.*) prerelease="--prerelease" ;; esac
+          url=$(gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft $prerelease --title "Onyx Studio v$VERSION" --notes-file notes.md --generate-notes)
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"v$VERSION\") | .id" | head -1)
+          echo "Draft: $url (id $id)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Installers (${{ matrix.target }})
+    needs: [check, create]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -28,55 +111,42 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
-
     steps:
       - uses: actions/checkout@v4
-
       - uses: pnpm/action-setup@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
-
       - name: Install Linux build libraries
         if: startsWith(matrix.os, 'ubuntu')
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
       - run: pnpm install --frozen-lockfile
-
       - name: Fetch the pinned uv tool for this platform
         run: node scripts/fetch-uv.mjs ${{ matrix.target }}
-
-      - name: Build installers and create the draft release
+      - name: Build and attach the installers
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.event_name == 'push' && github.ref_name || 'v__VERSION__' }}
-          releaseName: "Onyx Studio v__VERSION__"
-          releaseBody: |
-            Onyx Studio installs and runs AI models on your own computer.
-
-            **Which computer does what**
-            - Windows and Linux PCs with an NVIDIA RTX 50-series graphics card can be a **host**: the computer that runs the models for your home.
-            - Macs and other PCs can be **clients**: they use a host on your network, or a cloud model you connect with your own key.
-
-            **Installers are not yet code-signed.** Your computer will warn you the first time you open the app:
-            - **Windows:** SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
-            - **macOS:** Gatekeeper says the app cannot be opened. Right-click (or Control-click) the app, choose **Open**, then **Open** again.
-
-            This release is a draft for testing. Only publish it after checking the installers.
-          releaseDraft: true
-          prerelease: true
+          releaseId: ${{ needs.create.outputs.id }}
           args: --target ${{ matrix.target }}
+
+  publish:
+    name: Publish the release
+    needs: [check, create, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Make the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/${{ needs.create.outputs.id }}" -F draft=false --jq .html_url

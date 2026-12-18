@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "tauri": "tauri",
-    "fetch-uv": "node scripts/fetch-uv.mjs"
+    "fetch-uv": "node scripts/fetch-uv.mjs",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.8",
