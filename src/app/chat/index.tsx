@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
+import { markApproved, startSandboxService } from "../../lib/sandbox/service";
 import { getRouter, answerToolCall, compareMessage, deleteChat, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, CompareOutcome, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
@@ -55,7 +56,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   // P33: tools are offered only when something is turned on in Settings > Tools (on the PC that runs the AI).
   const toolSettings = useQuery({ queryKey: ["tool-settings"], queryFn: getToolSettings });
   const ts = toolSettings.data;
-  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)));
+  const toolsAvailable = !!ts && (ts.calculator || ts.currentTime || ts.runPython || (ts.folders.length > 0 && (ts.readFile || ts.listFolder)));
   const toolsOnMap = usePrefs((s) => s.toolsOn);
   const setToolsOn = usePrefs((s) => s.setToolsOn);
   const toolsOn = toolsAvailable && !!toolsOnMap[chatId ?? "new"];
@@ -285,6 +286,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   }
 
   // Opened from search (?message=…): show the branch that holds the message, scroll to it and mark it.
+  // P42: run approved Python code on this screen (isolated, no internet).
+  useEffect(() => startSandboxService(), []);
+
   useEffect(() => {
     if (!wantedMessage || !chat || !chatId) return;
     let cancelled = false;
@@ -561,7 +565,10 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             onSelectBranch={(id) => void showVersion(id)}
             busy={generating}
             focusId={focusId}
+            chatId={chatId}
             onToolAnswer={(callId, decision) => {
+              // The screen that says yes is the one that runs Python code (a phone runs it on the phone).
+              if (chatId && decision !== "deny") markApproved(chatId, callId);
               if (chatId) void answerToolCall(chatId, callId, decision).catch((e) => setSwitchError(toShownError(e)));
             }}
           />

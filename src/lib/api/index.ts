@@ -62,7 +62,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings } from "./types";
+import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings, SandboxRequest, SandboxFile, SandboxResult, SandboxFolderInfo } from "./types";
 
 export type * from "./types";
 
@@ -1337,7 +1337,7 @@ function browserAnswer(chat: Chat, chatId: string): Message {
 
 // ---- P33: tools the AI can use ----
 
-const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, folders: [] };
+const noTools: ToolSettings = { readFile: false, listFolder: false, calculator: false, currentTime: false, runPython: false, folders: [] };
 
 /**
  * What the AI may use (Settings > Tools). On a phone this is the PC's setting, because tools run there.
@@ -1362,6 +1362,42 @@ export async function saveToolSettings(settings: ToolSettings): Promise<ToolSett
 export async function answerToolCall(chatId: string, callId: string, decision: ToolDecision): Promise<void> {
   if (!isTauri()) return;
   return invoke<void>("answer_tool_call", { chatId, callId, decision });
+}
+
+// ---- P42: Python sandbox ----
+
+/** Subscribes to requests to run approved Python code (`onyx://sandbox-run`). Returns an unsubscribe function. */
+export async function onSandboxRun(handler: (r: SandboxRequest) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<SandboxRequest>("onyx://sandbox-run", (event) => handler(event.payload));
+}
+
+/** The files of the folder picked for this chat, for a run that is waiting (read-only). Maps to `sandbox_input_files`. */
+export async function sandboxInputFiles(chatId: string, callId: string): Promise<SandboxFile[]> {
+  if (!isTauri()) return [];
+  return invoke<SandboxFile[]>("sandbox_input_files", { chatId, callId });
+}
+
+/** Sends back what the code did. Maps to `sandbox_result`. */
+export async function submitSandboxResult(chatId: string, callId: string, result: SandboxResult): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("sandbox_result", { chatId, callId, result });
+}
+
+/** The folder Python may read in this chat, or null. Maps to `get_sandbox_folder`. */
+export async function getSandboxFolder(chatId: string): Promise<SandboxFolderInfo | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<SandboxFolderInfo | null>("get_sandbox_folder", { chatId });
+  } catch {
+    return null;
+  }
+}
+
+/** Picks (or with null, clears) the folder Python may read in this chat. PC only. Maps to `set_sandbox_folder`. */
+export async function setSandboxFolder(chatId: string, path: string | null): Promise<SandboxFolderInfo | null> {
+  if (!isTauri()) return null;
+  return invoke<SandboxFolderInfo | null>("set_sandbox_folder", { chatId, path });
 }
 
 // ---- P34: MCP connections (PC only) ----

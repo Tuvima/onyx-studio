@@ -515,6 +515,8 @@ export interface ToolSettings {
   listFolder: boolean;
   calculator: boolean;
   currentTime: boolean;
+  /** Run Python code in a locked box (P42). */
+  runPython: boolean;
   folders: string[];
 }
 
@@ -1056,4 +1058,41 @@ export interface UndoReport {
 export interface TuneState {
   pending: TuneResult | null;
   kept: KeptTune | null;
+}
+
+// ---- P42: Python sandbox ----
+
+/** The PC asks the screen that approved a Python card to run the code (`onyx://sandbox-run`). */
+export interface SandboxRequest {
+  chatId: string;
+  callId: string;
+  code: string;
+  /** True when a folder was picked for this chat (its files are fetched with `sandboxInputFiles`). */
+  hasFolder: boolean;
+}
+
+export interface SandboxFile {
+  path: string;
+  dataBase64: string;
+}
+
+export interface SandboxImage {
+  name: string;
+  dataBase64: string;
+}
+
+/** What the screen sends back to the PC. */
+export interface SandboxResult {
+  stdout: string;
+  stderr: string;
+  error: string | null;
+  images: SandboxImage[];
+  /** Names only: the files themselves stay on the screen, offered as downloads. */
+  outputFiles: string[];
+}
+
+export interface SandboxFolderInfo {
+  name: string;
+  files: number;
+  bytes: number;
 }

@@ -126,6 +126,7 @@ pub fn run() {
                     )
                 }),
             ));
+            chats.sandbox().set_asker(events::sandbox_asker(handle.clone()));
             let hours_dir = locations.app.clone();
             let hours_ok = Arc::new(move || {
                 onyx_core::power::load_power(&hours_dir)
@@ -337,6 +338,10 @@ pub fn run() {
             commands::send_message,
             commands::stop_generation,
             commands::answer_tool_call,
+            commands::sandbox_result,
+            commands::sandbox_input_files,
+            commands::get_sandbox_folder,
+            commands::set_sandbox_folder,
             commands::get_tool_settings,
             commands::get_mcp_summary,
             commands::list_mcp_servers,

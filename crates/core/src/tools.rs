@@ -1,5 +1,6 @@
 //! Tools the AI can use (P33): read a file or list a folder inside folders the person added, do exact
-//! arithmetic, and tell the date and time. Nothing here writes, deletes, uses the network or runs a program.
+//! arithmetic, tell the date and time, and (P42) run Python in the screens' sandbox. Nothing here writes,
+//! deletes or uses the network; Python runs only in the sandbox (no network, in-memory files) and is asked about every time.
 //!
 //! Safety rules, in the order they apply to a call:
 //! 1. A tool is offered to the model only when it is on in Settings > Tools (and, for the two folder tools,
@@ -39,6 +40,8 @@ pub enum Tool {
     ListFolder,
     Calculator,
     CurrentTime,
+    /// Python in the screens' sandbox (P42). Asked about every single time.
+    RunPython,
 }
 
 impl Tool {
@@ -48,6 +51,7 @@ impl Tool {
             Tool::ListFolder => "list_folder",
             Tool::Calculator => "calculator",
             Tool::CurrentTime => "current_time",
+            Tool::RunPython => "run_python",
         }
     }
 
@@ -57,6 +61,7 @@ impl Tool {
             Tool::ListFolder,
             Tool::Calculator,
             Tool::CurrentTime,
+            Tool::RunPython,
         ]
         .into_iter()
         .find(|t| t.name() == name)
@@ -71,6 +76,8 @@ pub struct ToolSettings {
     pub list_folder: bool,
     pub calculator: bool,
     pub current_time: bool,
+    /// Run Python code in the sandbox (no internet, no files unless a folder is picked for the chat).
+    pub run_python: bool,
     /// Folders the AI may read from (full paths). None by default.
     pub folders: Vec<String>,
 }
@@ -82,6 +89,7 @@ impl ToolSettings {
             Tool::ListFolder => self.list_folder && !self.folders.is_empty(),
             Tool::Calculator => self.calculator,
             Tool::CurrentTime => self.current_time,
+            Tool::RunPython => self.run_python,
         }
     }
 }
@@ -150,6 +158,13 @@ pub fn enabled_specs(s: &ToolSettings) -> Vec<ToolSpec> {
             name: "current_time".into(),
             description: "The current date, time and time zone of the person's computer.".into(),
             parameters: json!({"type":"object","properties":{}}),
+        });
+    }
+    if s.on(Tool::RunPython) {
+        out.push(ToolSpec {
+            name: "run_python".into(),
+            description: format!("Run Python code in a locked box on the person's computer and get what it prints (and any matplotlib pictures). It has no internet, can't see the person's files except a folder they picked, and stops after {} seconds. Only the standard library plus {} are available. Print what you want to see. Files written to the current folder are offered to the person as downloads. The person reads and approves the code every time.", crate::sandbox::RUN_SECONDS, crate::sandbox::PACKAGES.join(", ")),
+            parameters: json!({"type":"object","properties":{"code":{"type":"string","description":"The Python code to run"}},"required":["code"]}),
         });
     }
     out
@@ -237,11 +252,16 @@ impl Approvals {
 
     /// Gives the person's answer. Only a card that is waiting can be answered.
     pub fn answer(&self, chat_id: &str, call_id: &str, d: Decision) -> Result<()> {
-        let waiting = self
-            .pending
-            .lock()
-            .unwrap()
-            .remove(&(chat_id.to_string(), call_id.to_string()));
+        let mut pending = self.pending.lock().unwrap();
+        let key = (chat_id.to_string(), call_id.to_string());
+        // Code is asked about every time. The card stays open so the person can still choose Once or No.
+        if d == Decision::Always && pending.get(&key).is_some_and(|(t, _)| never_always(t)) {
+            return Err(OnyxError::Invalid(
+                "Code is always asked about first. Choose \"Allow once\" or \"Don't allow\".".into(),
+            ));
+        }
+        let waiting = pending.remove(&key);
+        drop(pending);
         let Some((tool, tx)) = waiting else {
             return Err(OnyxError::NotFound(
                 "That question has already been answered, or the reply was stopped.".into(),
@@ -269,13 +289,23 @@ impl Approvals {
 
     /// True when the person chose "Always allow for this chat" for this tool.
     pub fn is_always(&self, chat_id: &str, tool: &str) -> bool {
-        self.always
+        !never_always(tool)
+            && self
+            .always
             .lock()
             .unwrap()
             .get(chat_id)
             .is_some_and(|s| s.contains(tool))
     }
 }
+
+/// Tools that are asked about every time, whatever "Always allow" was chosen on another card.
+pub fn never_always(tool: &str) -> bool {
+    tool == "run_python"
+}
+
+/// The longest code the AI may send in one call.
+const MAX_CODE_CHARS: usize = 50_000;
 
 // ---------- paths ----------
 
@@ -393,6 +423,16 @@ pub fn prepare(call: &ToolCall, s: &ToolSettings) -> std::result::Result<Prepare
         }
         Tool::Calculator => format!("Work out {}", text_arg(&a, "expression")),
         Tool::CurrentTime => "Check the date and time".to_string(),
+        Tool::RunPython => {
+            let code = text_arg(&a, "code");
+            if code.trim().is_empty() {
+                return Err("The AI sent no Python code to run.".into());
+            }
+            if code.chars().count() > MAX_CODE_CHARS {
+                return Err("The Python code is too long to run (50,000 characters at most).".into());
+            }
+            "Run this Python code (no internet, no access to your files)".to_string()
+        }
     };
     Ok(Prepared { tool, summary })
 }
@@ -410,6 +450,8 @@ pub struct ToolAttachment {
 pub struct ToolOutput {
     pub text: String,
     pub attachment: Option<ToolAttachment>,
+    /// More pictures from the same call (Python can draw several).
+    pub extra: Vec<ToolAttachment>,
 }
 
 impl ToolOutput {
@@ -417,6 +459,7 @@ impl ToolOutput {
         ToolOutput {
             text: t.into(),
             attachment: None,
+            extra: Vec::new(),
         }
     }
 }
@@ -460,6 +503,8 @@ impl ToolRunner for BuiltinTools {
                     .await
                     .map_err(|_| "The tool stopped unexpectedly.".to_string())?
             }
+            // Python runs in the screens' sandbox, started by the reply loop (`chats.rs`), never here.
+            Tool::RunPython => Err("Python runs in the app's sandbox, not here.".into()),
         }
     }
 }
@@ -509,6 +554,7 @@ fn read_file(raw: &str, folders: &[String]) -> std::result::Result<ToolOutput, S
         return Ok(ToolOutput {
             text: format!("The file {name} is attached below."),
             attachment: Some(ToolAttachment { name, mime, bytes }),
+            extra: Vec::new(),
         });
     }
     let mut buf = Vec::new();
@@ -843,6 +889,7 @@ mod tests {
                 list_folder: true,
                 calculator: true,
                 current_time: true,
+                run_python: true,
                 folders: vec![docs.to_string_lossy().into_owned()],
             },
         )
@@ -877,7 +924,7 @@ mod tests {
         // no write, delete, network or shell tool exists
         let (_d, all) = shared();
         for t in enabled_specs(&all) {
-            assert!(["read_file", "list_folder", "calculator", "current_time"]
+            assert!(["read_file", "list_folder", "calculator", "current_time", "run_python"]
                 .contains(&t.name.as_str()));
         }
     }
@@ -1142,5 +1189,33 @@ mod tests {
             run_with_timeout(TOOL_TIMEOUT, quick).await.unwrap().text,
             "in time"
         );
+    }
+
+    #[test]
+    fn python_is_offered_only_when_on_and_always_allow_is_refused() {
+        let off = ToolSettings { calculator: true, ..Default::default() };
+        assert!(enabled_specs(&off).iter().all(|t| t.name != "run_python"));
+        let on = ToolSettings { run_python: true, ..Default::default() };
+        let specs = enabled_specs(&on);
+        assert_eq!(specs[0].name, "run_python");
+        // The card words it, and refuses empty or huge code before anything is asked.
+        let call = |args: &str| ToolCall { id: "k".into(), name: "run_python".into(), arguments: args.into() };
+        assert!(prepare(&call(r#"{"code":"print(1)"}"#), &on).is_ok());
+        assert!(prepare(&call(r#"{"code":"  "}"#), &on).is_err());
+        assert!(prepare(&call(r#"{"code":"x"}"#), &off).is_err());
+        let big = format!(r#"{{"code":"{}"}}"#, "a".repeat(MAX_CODE_CHARS + 1));
+        assert!(prepare(&call(&big), &on).is_err());
+        // "Always allow" is refused in core and the card stays open for a real answer.
+        let a = Approvals::default();
+        let mut rx = a.ask("c", "k", "run_python");
+        assert!(a.answer("c", "k", Decision::Always).is_err());
+        assert!(!a.is_always("c", "run_python"));
+        assert!(rx.try_recv().is_err(), "still waiting");
+        a.answer("c", "k", Decision::Once).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Decision::Once);
+        // Other tools still accept "Always".
+        let _rx2 = a.ask("c", "k2", "calculator");
+        a.answer("c", "k2", Decision::Always).unwrap();
+        assert!(a.is_always("c", "calculator"));
     }
 }

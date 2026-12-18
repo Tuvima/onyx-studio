@@ -27,6 +27,10 @@ pub const SERVER_EVENT: &str = "onyx://server";
 /// Chat answers as they are written (a `ChatEvent` per event, at most every 50 ms).
 pub const CHAT_EVENT: &str = "onyx://chat";
 
+#[cfg(not(client_only))]
+/// A request to run approved Python code (a `SandboxRequest`); the screen that approved the card runs it.
+pub const SANDBOX_EVENT: &str = "onyx://sandbox-run";
+
 /// Sends an event to this app's screens and to every paired device that follows this PC.
 pub fn emit_everywhere(app: &AppHandle, name: &str, payload: &(impl Serialize + Clone)) {
     let _ = app.emit(name, payload.clone());
@@ -38,6 +42,12 @@ pub fn emit_everywhere(app: &AppHandle, name: &str, payload: &(impl Serialize + 
 /// Returns a callback that forwards chat events.
 pub fn chat_emitter(app: AppHandle) -> ChatEmitter {
     Arc::new(move |e: ChatEvent| emit_everywhere(&app, CHAT_EVENT, &e))
+}
+
+#[cfg(not(client_only))]
+/// Returns a callback that asks the screens to run approved Python code.
+pub fn sandbox_asker(app: AppHandle) -> Arc<dyn Fn(onyx_core::sandbox::SandboxRequest) + Send + Sync> {
+    Arc::new(move |r| emit_everywhere(&app, SANDBOX_EVENT, &r))
 }
 
 #[cfg(not(client_only))]

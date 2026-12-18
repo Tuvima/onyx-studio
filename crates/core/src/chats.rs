@@ -1139,6 +1139,7 @@ pub struct ChatService {
     active: Mutex<HashMap<String, CancellationToken>>,
     approvals: Approvals,
     runner: Arc<dyn ToolRunner>,
+    sandbox: Arc<crate::sandbox::SandboxHost>,
     mcp: Arc<McpManager>,
     both_fit: BothFit,
 }
@@ -1191,6 +1192,7 @@ impl ChatService {
             active: Mutex::new(HashMap::new()),
             approvals: Approvals::default(),
             runner: Arc::new(BuiltinTools),
+            sandbox: Arc::new(crate::sandbox::SandboxHost::default()),
             both_fit: {
                 let app = app.to_path_buf();
                 Arc::new(move |a: &ModelRef, b: &ModelRef| {
@@ -1219,6 +1221,11 @@ impl ChatService {
     /// The MCP connections (P34). Managing them is a PC-only job.
     pub fn mcp(&self) -> &Arc<McpManager> {
         &self.mcp
+    }
+
+    /// The Python sandbox's PC side (P42): asks a screen to run approved code and takes the result.
+    pub fn sandbox(&self) -> &Arc<crate::sandbox::SandboxHost> {
+        &self.sandbox
     }
 
     /// The person's answer on a tool card (from this PC's screen or a paired phone).
@@ -1938,9 +1945,9 @@ impl ChatService {
             let mut results: Vec<Part> = Vec::new();
             let mut stopped = false;
             for c in &calls {
-                let (status, content, attachment) = if stopped || token.is_cancelled() {
+                let (status, content, attachments) = if stopped || token.is_cancelled() {
                     stopped = true;
-                    (ToolStatus::Failed, "The reply was stopped.".to_string(), None)
+                    (ToolStatus::Failed, "The reply was stopped.".to_string(), Vec::new())
                 } else if used >= tools::MAX_TOOL_CALLS {
                     (
                         ToolStatus::Failed,
@@ -1948,7 +1955,7 @@ impl ChatService {
                             "Too many tool calls in one reply (the limit is {}).",
                             tools::MAX_TOOL_CALLS
                         ),
-                        None,
+                        Vec::new(),
                     )
                 } else {
                     used += 1;
@@ -1959,7 +1966,7 @@ impl ChatService {
                         Some(r) => r,
                         None => {
                             stopped = true;
-                            (ToolStatus::Failed, "The reply was stopped.".to_string(), None)
+                            (ToolStatus::Failed, "The reply was stopped.".to_string(), Vec::new())
                         }
                     }
                 };
@@ -1991,7 +1998,7 @@ impl ChatService {
                     status: status.word().into(),
                     content,
                 });
-                if let Some(a) = attachment {
+                for a in attachments {
                     let image = a.mime.starts_with("image/");
                     if let Ok(rel) = self.write_bytes(chat_id, results.len(), &a.name, &a.bytes) {
                         results.push(if image {
@@ -2053,7 +2060,7 @@ impl ChatService {
         mcp_tools: &[ExposedTool],
         emit: &ChatEmitter,
         token: &CancellationToken,
-    ) -> Option<(ToolStatus, String, Option<tools::ToolAttachment>)> {
+    ) -> Option<(ToolStatus, String, Vec<tools::ToolAttachment>)> {
         let server = describe_call(call, settings, mcp_tools).1;
         let event = |status: ToolStatus, summary: &str, result: Option<String>| ChatEvent {
             chat_id: chat_id.into(),
@@ -2079,17 +2086,13 @@ impl ChatService {
         if let Some(t) = mcp_tools.iter().find(|t| t.exposed == call.name) {
             let summary = t.summary(&call.arguments);
             if !t.allow_without_asking && !self.approvals.is_always(chat_id, &call.name) {
-                let waiting = self.approvals.ask(chat_id, &call.id, &call.name);
-                emit(event(ToolStatus::Asking, &summary, None));
-                let decision = tokio::select! {
-                    _ = token.cancelled() => {
-                        self.approvals.forget(chat_id, &call.id);
-                        return None;
-                    }
-                    d = waiting => d.unwrap_or(Decision::Deny),
-                };
-                if decision == Decision::Deny {
-                    return Some((ToolStatus::Declined, tools::DECLINED.to_string(), None));
+                match self
+                    .ask_person(chat_id, call, &call.name, token, || emit(event(ToolStatus::Asking, &summary, None)))
+                    .await
+                {
+                    Ask::Stopped => return None,
+                    Ask::No(r) => return Some(r),
+                    Ask::Yes => {}
                 }
             }
             emit(event(ToolStatus::Running, &summary, None));
@@ -2098,44 +2101,84 @@ impl ChatService {
                 r = tools::run_with_timeout(crate::mcp::MCP_TIMEOUT + std::time::Duration::from_secs(45), self.mcp.call(t, &call.arguments)) => r,
             };
             return Some(match ran {
-                Ok(ToolOutput { text, attachment }) => {
-                    emit(event(ToolStatus::Done, &summary, Some(shorten(&text))));
-                    (ToolStatus::Done, text, attachment)
+                Ok(out) => {
+                    emit(event(ToolStatus::Done, &summary, Some(shorten(&out.text))));
+                    done(out)
                 }
-                Err(why) => (ToolStatus::Failed, why, None),
+                Err(why) => (ToolStatus::Failed, why, Vec::new()),
             });
         }
         // Checked first, with no disk access: a call that can never run is not worth a question.
         let prepared = match tools::prepare(call, settings) {
             Ok(p) => p,
-            Err(why) => return Some((ToolStatus::Failed, why, None)),
+            Err(why) => return Some((ToolStatus::Failed, why, Vec::new())),
         };
+        // Code is asked about every single time: "always allow" never applies to it.
         if !self.approvals.is_always(chat_id, &call.name) {
-            let waiting = self.approvals.ask(chat_id, &call.id, &call.name);
-            emit(event(ToolStatus::Asking, &prepared.summary, None));
-            let decision = tokio::select! {
-                _ = token.cancelled() => {
-                    self.approvals.forget(chat_id, &call.id);
-                    return None;
-                }
-                d = waiting => d.unwrap_or(Decision::Deny),
-            };
-            if decision == Decision::Deny {
-                return Some((ToolStatus::Declined, tools::DECLINED.to_string(), None));
+            match self
+                .ask_person(chat_id, call, &call.name, token, || emit(event(ToolStatus::Asking, &prepared.summary, None)))
+                .await
+            {
+                Ask::Stopped => return None,
+                Ask::No(r) => return Some(r),
+                Ask::Yes => {}
             }
         }
         emit(event(ToolStatus::Running, &prepared.summary, None));
-        let ran = tokio::select! {
-            _ = token.cancelled() => return None,
-            r = tools::run_with_timeout(tools::TOOL_TIMEOUT, self.runner.run(call, settings)) => r,
+        let ran = if prepared.tool == tools::Tool::RunPython {
+            // The code runs on the screen that approved the card; this side only waits, with its own limit.
+            let code = serde_json::from_str::<serde_json::Value>(&call.arguments)
+                .ok()
+                .and_then(|v| v.get("code").and_then(|c| c.as_str().map(String::from)))
+                .unwrap_or_default();
+            tokio::select! {
+                _ = token.cancelled() => return None,
+                r = self.sandbox.run(chat_id, &call.id, &code, crate::sandbox::REQUEST_TIMEOUT) => r,
+            }
+        } else {
+            tokio::select! {
+                _ = token.cancelled() => return None,
+                r = tools::run_with_timeout(tools::TOOL_TIMEOUT, self.runner.run(call, settings)) => r,
+            }
         };
         Some(match ran {
-            Ok(ToolOutput { text, attachment }) => {
-                emit(event(ToolStatus::Done, &prepared.summary, Some(shorten(&text))));
-                (ToolStatus::Done, text, attachment)
+            Ok(out) => {
+                emit(event(ToolStatus::Done, &prepared.summary, Some(shorten(&out.text))));
+                done(out)
             }
-            Err(why) => (ToolStatus::Failed, why, None),
+            Err(why) => (ToolStatus::Failed, why, Vec::new()),
         })
+    }
+
+    /// Shows the card and waits for the person (at most [`CARD_EXPIRY`]). The card is shown by `show`.
+    async fn ask_person(
+        &self,
+        chat_id: &str,
+        call: &ToolCall,
+        tool: &str,
+        token: &CancellationToken,
+        show: impl FnOnce(),
+    ) -> Ask {
+        let waiting = self.approvals.ask(chat_id, &call.id, tool);
+        show();
+        let decision = tokio::select! {
+            _ = token.cancelled() => {
+                self.approvals.forget(chat_id, &call.id);
+                return Ask::Stopped;
+            }
+            d = tokio::time::timeout(CARD_EXPIRY, waiting) => match d {
+                Ok(d) => d.unwrap_or(Decision::Deny),
+                Err(_) => {
+                    // Nobody answered: the card can't be answered any more, and the AI is told.
+                    self.approvals.forget(chat_id, &call.id);
+                    return Ask::No((ToolStatus::Declined, "Nobody answered the card in time, so it was closed.".to_string(), Vec::new()));
+                }
+            },
+        };
+        if decision == Decision::Deny {
+            return Ask::No((ToolStatus::Declined, tools::DECLINED.to_string(), Vec::new()));
+        }
+        Ask::Yes
     }
 
     fn write_bytes(&self, chat_id: &str, i: usize, name: &str, bytes: &[u8]) -> Result<String> {
@@ -2149,6 +2192,20 @@ impl ChatService {
         std::fs::write(abs, bytes)?;
         Ok(rel)
     }
+}
+
+/// How long a card waits for an answer before it closes itself.
+pub const CARD_EXPIRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+enum Ask {
+    Yes,
+    No((ToolStatus, String, Vec<tools::ToolAttachment>)),
+    Stopped,
+}
+
+fn done(out: ToolOutput) -> (ToolStatus, String, Vec<tools::ToolAttachment>) {
+    let all = out.attachment.into_iter().chain(out.extra).collect();
+    (ToolStatus::Done, out.text, all)
 }
 
 /// The card's sentence for a call and the connection it comes from (if any).
@@ -3358,6 +3415,7 @@ mod tool_loop_tests {
             Ok(ToolOutput {
                 text: "ok".into(),
                 attachment: None,
+                extra: Vec::new(),
             })
         }
     }
@@ -3548,6 +3606,80 @@ mod tool_loop_tests {
         assert_eq!(roles, [Role::User, Role::Assistant, Role::Tool, Role::Assistant]);
         // A card can only be answered once.
         assert!(rig.svc.answer_tool_call(&rig.chat_id, &call_id, Decision::Once).is_err());
+    }
+
+    fn py(i: usize) -> ToolCall {
+        ToolCall {
+            id: format!("p{i}"),
+            name: "run_python".into(),
+            arguments: r#"{"code":"print(6*7)"}"#.into(),
+        }
+    }
+
+    /// Runs one reply whose model asks for two `run_python` calls; every card gets "Always allow" first (which
+    /// must be refused in core) and then "Allow once". Returns the cards seen and what the sandbox was asked.
+    #[tokio::test]
+    async fn python_is_asked_about_every_time_and_always_allow_is_refused_in_core() {
+        let rig = rig(None);
+        let asked_code = Arc::new(Mutex::new(Vec::new()));
+        {
+            let host = rig.svc.sandbox().clone();
+            let seen = asked_code.clone();
+            let h2 = host.clone();
+            host.set_asker(Arc::new(move |req| {
+                seen.lock().unwrap().push(req.code.clone());
+                h2.complete(&req.chat_id, &req.call_id, crate::sandbox::SandboxResult { stdout: "42\n".into(), ..Default::default() }).unwrap();
+            }));
+        }
+        let always_refused = Arc::new(AtomicUsize::new(0));
+        let svc = rig.svc.clone();
+        let events = rig.events.clone();
+        let refused = always_refused.clone();
+        let emit: ChatEmitter = Arc::new(move |e: ChatEvent| {
+            if let Some(t) = &e.tool {
+                if t.status == ToolStatus::Asking {
+                    if svc.answer_tool_call(&e.chat_id, &t.call_id, Decision::Always).is_err() {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                    svc.answer_tool_call(&e.chat_id, &t.call_id, Decision::Once).unwrap();
+                }
+            }
+            events.lock().unwrap().push(e);
+        });
+        let p = once_then_text(vec![py(1), py(2), py(1)]);
+        let s = ToolSettings { run_python: true, ..Default::default() };
+        rig.svc
+            .reply_loop(&p, "", "m", &ModelRef::local("m"), &rig.chat_id, ChatOptions { use_tools: true, ..Default::default() }, s, emit, CancellationToken::new())
+            .await
+            .unwrap();
+        // Every call got its own card (a repeated id is renamed first), each asked about even after "Always".
+        let asking = rig.events.lock().unwrap().iter().filter(|e| e.tool.as_ref().is_some_and(|t| t.status == ToolStatus::Asking)).count();
+        assert_eq!(asking, 3);
+        assert_eq!(always_refused.load(Ordering::SeqCst), 3);
+        assert_eq!(asked_code.lock().unwrap().len(), 3);
+        let saved = rig.saved();
+        let statuses: Vec<_> = saved.messages.iter().flat_map(|m| m.parts.iter()).filter_map(|p| match p {
+            Part::ToolResult { status, .. } => Some(status.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(statuses, ["done", "done", "done"]);
+    }
+
+    #[tokio::test]
+    async fn a_card_nobody_answers_closes_itself() {
+        let rig = rig(None);
+        let p = once_then_text(vec![calc(1)]);
+        tokio::time::pause();
+        let svc = rig.svc.clone();
+        let (id, emit) = (rig.chat_id.clone(), rig.emitter(None));
+        let p = Arc::new(p);
+        let task = tokio::spawn(async move {
+            svc.reply_loop(p.as_ref(), "", "m", &ModelRef::local("m"), &id, ChatOptions { use_tools: true, ..Default::default() }, settings(), emit, CancellationToken::new()).await
+        });
+        tokio::time::sleep(CARD_EXPIRY + std::time::Duration::from_secs(1)).await;
+        task.await.unwrap().unwrap();
+        assert_eq!(rig.runner.n.load(Ordering::SeqCst), 0);
+        assert!(rig.svc.answer_tool_call(&rig.chat_id, "c1", Decision::Once).is_err());
     }
 
     #[tokio::test]

@@ -80,7 +80,7 @@ describe("client transport switch", () => {
     await getToolSettings();
     expect(invokeMock).toHaveBeenCalledWith("remote_call", { command: "get_tool_settings", args: null });
     invokeMock.mockClear();
-    await saveToolSettings({ readFile: true, listFolder: false, calculator: false, currentTime: false, folders: ["C:\\x"] });
+    await saveToolSettings({ readFile: true, listFolder: false, calculator: false, currentTime: false, runPython: false, folders: ["C:\\x"] });
     expect(invokeMock.mock.calls.some((c) => c[0] === "remote_call")).toBe(false);
     expect(invokeMock.mock.calls[0][0]).toBe("save_tool_settings");
   });

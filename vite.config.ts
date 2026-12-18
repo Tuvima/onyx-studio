@@ -7,6 +7,8 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  // The Python sandbox runs in a module worker (src/lib/sandbox/worker.ts).
+  worker: { format: "es" },
   server: {
     port: 1420,
     strictPort: true,

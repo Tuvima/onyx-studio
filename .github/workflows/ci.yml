@@ -37,6 +37,13 @@ jobs:
         shell: bash
         run: |
           node scripts/fetch-uv.mjs "$(rustc -vV | sed -n 's/^host: //p')"
+      - name: Cache the bundled Python (Pyodide)
+        uses: actions/cache@v4
+        with:
+          path: public/pyodide
+          key: pyodide-${{ hashFiles('scripts/fetch-pyodide.mjs') }}
+      - name: Fetch the pinned Python for the code sandbox (SHA-256 checked)
+        run: node scripts/fetch-pyodide.mjs
 
       - run: pnpm lint
 
@@ -80,6 +87,13 @@ jobs:
         shell: bash
         run: |
           node scripts/fetch-uv.mjs "$(rustc -vV | sed -n 's/^host: //p')"
+      - name: Cache the bundled Python (Pyodide)
+        uses: actions/cache@v4
+        with:
+          path: public/pyodide
+          key: pyodide-${{ hashFiles('scripts/fetch-pyodide.mjs') }}
+      - name: Fetch the pinned Python for the code sandbox (SHA-256 checked)
+        run: node scripts/fetch-pyodide.mjs
 
       - name: Compile the desktop app (debug, no installer)
         run: pnpm tauri build --debug --no-bundle

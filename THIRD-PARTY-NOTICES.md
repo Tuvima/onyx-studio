@@ -19,6 +19,30 @@ Onyx Studio is an independent project. It is not made by, endorsed by or affilia
 
 If a future version bundles Basalt in the installer instead of downloading it, that version must include Basalt's `LICENSE` and `THIRD_PARTY_LICENSES` unchanged, as the MIT License requires.
 
+## Python for the code sandbox (P42, release 0.6)
+
+The "Run Python code" tool runs the AI's code in [Pyodide](https://github.com/pyodide/pyodide) (Python compiled to WebAssembly) inside an isolated worker. Pyodide 314.0.8 and the packages below are **bundled** in the installer (about 30 MB), fetched at build time by `scripts/fetch-pyodide.mjs` from Pyodide's official GitHub release and checked against a pinned SHA-256 (the release archive, then each wheel against the release's own lock file). Nothing is downloaded when the app runs.
+
+**Licence compatibility.** Pyodide is under the Mozilla Public License 2.0, a file-level ("weak") copyleft licence. It allows shipping the unmodified files next to MIT-licensed code, provided the notice and a pointer to the source are kept. Onyx Studio ships Pyodide's files **unmodified** and as separate files (`public/pyodide/`, never merged into Onyx Studio's own code), keeps the notice in `pyodide/NOTICE.txt` inside the app, and the source is at <https://github.com/pyodide/pyodide/tree/314.0.8>. No GPL or other strong-copyleft component is bundled; each package keeps its own licence file inside its wheel (`*.dist-info`).
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| [Pyodide](https://github.com/pyodide/pyodide) (runtime, `pyodide.mjs`, `pyodide.asm.*`) | 314.0.8 | MPL-2.0 (includes CPython under the PSF License and Emscripten under MIT/UIUC) |
+| Python standard library (`python_stdlib.zip`) | 3.14.2 | PSF License |
+| [NumPy](https://numpy.org) | 2.4.6 | BSD-3-Clause (with 0BSD, MIT, Zlib, CC0-1.0 parts) |
+| [pandas](https://pandas.pydata.org) | 3.0.2 | BSD-3-Clause |
+| [Matplotlib](https://matplotlib.org) (with DejaVu and STIX fonts) | 3.10.8 | Matplotlib licence (PSF-based, BSD-compatible); DejaVu fonts (free licence), STIX fonts (SIL OFL 1.1) |
+| contourpy | 1.3.3 | BSD-3-Clause |
+| cycler | 0.12.1 | BSD-3-Clause |
+| fonttools | 4.62.1 | MIT |
+| kiwisolver | 1.5.0 | BSD-3-Clause |
+| packaging | 26.1 | Apache-2.0 or BSD-2-Clause |
+| Pillow | 12.2.0 | MIT-CMU (HPND) |
+| pyparsing | 3.3.2 | MIT |
+| python-dateutil | 2.9.0.post0 | Apache-2.0 or BSD-3-Clause |
+| pytz | 2026.1.post1 | MIT |
+| six | 1.17.0 | MIT |
+
 ## AI models
 
 Models are downloaded from Hugging Face at your request. Each model has its own licence (for example, Qwen models are released under Apache-2.0), shown on its model page. You are responsible for following the licence of each model you download. Onyx Studio does not host or redistribute models.

@@ -68,3 +68,17 @@ describe("tool cards", () => {
     expect(onToolAnswer).toHaveBeenCalledWith("k9", "once");
   });
 });
+
+describe("the Python card (P42)", () => {
+  const code = "import numpy as np\nprint(np.arange(5).sum())";
+  it("shows the whole code, asks every time and offers no \"Always allow\"", async () => {
+    const onAnswer = vi.fn();
+    renderWithProviders(<ToolCard summary="Run this Python code (no internet, no access to your files)" name="run_python" args={JSON.stringify({ code })} status="asking" callId="k" chatId="c" onAnswer={onAnswer} />);
+    expect(screen.getByLabelText("The Python code").textContent).toBe(code);
+    expect(screen.queryByRole("button", { name: "Always allow for this chat" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    await userEvent.click(screen.getByRole("button", { name: "Don’t allow" }));
+    expect(onAnswer.mock.calls.map((c) => c[0])).toEqual(["once", "deny"]);
+    expect(await screen.findByText("The code can't see any of your files.")).toBeTruthy();
+  });
+});

@@ -137,6 +137,10 @@ mod tests {
             // P33/P35: tools run on the PC (its folders, its approval), and the phone only answers the card
             // through `remote_call`. Folder settings and the Connect-an-app screen are PC-only.
             "answer_tool_call",
+            "sandbox_result",
+            "sandbox_input_files",
+            "get_sandbox_folder",
+            "set_sandbox_folder",
             "get_tool_settings",
             "save_tool_settings",
             // P34/P36: connections and the answer format are managed on the PC; a phone reads them through

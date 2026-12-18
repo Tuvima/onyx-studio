@@ -21,3 +21,4 @@ target/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+public/pyodide/

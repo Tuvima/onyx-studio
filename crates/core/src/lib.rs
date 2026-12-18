@@ -33,6 +33,7 @@ pub mod release;
 pub mod remote;
 pub mod router;
 pub mod runtime;
+pub mod sandbox;
 pub mod search;
 pub mod secrets;
 pub mod server;
