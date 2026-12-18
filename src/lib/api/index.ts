@@ -711,6 +711,14 @@ export async function previewSettings(settings: Settings, modelId?: string): Pro
   if (!isTauri()) {
     const tight = settings.simple.conversationLength === "longest" && !settings.simple.saveMemory;
     return {
+      split: {
+        gpuModel: 12_966_319_260,
+        ramModel: 8_566_565_376,
+        conversation: 123_153_408,
+        free: 3_976_888_164,
+        sentence:
+          "On your 17.1 GB graphics card the model uses 13.0 GB and the conversation memory 0.1 GB, leaving 4.0 GB free. Another 8.6 GB of the model sits in RAM.",
+      },
       badge: tight ? "wont-run" : "ram-help",
       estimate: false,
       why: tight

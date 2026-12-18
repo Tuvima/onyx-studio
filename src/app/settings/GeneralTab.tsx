@@ -20,6 +20,7 @@ import {
   showRow,
   withOverride,
 } from "./advanced";
+import { MemorySplitBar } from "./MemorySplitBar";
 import { Choice, SwitchRow, inputClass } from "./ui";
 
 const LENGTHS: { value: ConversationLength; label: string }[] = [
@@ -267,6 +268,7 @@ export function GeneralTab() {
               <span className={cx("text-[13px] font-semibold", GUARD_TEXT[rail.tone])}>Checked against this PC</span>
               <h2 className="m-0 text-xl font-semibold text-stone-50">{rail.title}</h2>
               <p className="m-0 leading-relaxed">{preview.data.why}</p>
+              {view === "advanced" && preview.data.split ? <MemorySplitBar split={preview.data.split} /> : null}
               {Object.keys(preview.data.largestContext).length > 0 ? (
                 <>
                   <button type="button" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)} className="cursor-pointer self-start border-0 bg-transparent p-0 text-[13px] text-text-secondary underline">

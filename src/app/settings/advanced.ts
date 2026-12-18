@@ -1,5 +1,5 @@
 // Pure helpers for Settings > General: the Advanced rows, presets and the guard-rail wording.
-import type { FitBadge, Settings } from "../../lib/api";
+import type { FitBadge, MemorySplit, Settings } from "../../lib/api";
 
 export interface RowOption {
   value: unknown;
@@ -185,4 +185,34 @@ export const GUARD_TEXT = { ok: "text-ok", warn: "text-ember-300", error: "text-
 /** "Starts at 378,880 tokens" style lines for "Show details". */
 export function contextLines(largest: Record<string, { starts: number; fits: number }>): string[] {
   return Object.entries(largest).map(([kv, v]) => `${kv}: up to ${v.starts.toLocaleString("en-US")} tokens`);
+}
+
+export interface SplitSegment {
+  key: "gpuModel" | "ramModel" | "conversation" | "free";
+  label: string;
+  bytes: number;
+  /** Share of the whole bar, 0 to 100; the four add up to 100. */
+  percent: number;
+  /** "12.9 GB", one decimal. */
+  gb: string;
+}
+
+const SPLIT_LABELS: Record<SplitSegment["key"], string> = {
+  gpuModel: "Model on the graphics card",
+  ramModel: "Model in RAM",
+  conversation: "Conversation memory",
+  free: "Free",
+};
+
+/** The stacked bar's four parts, in order, with the sizes in GB (one decimal) and shares that add up to 100. */
+export function splitSegments(split: MemorySplit): SplitSegment[] {
+  const keys: SplitSegment["key"][] = ["gpuModel", "ramModel", "conversation", "free"];
+  const total = keys.reduce((n, k) => n + split[k], 0);
+  return keys.map((key) => ({
+    key,
+    label: SPLIT_LABELS[key],
+    bytes: split[key],
+    percent: total > 0 ? (split[key] / total) * 100 : 0,
+    gb: `${(split[key] / 1_000_000_000).toFixed(1)} GB`,
+  }));
 }

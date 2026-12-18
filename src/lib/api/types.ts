@@ -222,12 +222,23 @@ export interface ContextLimit {
   fits: number;
 }
 
+/** How the chosen settings share graphics memory and RAM (bytes), plus a plain-words sentence. */
+export interface MemorySplit {
+  gpuModel: number;
+  ramModel: number;
+  conversation: number;
+  free: number;
+  sentence: string;
+}
+
 export interface Fit {
   badge: FitBadge;
   /** True when guessed from the file size (the model isn't downloaded yet). */
   estimate: boolean;
   why: string;
   largestContext: Record<string, ContextLimit>;
+  /** Memory split for the chosen settings; missing for estimates. */
+  split?: MemorySplit | null;
 }
 
 export type Goal = "chat" | "code" | "pictures" | "video" | "long-documents";

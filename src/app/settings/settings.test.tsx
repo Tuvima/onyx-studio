@@ -89,6 +89,17 @@ describe("General: guard rail", () => {
     expect((await api.getSettings()).presets).toEqual([]);
   }, 20000);
 
+  it("Advanced: shows how memory is split, in plain words", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    await screen.findByText("Will start, with RAM help");
+    expect(screen.queryByTestId("memory-split")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    const bar = await screen.findByTestId("memory-split");
+    expect(within(bar).getByText(/leaving 4\.0 GB free\. Another 8\.6 GB of the model sits in RAM\./)).toBeTruthy();
+    expect(within(bar).getByText("Model on the graphics card 13.0 GB")).toBeTruthy();
+    expect(within(bar).getByText("Conversation memory 0.1 GB")).toBeTruthy();
+  });
+
   it("Advanced: shows rows, marks a change and resets it, and shows the Basalt config", async () => {
     renderWithProviders(<SettingsPage />, "/settings?tab=general");
     await screen.findByText("Will start, with RAM help");

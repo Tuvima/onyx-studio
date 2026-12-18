@@ -42,6 +42,64 @@ pub struct Fit {
     pub why: String,
     /// Largest context by KV type (`fp16`, `int8`, ...). Empty for estimates.
     pub largest_context: BTreeMap<String, ContextLimit>,
+    /// How the chosen settings share graphics memory and RAM. None for estimates.
+    #[serde(default)]
+    pub split: Option<MemorySplit>,
+}
+
+/// How the settings split memory (all in bytes). The four parts add up to `total()`:
+/// the graphics card's memory (`gpu_model + conversation + free`) plus the part of the model kept in RAM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySplit {
+    /// Model parts, working space and the engine's own needs on the graphics card.
+    pub gpu_model: u64,
+    /// Model parts that are kept in RAM instead of on the card.
+    pub ram_model: u64,
+    /// Memory for the conversation so far (the KV cache) on the card.
+    pub conversation: u64,
+    /// Graphics memory left over.
+    pub free: u64,
+    /// Plain-words sentence for the screen.
+    pub sentence: String,
+}
+
+impl MemorySplit {
+    /// The four parts together.
+    pub fn total(&self) -> u64 {
+        self.gpu_model + self.ram_model + self.conversation + self.free
+    }
+
+    /// Builds the split (and its sentence) from the parts.
+    pub fn new(gpu_model: u64, ram_model: u64, conversation: u64, free: u64) -> Self {
+        let mut s = MemorySplit {
+            gpu_model,
+            ram_model,
+            conversation,
+            free,
+            sentence: String::new(),
+        };
+        s.sentence = s.describe();
+        s
+    }
+
+    fn describe(&self) -> String {
+        let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+        let card = self.gpu_model + self.conversation + self.free;
+        let mut text = format!(
+            "On your {} graphics card the model uses {} and the conversation memory {}, leaving {} free.",
+            gb(card),
+            gb(self.gpu_model),
+            gb(self.conversation),
+            gb(self.free)
+        );
+        if self.ram_model > 0 {
+            text.push_str(&format!(" Another {} of the model sits in RAM.", gb(self.ram_model)));
+        } else {
+            text.push_str(" The whole model fits on the card.");
+        }
+        text
+    }
 }
 
 /// What Basalt's `--gpu-plan` says.
@@ -58,6 +116,9 @@ pub struct Plan {
     /// Bytes of RAM available.
     pub host_available: u64,
     pub warning: String,
+    /// The memory split, when Basalt listed its graphics cards.
+    #[serde(default)]
+    pub split: Option<MemorySplit>,
 }
 
 /// Basalt's own verdict words.
@@ -88,8 +149,41 @@ struct RawMemory {
     #[serde(default)]
     why: String,
     host: Option<RawHost>,
+    experts: Option<RawExperts>,
+    #[serde(default)]
+    cards: Vec<RawCard>,
     #[serde(default)]
     largest_context: BTreeMap<String, RawLimit>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawExperts {
+    #[serde(default)]
+    bytes: u64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawCardKv {
+    #[serde(default)]
+    bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCard {
+    #[serde(default)]
+    total: u64,
+    #[serde(default)]
+    weights: u64,
+    #[serde(default)]
+    kv: RawCardKv,
+    #[serde(default)]
+    workspace: u64,
+    #[serde(default)]
+    runtime: u64,
+    #[serde(default)]
+    vision: u64,
+    #[serde(default)]
+    experts: RawExperts,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,6 +218,7 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         "ram" => Verdict::Ram,
         _ => Verdict::No,
     };
+    let split = split_from_cards(&mem.cards, mem.experts.as_ref().map(|e| e.bytes).unwrap_or(0));
     let host = mem.host.unwrap_or(RawHost {
         total: 0,
         available: 0,
@@ -149,7 +244,28 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         host_total: host.total,
         host_available: host.available,
         warning: raw.warning,
+        split,
     })
+}
+
+/// Adds up the cards: the model and working space on the card, the conversation memory, what is free, and the
+/// experts (model parts) that are not on any card and so live in RAM.
+fn split_from_cards(cards: &[RawCard], all_experts: u64) -> Option<MemorySplit> {
+    if cards.is_empty() {
+        return None;
+    }
+    let total: u64 = cards.iter().map(|c| c.total).sum();
+    let on_card_experts: u64 = cards.iter().map(|c| c.experts.bytes).sum();
+    let conversation: u64 = cards.iter().map(|c| c.kv.bytes).sum();
+    let gpu_model: u64 = cards
+        .iter()
+        .map(|c| c.weights + c.experts.bytes + c.vision + c.workspace + c.runtime)
+        .sum();
+    // Never let the parts exceed the card: whatever does not fit shows as a full card.
+    let gpu_model = gpu_model.min(total.saturating_sub(conversation));
+    let free = total.saturating_sub(gpu_model + conversation);
+    let ram_model = all_experts.saturating_sub(on_card_experts);
+    Some(MemorySplit::new(gpu_model, ram_model, conversation, free))
 }
 
 /// Turns a plan into the badge the screens show.
@@ -169,6 +285,7 @@ pub fn fit_from_plan(plan: &Plan) -> Fit {
         estimate: false,
         why,
         largest_context: plan.largest_context.clone(),
+        split: plan.split.clone(),
     }
 }
 
@@ -210,6 +327,7 @@ pub fn estimate_fit_with(
         estimate: true,
         why: why.into(),
         largest_context: BTreeMap::new(),
+        split: None,
     }
 }
 
@@ -289,6 +407,48 @@ mod tests {
         assert_eq!(p.largest_context["nvfp4"].starts, 1_048_576);
         assert_eq!(p.host_total, 19_123_614_060);
         assert_eq!(p.host_available, 13_995_663_360);
+    }
+
+    #[test]
+    fn memory_split_adds_up_and_reads_plainly() {
+        let p = parse_plan(FIXTURE).unwrap();
+        let split = p.split.clone().expect("the fixture lists a card");
+        // Card: 17,066,360,832 total. Model on card = weights + experts + workspace + runtime.
+        assert_eq!(split.gpu_model, 2_707_323_904 + 9_552_991_744 + 179_921_120 + 526_082_492);
+        assert_eq!(split.conversation, 123_153_408);
+        assert_eq!(split.free, 17_066_360_832 - split.gpu_model - split.conversation);
+        // The rest of the experts (18,119,557,120 in all) are in RAM.
+        assert_eq!(split.ram_model, 18_119_557_120 - 9_552_991_744);
+        // The graphics-card parts add up to the card, and all four to the card plus RAM.
+        assert_eq!(split.gpu_model + split.conversation + split.free, 17_066_360_832);
+        assert_eq!(split.total(), 17_066_360_832 + split.ram_model);
+        assert_eq!(
+            split.sentence,
+            "On your 17.1 GB graphics card the model uses 13.0 GB and the conversation memory 0.1 GB, leaving 4.0 GB free. Another 8.6 GB of the model sits in RAM."
+        );
+        assert_eq!(fit_from_plan(&p).split, p.split);
+    }
+
+    #[test]
+    fn memory_split_wording_without_ram_and_never_over_the_card() {
+        let s = MemorySplit::new(10_000_000_000, 0, 1_000_000_000, 5_000_000_000);
+        assert!(s.sentence.contains("The whole model fits on the card."));
+        assert!(!s.sentence.contains("RAM"));
+        assert_eq!(s.total(), 16_000_000_000);
+        // Parts that are larger than the card are squeezed to fit it, so the bar never overflows.
+        let cards = vec![RawCard {
+            total: 1_000,
+            weights: 5_000,
+            kv: RawCardKv { bytes: 200 },
+            workspace: 0,
+            runtime: 0,
+            vision: 0,
+            experts: RawExperts { bytes: 0 },
+        }];
+        let s = split_from_cards(&cards, 0).unwrap();
+        assert_eq!(s.gpu_model + s.conversation + s.free, 1_000);
+        assert_eq!(s.free, 0);
+        assert!(split_from_cards(&[], 5).is_none());
     }
 
     #[test]

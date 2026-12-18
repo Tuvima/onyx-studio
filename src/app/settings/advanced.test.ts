@@ -12,6 +12,7 @@ import {
   removeUserPreset,
   restoreUserPreset,
   showRow,
+  splitSegments,
   withOverride,
 } from "./advanced";
 
@@ -92,5 +93,17 @@ describe("user presets", () => {
     expect(restored.presets.map((p) => p.name)).toEqual(["A", "B"]);
     expect(restoreUserPreset(restored, { ...b, name: "a" }, 0)).toBe(restored);
     expect(removeUserPreset(base, "Recommended")).toEqual(base);
+  });
+});
+
+describe("memory split", () => {
+  const split = { gpuModel: 12_966_319_260, ramModel: 8_566_565_376, conversation: 123_153_408, free: 3_976_888_164, sentence: "x" };
+
+  it("makes four parts that add up to 100 percent, in GB with one decimal", () => {
+    const parts = splitSegments(split);
+    expect(parts.map((p) => p.key)).toEqual(["gpuModel", "ramModel", "conversation", "free"]);
+    expect(parts.map((p) => p.gb)).toEqual(["13.0 GB", "8.6 GB", "0.1 GB", "4.0 GB"]);
+    expect(parts.reduce((n, p) => n + p.percent, 0)).toBeCloseTo(100, 6);
+    expect(splitSegments({ ...split, gpuModel: 0, ramModel: 0, conversation: 0, free: 0 }).every((p) => p.percent === 0)).toBe(true);
   });
 });
