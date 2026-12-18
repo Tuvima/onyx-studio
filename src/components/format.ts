@@ -2,6 +2,7 @@ const GB = 1_000_000_000;
 
 /** "14.4 GB", "4.2 MB" (decimal units, as the mockups show). */
 export function formatBytes(bytes: number): string {
+  if (bytes >= 1000 * GB) return `${(bytes / (1000 * GB)).toFixed(1)} TB`;
   if (bytes >= GB) return `${(bytes / GB).toFixed(1)} GB`;
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
   if (bytes >= 1000) return `${Math.round(bytes / 1000)} KB`;

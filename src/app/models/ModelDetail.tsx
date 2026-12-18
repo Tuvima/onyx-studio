@@ -80,7 +80,7 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
   return (
     <article aria-label={r.name} className="flex min-w-0 flex-col gap-5 p-5 md:p-7">
       {onBack ? (
-        <div>
+        <div className="min-[900px]:hidden">
           <Button variant="ghost" size="sm" onClick={onBack} leading={<ArrowLeft size={14} aria-hidden="true" />}>
             Back
           </Button>
