@@ -334,7 +334,14 @@ pub(crate) fn load_full(app: &Path, id: &str) -> Result<Chat> {
     Ok(chat)
 }
 
-/// Writes a chat exactly as given (every branch) and updates the search index.
+/// One writer of chat files at a time (see [`save_chat`]).
+static CHAT_WRITES: Mutex<()> = Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    CHAT_WRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Writes a chat exactly as given (every branch) and updates the search index. Hold [`write_lock`].
 fn write_full(app: &Path, chat: &mut Chat) -> Result<()> {
     for m in chat
         .messages
@@ -353,6 +360,9 @@ fn write_full(app: &Path, chat: &mut Chat) -> Result<()> {
 /// `messages` is the branch to show. Every message already stored that is not on it is kept as another
 /// branch, so saving a chat (for example to change its model) can never lose a branch.
 pub fn save_chat(app: &Path, mut chat: Chat) -> Result<Chat> {
+    // Read-merge-write must not interleave with another writer (for example an answer finishing while the
+    // screen or a paired device saves or picks a branch), or the other writer's messages would be lost.
+    let _w = write_lock();
     let stamp = now();
     if chat.id.is_empty() {
         chat.id = new_id();
@@ -510,6 +520,7 @@ fn fill_siblings(chat: &mut Chat) {
 /// Shows another branch: the one that contains the message `message_id` (an alternative of a shown message,
 /// or any message found by search). Nothing is deleted. Returns the chat.
 pub fn select_branch(app: &Path, chat_id: &str, message_id: &str) -> Result<Chat> {
+    let _w = write_lock();
     let mut chat = load_full(app, chat_id)?;
     show_message(&mut chat, message_id)?;
     write_full(app, &mut chat)?;
@@ -1223,6 +1234,7 @@ impl ChatService {
             .unwrap_or(true);
         if !answered {
             // Nothing came back: put the earlier answer back on screen.
+            let _w = write_lock();
             if let Ok(mut c) = load_full(&self.app, chat_id) {
                 if show_message(&mut c, message_id).is_ok() {
                     let _ = write_full(&self.app, &mut c);

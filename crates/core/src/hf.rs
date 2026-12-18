@@ -194,7 +194,9 @@ impl HfService {
     /// Hugging Face is asked, and on any network trouble the older copy (marked `stale`) is returned.
     /// With no copy and no network the error says so, and the screen falls back to the catalog text.
     pub async fn details(&self, repo: &str) -> Result<HfDetails> {
-        if parse_hf_link(&format!("{HF_BASE}/{repo}")).is_none() {
+        // The whole input must be exactly "owner/name": extra segments ("a/b/..\x"), queries or fragments would
+        // reach the cache file name (where `\` is a folder separator on Windows) and the request path.
+        if parse_hf_link(&format!("{HF_BASE}/{repo}")).is_none_or(|l| l.repo != repo) {
             return Err(OnyxError::Invalid(
                 "That isn't a Hugging Face model.".into(),
             ));
@@ -363,5 +365,8 @@ mod tests {
         let svc = service(dir.path(), "http://127.0.0.1:9");
         assert!(svc.details("../../etc/passwd").await.is_err());
         assert!(svc.details("nope").await.is_err());
+        assert!(svc.details("a/b/..\\..\\..\\x").await.is_err());
+        assert!(svc.details("a/b?x=1").await.is_err());
+        assert!(svc.details("a/b/").await.is_err());
     }
 }
