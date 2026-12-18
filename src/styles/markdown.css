@@ -139,3 +139,13 @@
     animation: none;
   }
 }
+
+/* Find in chat (P31): every match softly, the current one in the ember accent with dark text. */
+::highlight(find-all) {
+  background-color: rgb(255 121 0 / 0.3);
+  color: inherit;
+}
+::highlight(find-current) {
+  background-color: var(--color-ember-500);
+  color: var(--color-stone-950);
+}

@@ -6,6 +6,7 @@ import { CloudTab } from "./CloudTab";
 import { ComputerTab } from "./ComputerTab";
 import { DevicesTab } from "./DevicesTab";
 import { GeneralTab } from "./GeneralTab";
+import { InstructionsTab } from "./InstructionsTab";
 import { PhoneTab } from "./PhoneTab";
 import { PowerTab } from "./PowerTab";
 import { SourcesTab } from "./SourcesTab";
@@ -13,6 +14,7 @@ import { SourcesTab } from "./SourcesTab";
 export const SETTINGS_TABS = [
   { id: "phone", label: "This phone" },
   { id: "general", label: "General" },
+  { id: "instructions", label: "Instructions" },
   { id: "sources", label: "Model sources" },
   { id: "power", label: "When it runs" },
   { id: "cloud", label: "Cloud models" },
@@ -23,7 +25,7 @@ export const SETTINGS_TABS = [
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 /** What a phone can change on its own: the PC it uses and its name, and its own cloud keys. Everything else is on the PC. */
-const PHONE_TABS: SettingsTabId[] = ["phone", "cloud"];
+const PHONE_TABS: SettingsTabId[] = ["phone", "instructions", "cloud"];
 
 /** The tabs this device shows (a phone shows only its own). */
 export function visibleTabs(phone: boolean = isMobile()) {
@@ -39,6 +41,7 @@ export function tabFromParam(param: string | null, phone: boolean = isMobile()):
 const PANELS: Record<SettingsTabId, () => ReactNode> = {
   phone: () => <PhoneTab />,
   general: () => <GeneralTab />,
+  instructions: () => <InstructionsTab />,
   sources: () => <SourcesTab />,
   power: () => <PowerTab />,
   cloud: () => <CloudTab />,
@@ -46,7 +49,7 @@ const PANELS: Record<SettingsTabId, () => ReactNode> = {
   computer: () => <ComputerTab />,
 };
 
-/** Settings area (route `/settings`). Sub-navigation lives in `?tab=<general|sources|power|cloud|devices|computer>`. */
+/** Settings area (route `/settings`). Sub-navigation lives in `?tab=<general|instructions|sources|power|cloud|devices|computer>`. */
 export function SettingsPage() {
   const [params] = useSearchParams();
   const tab = tabFromParam(params.get("tab"));
