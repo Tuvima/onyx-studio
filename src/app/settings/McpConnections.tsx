@@ -6,17 +6,71 @@ import type { McpImportCandidate, McpKind, McpServer, NewMcpServer } from "../..
 import { Button, Card, ErrorState, cx, toShownError } from "../../components";
 import { Note, SwitchRow, inputClass } from "./ui";
 
-/** Splits a line like `npx -y pkg "D:\My Notes"` into the program and its arguments (quotes keep spaces together). */
+/** Characters that separate arguments: exactly the list the PC uses (`is_space` in crates/core/src/mcp.rs). */
+const SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+
+/**
+ * Splits a line like `npx -y pkg "D:\My Notes"` into the program and its arguments, by the Windows rule
+ * (CommandLineToArgvW): quotes keep spaces together, `\"` is a quote inside an argument, and backslashes count
+ * as escapes only right before a quote. So `D:\Notes` stays as typed.
+ */
 export function splitCommandLine(line: string): { command: string; args: string[] } {
+  const c = Array.from(line);
   const parts: string[] = [];
-  const re = /"((?:[^"\\]|\\.)*)"|(\S+)/g;
-  for (let m = re.exec(line); m; m = re.exec(line)) parts.push(m[1] !== undefined ? m[1].replace(/\\"/g, '"') : m[2]);
+  let i = 0;
+  while (i < c.length) {
+    while (i < c.length && SPACE.test(c[i])) i++;
+    if (i >= c.length) break;
+    let cur = "";
+    let quoted = false;
+    while (i < c.length) {
+      if (c[i] === "\\") {
+        let n = 0;
+        while (c[i] === "\\") {
+          n++;
+          i++;
+        }
+        if (c[i] === '"') {
+          cur += "\\".repeat(Math.floor(n / 2));
+          if (n % 2 === 1) {
+            cur += '"';
+            i++;
+          }
+        } else cur += "\\".repeat(n);
+      } else if (c[i] === '"') {
+        quoted = !quoted;
+        i++;
+      } else if (!quoted && SPACE.test(c[i])) break;
+      else cur += c[i++];
+    }
+    parts.push(cur);
+  }
   return { command: parts[0] ?? "", args: parts.slice(1) };
 }
 
-/** The line shown before a command is saved (the same quoting the PC uses to check it). */
+/**
+ * The line shown before a command is saved. It is exactly what the PC writes (`command_line` in
+ * crates/core/src/mcp.rs) and reads back with `splitCommandLine` into the same arguments: an argument that is
+ * empty or has a space or a quote goes in quotes, a quote inside it becomes `\"`, and backslashes are doubled only
+ * right before a quote or the closing quote.
+ */
 export function commandLineOf(command: string, args: string[]): string {
-  const q = (s: string) => (s === "" || /[\s"]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s);
+  const q = (s: string) => {
+    if (s !== "" && !s.includes('"') && !SPACE.test(s)) return s;
+    let out = '"';
+    let slashes = 0;
+    for (const ch of s) {
+      if (ch === "\\") slashes++;
+      else if (ch === '"') {
+        out += "\\".repeat(slashes * 2 + 1) + '"';
+        slashes = 0;
+      } else {
+        out += "\\".repeat(slashes) + ch;
+        slashes = 0;
+      }
+    }
+    return out + "\\".repeat(slashes * 2) + '"';
+  };
   return [command, ...args].map(q).join(" ");
 }
 

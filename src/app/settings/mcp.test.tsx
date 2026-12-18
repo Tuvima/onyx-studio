@@ -6,12 +6,53 @@ import { renderWithProviders } from "../../test-utils";
 import { AnswerFormatRow } from "./AnswerFormatRow";
 import { McpConnections, commandLineOf, splitCommandLine } from "./McpConnections";
 
+/** The same cases as SHARED_LINES in crates/core/src/mcp.rs: the screen and the PC must write identical lines. */
+const SHARED_LINES: [string[], string][] = [
+  [["npx", "-y", "@scope/server", "D:\\My Notes"], 'npx -y @scope/server "D:\\My Notes"'],
+  [["prog", "x y\\"], 'prog "x y\\\\"'],
+  [["prog", 'say "hi"'], 'prog "say \\"hi\\""'],
+  [["prog", ""], 'prog ""'],
+  [["prog", "C:\\path\\"], "prog C:\\path\\"],
+  [["prog", 'a\\"b'], 'prog "a\\\\\\"b"'],
+  [["prog", "D:\\My Notes\\"], 'prog "D:\\My Notes\\\\"'],
+  [["prog", "a\u00a0b"], 'prog "a\u00a0b"'],
+];
+
 describe("command lines", () => {
   it("splits and joins with quotes around spaces, the same way the PC checks them", () => {
     const { command, args } = splitCommandLine('npx -y @scope/server "D:\\My Notes"');
     expect(command).toBe("npx");
     expect(args).toEqual(["-y", "@scope/server", "D:\\My Notes"]);
     expect(commandLineOf(command, args)).toBe('npx -y @scope/server "D:\\My Notes"');
+  });
+
+  it("writes the same lines as the PC, and every line reads back into exactly the same arguments", () => {
+    for (const [parts, line] of SHARED_LINES) {
+      expect(commandLineOf(parts[0], parts.slice(1))).toBe(line);
+      const back = splitCommandLine(line);
+      expect([back.command, ...back.args]).toEqual(parts);
+    }
+    // The case the old quoting got wrong: `x y\` looked like an escaped quote.
+    expect(commandLineOf("prog", ["x y\\"])).not.toBe(commandLineOf("prog", ['x y"']));
+    const alphabet = ["a", " ", '"', "\\", "\u00a0", "é"];
+    const words = [""];
+    for (let len = 1; len <= 4; len++) {
+      for (let n = 0; n < alphabet.length ** len; n++) {
+        let w = "";
+        for (let k = n, j = 0; j < len; j++, k = Math.floor(k / alphabet.length)) w += alphabet[k % alphabet.length];
+        words.push(w);
+      }
+    }
+    const wrong: string[] = [];
+    for (const a of words) {
+      for (let j = 0; j < words.length; j += 7) {
+        const args = [a, words[j], "tail\\"];
+        const line = commandLineOf("prog", args);
+        const back = splitCommandLine(line);
+        if (back.command !== "prog" || JSON.stringify(back.args) !== JSON.stringify(args)) wrong.push(line);
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 });
 

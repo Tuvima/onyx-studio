@@ -1201,7 +1201,9 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "get_answer_format" => out(onyx_core::answer_format::load(&dir)?),
         "compare_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
-            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            let other: onyx_core::chats::ModelRef = arg(&args, "other")?;
+            // Both models follow the paired-device rule: no cloud model unless the owner allowed it.
+            remote::check_device_compare(&dir, &arg::<String>(&args, "chatId")?, &other)?;
             onyx_core::update::check_not_updating()?;
             let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
@@ -1209,7 +1211,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
                 .compare_message(
                     &arg::<String>(&args, "chatId")?,
                     arg(&args, "parts")?,
-                    arg(&args, "other")?,
+                    other,
                     options.unwrap_or_default(),
                     crate::events::chat_emitter(app.clone()),
                 )

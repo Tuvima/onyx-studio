@@ -1613,9 +1613,11 @@ impl ChatService {
             vec![a, b]
         };
 
-        // Save: the first answer that arrived is shown, the other is kept beside it.
+        // Save: the chat's own model's answer is shown (or the other one if it gave none), the other is kept beside
+        // it. If the screen or another device moved the chat to another branch meanwhile, both answers stay with
+        // their question as alternatives and the branch the person moved to is left as it was.
         let mut chat = load_full(&self.app, chat_id)?;
-        let mut shown = false;
+        let mut shown = chat.messages.last().map(|m| m.id.as_str()) != Some(user_id.as_str());
         let mut answers = Vec::new();
         for (side, r) in results.into_iter().enumerate() {
             match r {
@@ -3342,6 +3344,57 @@ mod tests {
         let out = svc2.compare_message(&id2, text("hi"), ModelRef::local("other"), ChatOptions::default(), emit.clone()).await.unwrap();
         assert!(!out.sequential && out.note.is_none());
         assert!(svc2.compare_message(&id2, text("hi"), ModelRef::local("m"), ChatOptions::default(), emit).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn p36_moving_to_another_branch_while_comparing_keeps_both_answers_with_their_question() {
+        let (dir, svc, _l, _c, id) = compare_rig().await;
+        // A chat showing U1 → A1, with another answer A1b to U1 on a second branch.
+        let mut c = load_full(dir.path(), &id).unwrap();
+        let msg = |role, text: &str, parent: Option<&str>| Message {
+            id: new_id(),
+            role,
+            parts: vec![Part::Text { text: text.into() }],
+            model: None,
+            stats: None,
+            reasoning: None,
+            reasoning_ms: None,
+            created_at: now(),
+            parent_id: parent.map(String::from),
+            siblings: Vec::new(),
+        };
+        let u1 = msg(Role::User, "hello", None);
+        let a1 = msg(Role::Assistant, "first answer", Some(&u1.id));
+        let a1b = msg(Role::Assistant, "other answer", Some(&u1.id));
+        let (u1_id, a1b_id) = (u1.id.clone(), a1b.id.clone());
+        c.messages = vec![u1, a1];
+        c.other_messages = vec![a1b];
+        save_chat(dir.path(), c).unwrap();
+        // While the answers are being written, another device (or a search hit) shows the other branch.
+        let (d, chat, b) = (dir.path().to_path_buf(), id.clone(), a1b_id.clone());
+        let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let m2 = moved.clone();
+        let emit: ChatEmitter = Arc::new(move |e: ChatEvent| {
+            if e.side.is_some() && !m2.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                select_branch(&d, &chat, &b).unwrap();
+            }
+        });
+        let other = ModelRef { provider: "openai".into(), model: "gpt-4o".into() };
+        let out = svc.compare_message(&id, text("and now?"), other, ChatOptions::default(), emit).await.unwrap();
+        assert!(moved.load(std::sync::atomic::Ordering::SeqCst));
+        let shown: Vec<_> = get_chat(dir.path(), &id).unwrap().messages.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(shown, [u1_id, a1b_id], "the branch the person moved to is left as it was");
+        // Both answers are kept, each linked to the question they answer, and that branch can be shown again.
+        let full = load_full(dir.path(), &id).unwrap();
+        for a in &out.answers {
+            let m = a.message.as_ref().unwrap();
+            let kept = find_message(&full, &m.id).expect("answer kept");
+            assert_eq!(kept.parent_id.as_deref(), Some(out.user_message_id.as_str()));
+        }
+        let back = select_branch(dir.path(), &id, out.answers[1].message.as_ref().unwrap().id.as_str()).unwrap();
+        let roles: Vec<_> = back.messages.iter().map(|m| m.role).collect();
+        assert_eq!(roles, [Role::User, Role::Assistant, Role::User, Role::Assistant]);
+        assert_eq!(back.messages[2].id, out.user_message_id);
     }
 
     #[tokio::test]

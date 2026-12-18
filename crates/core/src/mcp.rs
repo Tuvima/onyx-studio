@@ -231,14 +231,57 @@ fn sanitize_tool(name: &str) -> String {
         .collect()
 }
 
-/// The exact command line, quoted where it has spaces, for the "this will run" line.
+/// Characters that separate arguments on the shown line. The screen's `commandLineOf` and `splitCommandLine`
+/// use exactly this list, so both sides quote the same way.
+fn is_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n'
+            | '\u{0B}'
+            | '\u{0C}'
+            | '\r'
+            | ' '
+            | '\u{85}'
+            | '\u{A0}'
+            | '\u{1680}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    ) || ('\u{2000}'..='\u{200A}').contains(&c)
+}
+
+/// The exact command line, for the "this will run" line. It can be read back into exactly the same arguments
+/// (the Windows rule, as in `CommandLineToArgvW`): an argument that is empty or has a space or a quote goes in
+/// quotes; a quote inside it becomes `\"`; backslashes are doubled only where they come right before a quote or
+/// the closing quote. Ordinary paths stay as typed: `D:\Notes`, `"D:\My Notes"`.
 pub fn command_line(command: &str, args: &[String]) -> String {
     fn q(s: &str) -> String {
-        if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c == '"') {
-            format!("\"{}\"", s.replace('"', "\\\""))
-        } else {
-            s.to_string()
+        if !s.is_empty() && !s.chars().any(|c| c == '"' || is_space(c)) {
+            return s.to_string();
         }
+        let mut out = String::from("\"");
+        let mut slashes = 0usize;
+        for c in s.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                    out.push('"');
+                    slashes = 0;
+                }
+                _ => {
+                    out.extend(std::iter::repeat_n('\\', slashes));
+                    out.push(c);
+                    slashes = 0;
+                }
+            }
+        }
+        out.extend(std::iter::repeat_n('\\', slashes * 2));
+        out.push('"');
+        out
     }
     std::iter::once(command)
         .chain(args.iter().map(String::as_str))
@@ -254,16 +297,28 @@ fn valid_env_name(n: &str) -> bool {
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
+/// Whether the address points at this PC. Read with the same parser the request uses, so an address such as
+/// `http://example.com\@localhost/` (which goes to example.com) can't pass for this PC.
 fn is_local_host(url: &str) -> bool {
-    let rest = url.split("://").nth(1).unwrap_or("");
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.rsplit('@').next().unwrap_or("");
-    let host = if let Some(h) = host.strip_prefix('[') {
-        h.split(']').next().unwrap_or("")
-    } else {
-        host.split(':').next().unwrap_or("")
+    let Ok(u) = reqwest::Url::parse(url.trim()) else {
+        return false;
     };
-    matches!(host, "localhost" | "127.0.0.1" | "::1") || host.ends_with(".localhost")
+    let host = u.host_str().unwrap_or("");
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.ends_with(".localhost")
+}
+
+/// The address rule: https:// on the internet, http:// only for this PC (and a token never in the open).
+fn check_url(url: &str) -> std::result::Result<(), String> {
+    let u = url.trim();
+    if !(u.starts_with("https://") || u.starts_with("http://")) || reqwest::Url::parse(u).is_err() {
+        return Err("The address must start with https:// (or http:// for this PC).".into());
+    }
+    if u.starts_with("http://") && !is_local_host(u) {
+        return Err(
+            "Addresses on the internet must use https://, so nothing is sent in the open.".into(),
+        );
+    }
+    Ok(())
 }
 
 /// Why `name`/`command`/`url` can't be a connection, in plain words.
@@ -289,24 +344,7 @@ fn check_new(n: &NewMcpServer) -> std::result::Result<(), String> {
             }
         }
         McpKind::Http => {
-            let u = n.url.trim();
-            if !(u.starts_with("https://") || u.starts_with("http://")) {
-                return Err(
-                    "The address must start with https:// (or http:// for this PC).".into(),
-                );
-            }
-            if u.starts_with("http://") && !is_local_host(u) {
-                return Err(
-                    "Addresses on the internet must use https://, so nothing is sent in the open."
-                        .into(),
-                );
-            }
-            if n.token.as_deref().is_some_and(|t| !t.trim().is_empty())
-                && u.starts_with("http://")
-                && !is_local_host(u)
-            {
-                return Err("A token can only be sent over https://.".into());
-            }
+            check_url(&n.url)?;
         }
     }
     Ok(())
@@ -1071,7 +1109,11 @@ impl McpManager {
                     .collect();
                 Client::start_stdio(&s.command, &s.args, &env).await?
             }
-            McpKind::Http => Client::start_http(&s.url, self.secrets.get(&token_account(&s.id)))?,
+            McpKind::Http => {
+                // Checked again here, not only when added: the saved list is a file on disk.
+                check_url(&s.url)?;
+                Client::start_http(&s.url, self.secrets.get(&token_account(&s.id)))?
+            }
         };
         client.initialize().await?;
         Ok(client)
@@ -1492,6 +1534,103 @@ pub(crate) mod tests {
         assert!(parse_mcp_json(r#"{"foo": 1}"#).is_err());
     }
 
+    /// Reads a shown command line back into its parts, by the Windows rule (`CommandLineToArgvW`). The screen's
+    /// `splitCommandLine` does the same.
+    fn split_command_line(line: &str) -> Vec<String> {
+        let c: Vec<char> = line.chars().collect();
+        let (mut out, mut i) = (Vec::new(), 0);
+        while i < c.len() {
+            while i < c.len() && is_space(c[i]) {
+                i += 1;
+            }
+            if i >= c.len() {
+                break;
+            }
+            let (mut cur, mut quoted) = (String::new(), false);
+            while i < c.len() {
+                if c[i] == '\\' {
+                    let start = i;
+                    while i < c.len() && c[i] == '\\' {
+                        i += 1;
+                    }
+                    let n = i - start;
+                    if i < c.len() && c[i] == '"' {
+                        cur.extend(std::iter::repeat_n('\\', n / 2));
+                        if n % 2 == 1 {
+                            cur.push('"');
+                            i += 1;
+                        }
+                    } else {
+                        cur.extend(std::iter::repeat_n('\\', n));
+                    }
+                } else if c[i] == '"' {
+                    quoted = !quoted;
+                    i += 1;
+                } else if !quoted && is_space(c[i]) {
+                    break;
+                } else {
+                    cur.push(c[i]);
+                    i += 1;
+                }
+            }
+            out.push(cur);
+        }
+        out
+    }
+
+    /// The same cases as `src/app/settings/mcp.test.tsx`: the screen and the PC must write identical lines.
+    const SHARED_LINES: &[(&[&str], &str)] = &[
+        (
+            &["npx", "-y", "@scope/server", "D:\\My Notes"],
+            r#"npx -y @scope/server "D:\My Notes""#,
+        ),
+        (&["prog", "x y\\"], r#"prog "x y\\""#),
+        (&["prog", "say \"hi\""], r#"prog "say \"hi\"""#),
+        (&["prog", ""], r#"prog """#),
+        (&["prog", "C:\\path\\"], r"prog C:\path\"),
+        (&["prog", "a\\\"b"], r#"prog "a\\\"b""#),
+        (&["prog", "D:\\My Notes\\"], r#"prog "D:\My Notes\\""#),
+        (&["prog", "a\u{A0}b"], "prog \"a\u{A0}b\""),
+    ];
+
+    #[test]
+    fn the_shown_command_line_reads_back_into_exactly_the_same_arguments() {
+        for (parts, line) in SHARED_LINES {
+            let args: Vec<String> = parts[1..].iter().map(|s| s.to_string()).collect();
+            assert_eq!(command_line(parts[0], &args), *line, "{parts:?}");
+            assert_eq!(split_command_line(line), *parts, "{line}");
+        }
+        // The case the old quoting got wrong: `x y\` looked like an escaped quote.
+        let one = command_line("prog", &["x y\\".into()]);
+        let two = command_line("prog", &["x y\"".into()]);
+        assert_ne!(one, two);
+        // Every argument list made of these characters (up to three arguments of up to four characters) survives
+        // the trip, so the line the person confirms can only describe the arguments that will run.
+        let alphabet = ['a', ' ', '"', '\\', '\u{A0}', 'é'];
+        let mut words = vec![String::new()];
+        for len in 1..=4 {
+            let mut n = 0usize;
+            while n < alphabet.len().pow(len) {
+                let (mut w, mut k) = (String::new(), n);
+                for _ in 0..len {
+                    w.push(alphabet[k % alphabet.len()]);
+                    k /= alphabet.len();
+                }
+                words.push(w);
+                n += 1;
+            }
+        }
+        for a in &words {
+            for b in words.iter().step_by(7) {
+                let args = vec![a.clone(), b.clone(), "tail\\".to_string()];
+                let line = command_line("prog", &args);
+                let back = split_command_line(&line);
+                assert_eq!(back[0], "prog");
+                assert_eq!(back[1..], args[..], "{line}");
+            }
+        }
+    }
+
     #[test]
     fn card_text_is_clean_and_names_the_connection() {
         let t = ExposedTool {
@@ -1600,5 +1739,56 @@ pub(crate) mod tests {
             confirmed_command: String::new(),
         };
         assert!(m.add(n).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn plain_http_is_only_for_this_pc_however_the_address_is_written() {
+        // Each of these goes to another computer, whatever the text after a backslash or `@` suggests.
+        for url in [
+            "http://evil.example\\@localhost/mcp",
+            "http://evil.example\\@127.0.0.1/mcp",
+            "http://127.0.0.1@evil.example/mcp",
+            "http://localhost.evil.example/mcp",
+        ] {
+            assert!(!is_local_host(url), "{url}");
+            assert!(check_url(url).is_err(), "{url}");
+        }
+        for url in [
+            "http://localhost:3000/mcp",
+            "http://127.0.0.1/mcp",
+            "http://[::1]:8080/mcp",
+            "http://LOCALHOST/mcp",
+            "http://tools.localhost/mcp",
+            "https://example.com/mcp",
+        ] {
+            assert!(check_url(url).is_ok(), "{url}");
+        }
+        // An address changed in the saved file is refused when the connection is used, not only when added.
+        let dir = tempfile::tempdir().unwrap();
+        let (m, secrets) = manager(dir.path());
+        let s = m
+            .add(NewMcpServer {
+                name: "Web".into(),
+                kind: McpKind::Http,
+                command: String::new(),
+                args: vec![],
+                env: vec![],
+                url: "https://example.invalid/mcp".into(),
+                token: Some("tok".into()),
+                confirmed_command: String::new(),
+            })
+            .await
+            .unwrap();
+        assert!(secrets.get(&token_account(&s.id)).is_some());
+        m.edit(&s.id, |x| {
+            x.url = "http://evil.example\\@localhost/mcp".into()
+        })
+        .unwrap();
+        let checked = m.check(&s.id).await.unwrap();
+        assert!(
+            checked.error.as_deref().unwrap_or("").contains("https://"),
+            "{:?}",
+            checked.error
+        );
     }
 }
