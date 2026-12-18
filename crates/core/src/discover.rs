@@ -945,6 +945,8 @@ mod tests {
             }],
             recommended_for_vram_gib: None,
             guide_url: None,
+            task: None,
+            base_model: None,
         }]
     }
 

@@ -1134,6 +1134,8 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "cancel_download" => out(cancel_download(app.state::<AppState>(), arg(&args, "id")?)?),
         "list_downloads" => out(list_downloads(app.state::<AppState>())?),
         "get_fit" => out(get_fit(arg(&args, "modelId")?).await?),
+        "get_pack_fits" => out(get_pack_fits(arg(&args, "modelId")?).await?),
+        "get_hf_details" => out(get_hf_details(arg(&args, "repo")?).await?),
         "recommend" => out(recommend(arg(&args, "goals")?).await?),
         _ => Err(ApiError {
             code: "unknown-command".into(),
@@ -1696,4 +1698,212 @@ pub async fn check_official_model(id: String) -> Result<Option<bool>, ApiError> 
     })
     .await?
     .map_err(Into::into)
+}
+
+// ---------- P28: model details and speed sharing ----------
+
+#[cfg(not(client_only))]
+static FIT_CACHE: std::sync::LazyLock<recommend::FitCache> =
+    std::sync::LazyLock::new(recommend::FitCache::default);
+
+#[cfg(not(client_only))]
+/// Measures downloaded versions with Basalt's memory planner; the others are estimated by `recommend::pack_fits`.
+struct InstalledPlanner {
+    basalt: Option<(PathBuf, Vec<(String, String)>)>,
+    local: Vec<LocalModel>,
+    kv: &'static str,
+    ctx: u64,
+}
+
+#[cfg(not(client_only))]
+#[async_trait::async_trait]
+impl recommend::PackPlanner for InstalledPlanner {
+    async fn measure(&self, pack: &onyx_core::catalog::Pack) -> Option<Fit> {
+        let (dir, env) = self.basalt.as_ref()?;
+        let local = self.local.iter().find(|l| l.file == pack.file)?;
+        let plan =
+            onyx_core::plan::run_plan_auto(dir, &local.path, self.kv, self.ctx, "0", None, env)
+                .await
+                .ok()?;
+        Some(onyx_core::plan::fit_from_plan(&plan))
+    }
+    fn state_key(&self, pack: &onyx_core::catalog::Pack) -> String {
+        if self.local.iter().any(|l| l.file == pack.file) {
+            "downloaded".into()
+        } else {
+            String::new()
+        }
+    }
+}
+
+#[cfg(not(client_only))]
+/// Every version of a model with a green, amber or red fit for this PC (measured when downloaded, else estimated).
+/// Answers are remembered, so opening the same model again is instant. The screen shows the list as soon as it
+/// has it and never waits on this.
+#[tauri::command]
+pub async fn get_pack_fits(model_id: String) -> Result<Vec<recommend::PackFit>, ApiError> {
+    let loc = current_locations()?;
+    let catalog = load_catalog(&loc).await?;
+    let model = catalog
+        .iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| OnyxError::NotFound("That model isn't in the list.".into()))?;
+    let hw = hardware_now().await?;
+    let simple = autoconfig::load_settings(&loc.app)?.simple;
+    let install = runtime::get_install_status(&loc.basalt);
+    let basalt = install
+        .path
+        .as_ref()
+        .map(|p| (p.clone(), runtime::runtime_env(p)));
+    let ctx = autoconfig::requested_context(&simple, model.max_context).min(131_072);
+    let kv = autoconfig::kv_for(&simple);
+    let planner = InstalledPlanner {
+        basalt,
+        local: local_models(&loc).await.unwrap_or_default(),
+        kv,
+        ctx,
+    };
+    Ok(recommend::pack_fits(model, &hw, &planner, &FIT_CACHE, &format!("{kv}|{ctx}")).await)
+}
+
+#[cfg(not(client_only))]
+/// Downloads, likes, licence and the model card of a Hugging Face repository (kept for 24 hours; an older copy
+/// when offline; an error when there is nothing, and then the screen shows the catalog text).
+#[tauri::command]
+pub async fn get_hf_details(repo: String) -> Result<onyx_core::hf::HfDetails, ApiError> {
+    let svc = onyx_core::hf::HfService::new(current_locations()?.app, Arc::new(KeyringStore))?;
+    Ok(svc.details(&repo).await?)
+}
+
+/// Opens a web address in the person's browser. The screens ask "Open this page in your browser?" first.
+/// Only `https://` addresses with a host name are opened. Works on computers and phones.
+#[tauri::command]
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), ApiError> {
+    use tauri_plugin_opener::OpenerExt;
+    let ok = url.len() <= 16_384
+        && url.starts_with("https://")
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && url
+            .trim_start_matches("https://")
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|h| h.contains('.') && !h.contains('@'));
+    if !ok {
+        return Err(onyx_core::OnyxError::Invalid(
+            "Onyx Studio only opens secure web addresses (https).".into(),
+        )
+        .into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| {
+        onyx_core::OnyxError::Invalid(format!("The page couldn't be opened: {e}")).into()
+    })
+}
+
+#[cfg(not(client_only))]
+static BENCH_CANCEL: Mutex<Option<CancellationToken>> = Mutex::new(None);
+
+#[cfg(not(client_only))]
+/// Share your speed, step 1 (Measure): stops the AI, runs Basalt's community benchmark, starts the AI again.
+/// Progress arrives as `onyx://progress` (job `bench`). Basalt's own refusal comes back as `refused`.
+#[tauri::command]
+pub async fn start_bench(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    services: State<'_, Services>,
+    submitter: String,
+    model_id: Option<String>,
+) -> Result<onyx_core::bench::BenchOutcome, ApiError> {
+    use onyx_core::server::ServerState;
+    let submitter = onyx_core::bench::validate_submitter(&submitter)?;
+    if services.chats.is_generating() {
+        return Err(OnyxError::Invalid(
+            "Wait for the reply that is being written to finish, then measure.".into(),
+        )
+        .into());
+    }
+    let token = CancellationToken::new();
+    {
+        let mut slot = BENCH_CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(
+                OnyxError::Invalid("A speed measurement is already running.".into()).into(),
+            );
+        }
+        *slot = Some(token.clone());
+    }
+    let result = async {
+        let loc = current_locations()?;
+        let install = runtime::get_install_status(&loc.basalt);
+        let basalt_dir = install
+            .path
+            .clone()
+            .ok_or_else(|| OnyxError::NotFound("Basalt isn't installed yet.".into()))?;
+        let model = resolve_model(&loc, model_id).await?;
+        let emit = progress_emitter(app.clone());
+        let was_on = matches!(
+            state.server.status().state,
+            ServerState::Running | ServerState::Asleep | ServerState::Starting
+        );
+        if was_on {
+            emit(onyx_core::Progress::new(
+                "bench",
+                "stopping",
+                0,
+                0,
+                "Stopping your AI so the graphics card is free…",
+            ));
+            state.server.stop_server().await?;
+        }
+        let env = runtime::runtime_env(&basalt_dir);
+        let outcome = onyx_core::bench::run_bench(
+            &basalt_dir,
+            std::path::Path::new(&model.path),
+            &submitter,
+            &loc.app.join("bench-community"),
+            &env,
+            &emit,
+            &token,
+        )
+        .await;
+        if was_on {
+            emit(onyx_core::Progress::new(
+                "bench",
+                "restarting",
+                0,
+                0,
+                "Starting your AI again…",
+            ));
+            // The speed result matters more than the restart: a failed restart is shown on the Dashboard.
+            let _ = start_server_impl(&state, None, false).await;
+        }
+        emit(onyx_core::Progress::new("bench", "done", 0, 0, ""));
+        Ok::<_, ApiError>(outcome?)
+    }
+    .await;
+    *BENCH_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+#[cfg(not(client_only))]
+/// Stops a running speed measurement (the AI is started again by `start_bench`).
+#[tauri::command]
+pub fn cancel_bench() -> Result<(), ApiError> {
+    if let Some(t) = BENCH_CANCEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        t.cancel();
+    }
+    Ok(())
+}
+
+#[cfg(not(client_only))]
+/// Share your speed, steps 2 and 3 (Review and Share): the exact public file and GitHub's new-file link.
+#[tauri::command]
+pub fn prepare_bench_share(
+    entry: onyx_core::bench::BenchEntry,
+    notes: String,
+) -> Result<onyx_core::bench::BenchShare, ApiError> {
+    Ok(onyx_core::bench::build_share(&entry, &notes)?)
 }

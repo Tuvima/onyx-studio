@@ -210,7 +210,7 @@ export function splitSegments(split: MemorySplit): SplitSegment[] {
   const total = keys.reduce((n, k) => n + split[k], 0);
   return keys.map((key) => ({
     key,
-    label: SPLIT_LABELS[key],
+    label: key === "ramModel" && split.fromSsd ? "Model read from your SSD" : SPLIT_LABELS[key],
     bytes: split[key],
     percent: total > 0 ? (split[key] / total) * 100 : 0,
     gb: `${(split[key] / 1_000_000_000).toFixed(1)} GB`,

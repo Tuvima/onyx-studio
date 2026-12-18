@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "models": {
+    "Qwen3.8-Flash-Next": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": true
+    },
+    "DeepSeek-V4.1-Flash": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": true
+    },
+    "Qwen3.8-27B": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": false
+    },
+    "Qwen4-35B-A3B": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": true,
+      "baseModel": "Qwen/Qwen4-35B-A3B"
+    },
+    "Qwen3.6-35B-A3B": {
+      "task": "Image-Text-to-Text",
+      "reasoning": false,
+      "tools": false,
+      "baseModel": "Qwen/Qwen3.6-35B-A3B"
+    },
+    "Hy4-flash": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": true
+    },
+    "Inkling-2-Mini": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": true
+    },
+    "ERNIE-5.5-Flash": {
+      "task": "Text Generation",
+      "reasoning": true,
+      "tools": true,
+      "baseModel": "baidu/ERNIE-5.5-Flash-Preview"
+    },
+    "Gemma-4-26B-A4B": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": true
+    },
+    "Gemma-4-31B": {
+      "task": "Image-Text-to-Text",
+      "reasoning": true,
+      "tools": true
+    },
+    "Gemma-4-12B": {
+      "task": "Text Generation",
+      "reasoning": true,
+      "tools": true
+    },
+    "GLM-5.3-Flash": {
+      "task": "Text Generation",
+      "reasoning": false,
+      "tools": true
+    }
+  }
+}

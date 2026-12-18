@@ -29,6 +29,11 @@ import type {
   FfmpegStatus,
   Fit,
   Goal,
+  HfDetails,
+  PackFit,
+  BenchOutcome,
+  BenchEntry,
+  BenchShare,
   HardwareReport,
   InstallStatus,
   AdoptOutcome,
@@ -104,6 +109,11 @@ const LOCAL_ONLY = new Set([
   "scan_models_folder",
   "adopt_models",
   "check_official_model",
+  // P28: links open on this device; the speed share runs on the PC that owns the graphics card.
+  "open_external_url",
+  "start_bench",
+  "cancel_bench",
+  "prepare_bench_share",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -444,7 +454,9 @@ export const referenceCatalog: CatalogModel[] = [
     description: "Our pick for a 16 GB card: smart, fast, reads pictures and videos, and remembers very long chats.",
     source: "onyx-pick",
     repo: "jesdga/Qwen4-35B-A3B-Basalt",
-    abilities: ["text", "pictures", "video", "long-documents"],
+    abilities: ["text", "pictures", "video", "long-documents", "reasoning", "tools"],
+    task: "Image-Text-to-Text",
+    baseModel: "Qwen/Qwen4-35B-A3B",
     maxContext: 1_048_576,
     kind: "moe",
     packs: [pack("Qwen4-35B-A3B-NVFP4.basalt", QWEN4_BYTES, "NVFP4")],
@@ -1615,4 +1627,108 @@ export async function adoptModels(folder: string, ids?: string[]): Promise<unkno
 export async function checkOfficialModel(id: string): Promise<boolean | null> {
   if (!isTauri()) return null;
   return invoke<boolean | null>("check_official_model", { id });
+}
+
+// ---- P28: model details, links and speed sharing ----
+
+/** The fit of every version of a model for this PC. Maps to `get_pack_fits`; the screen never waits on it. */
+export async function getPackFits(modelId: string): Promise<PackFit[]> {
+  if (!isTauri()) {
+    const model = referenceCatalog.find((m) => m.id === modelId) ?? referenceCatalog[0];
+    const base = referenceFits[model.id] ?? referenceFits["Qwen3.8-27B"];
+    // Sample dots: small versions fit the card, middle ones need RAM, huge ones won't run.
+    const badge = (bytes: number) => (bytes <= 14e9 ? "fits-gpu" : bytes <= 60e9 ? "ram-help" : "wont-run");
+    return model.packs.map((p, i) => ({ file: p.file, quant: p.quant, totalSize: p.totalSize, fit: { ...base, badge: badge(p.totalSize) } as Fit, recommended: i === 0 }));
+  }
+  return invoke<PackFit[]>("get_pack_fits", { modelId });
+}
+
+/** Downloads, likes, licence and model card from Hugging Face (kept 24 h). Maps to `get_hf_details`. */
+export async function getHfDetails(repo: string): Promise<HfDetails> {
+  if (!isTauri()) {
+    return {
+      info: {
+        repo,
+        downloads: 48_213,
+        likes: 312,
+        lastModified: "2026-12-10T09:41:07.000Z",
+        license: "apache-2.0",
+        parameters: 35_100_000_000,
+        baseModel: "Qwen/Qwen4-35B-A3B",
+        task: "Image-Text-to-Text",
+        abilities: ["text", "pictures", "reasoning", "tools"],
+      },
+      card: "# Sample model card\n\nThis is the preview card. [Hugging Face](https://huggingface.co/)",
+      fetchedAt: Math.floor(Date.now() / 1000),
+      stale: false,
+    };
+  }
+  return invoke<HfDetails>("get_hf_details", { repo });
+}
+
+const TRUSTED_SITES_KEY = "onyx.trusted-sites";
+
+/** The sites the person chose "Don't ask again" for (this device only). */
+export function getTrustedSites(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(TRUSTED_SITES_KEY) ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Stops asking before opening links to this site. */
+export function trustSite(host: string): void {
+  const all = getTrustedSites();
+  if (!all.includes(host)) localStorage.setItem(TRUSTED_SITES_KEY, JSON.stringify([...all, host]));
+}
+
+/** Asks again for every site (Settings > General). */
+export function clearTrustedSites(): void {
+  localStorage.removeItem(TRUSTED_SITES_KEY);
+}
+
+/** Opens a web address in the browser (the screens ask first). Maps to `open_external_url`. */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauri()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("open_external_url", { url });
+}
+
+/** Puts text on the clipboard. */
+export async function copyText(text: string): Promise<void> {
+  await navigator.clipboard.writeText(text);
+}
+
+/** Share your speed, Measure: stops the AI, runs Basalt's community benchmark, restarts. Maps to `start_bench`. */
+export async function startBench(submitter: string, modelId?: string): Promise<BenchOutcome> {
+  if (!isTauri()) {
+    const row = { submitter, model: "Qwen4-35B-A3B", quant: "NVFP4", decode_tps: 201.4, prefill_16k_tps: 5120.3, prefill_64k_tps: 5400.9 };
+    const entry: BenchEntry = { row, id: "0123456789ab", model: "Qwen4-35B-A3B", submitter, decodeTps: 201.4, prefill16kTps: 5120.3, prefill64kTps: 5400.9 };
+    return { kind: "done", entry };
+  }
+  return invoke<BenchOutcome>("start_bench", { submitter, modelId: modelId ?? null });
+}
+
+/** Stops a running measurement. Maps to `cancel_bench`. */
+export async function cancelBench(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("cancel_bench");
+}
+
+/** The exact public file and GitHub's new-file link. Maps to `prepare_bench_share`. */
+export async function prepareBenchShare(entry: BenchEntry, notes: string): Promise<BenchShare> {
+  if (!isTauri()) {
+    const contents = JSON.stringify({ ...entry.row, ...(notes ? { notes } : {}) }, null, 2) + "\n";
+    return {
+      fileName: `${entry.id}.json`,
+      path: `docs/community/runs/${entry.model.toLowerCase()}/${entry.id}.json`,
+      contents,
+      newFileUrl: `https://github.com/jesdga95/basalt/new/main/docs/community/runs/${entry.model.toLowerCase()}?filename=${entry.id}.json&value=${encodeURIComponent(contents)}`,
+    };
+  }
+  return invoke<BenchShare>("prepare_bench_share", { entry, notes });
 }

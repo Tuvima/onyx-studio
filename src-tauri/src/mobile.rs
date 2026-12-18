@@ -68,6 +68,7 @@ pub fn run() {
             commands::find_hosts,
             commands::remote_call,
             commands::remote_events,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Onyx Studio");
@@ -114,10 +115,18 @@ mod tests {
             "check_official_model",
             "get_install_status",
             "install_ffmpeg",
+            "start_bench",
+            "cancel_bench",
+            "prepare_bench_share",
         ] {
-            assert!(!list.contains(host_only), "{host_only} must not be on the phone");
+            assert!(
+                !list.contains(host_only),
+                "{host_only} must not be on the phone"
+            );
         }
         assert!(list.contains("pair_with_qr"));
         assert!(list.contains("remote_call"));
+        // Links open in the phone's own browser, after the "Open this page?" question.
+        assert!(list.contains("open_external_url"));
     }
 }

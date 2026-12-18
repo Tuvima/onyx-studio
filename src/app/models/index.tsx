@@ -24,7 +24,7 @@ import {
 import type { Ability } from "../../lib/api";
 import { Badge, Button, Dialog, EmptyState, ErrorState, cx, formatBytes, toShownError, useDownloads } from "../../components";
 import type { ShownError } from "../../components";
-import { ABILITY_LABELS, buildRows, matchesSearch, passesQuick, sortRows } from "./modelRows";
+import { ABILITY_HELP, ABILITY_LABELS, buildRows, matchesSearch, passesQuick, sortRows } from "./modelRows";
 import type { ModelRow, QuickFilter } from "./modelRows";
 import { ModelDetail, Monogram } from "./ModelDetail";
 import { parentFolder } from "./openFolder";
@@ -249,7 +249,7 @@ export function ModelsPage() {
             {(Object.keys(ABILITY_LABELS) as Ability[])
               .filter((a) => a !== "text")
               .map((a) => (
-                <Chip key={a} on={quick.features.includes(a)} onClick={() => setQuick({ ...quick, features: quick.features.includes(a) ? quick.features.filter((x) => x !== a) : [...quick.features, a] })}>
+                <Chip key={a} title={ABILITY_HELP[a]} on={quick.features.includes(a)} onClick={() => setQuick({ ...quick, features: quick.features.includes(a) ? quick.features.filter((x) => x !== a) : [...quick.features, a] })}>
                   {ABILITY_LABELS[a]}
                 </Chip>
               ))}
@@ -381,10 +381,11 @@ export function ModelsPage() {
   );
 }
 
-function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+function Chip({ on, onClick, title, children }: { on: boolean; onClick: () => void; title?: string; children: React.ReactNode }) {
   return (
     <button
       type="button"
+      title={title}
       aria-pressed={on}
       onClick={onClick}
       className={cx("min-h-8 cursor-pointer rounded-full border px-3 text-xs", on ? "border-ember-500 bg-ember-500 font-semibold text-stone-950" : "border-stone-700 bg-transparent text-stone-200 hover:bg-stone-900")}
