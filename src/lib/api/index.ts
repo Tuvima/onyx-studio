@@ -41,6 +41,7 @@ import type {
   ServerStatus,
   Settings,
   Sources,
+  SpeedResult,
 } from "./types";
 
 export type * from "./types";
@@ -811,6 +812,37 @@ export async function getMetrics(): Promise<Metrics> {
     return referenceMetrics;
   }
   return invoke<Metrics>("get_metrics");
+}
+
+// ---- P20: Test my speed (local model only) ----
+
+const browserSpeedHistory: SpeedResult[] = [];
+
+/** Runs the fixed speed test on the local model and keeps the result. Maps to `run_speed_test`. */
+export async function runSpeedTest(): Promise<SpeedResult> {
+  if (!isTauri()) {
+    const result: SpeedResult = {
+      date: new Date().toISOString(),
+      model: "Qwen4-35B-A3B",
+      preset: "Recommended",
+      tokens: 300,
+      seconds: 1.48,
+      tokensPerSecond: 202.7,
+      wordsPerSecond: 152,
+    };
+    browserSpeedHistory.unshift(result);
+    browserSpeedHistory.length = Math.min(browserSpeedHistory.length, 5);
+    return result;
+  }
+  return invoke<SpeedResult>("run_speed_test");
+}
+
+/** The last five speed tests, newest first. Maps to `get_speed_history`. */
+export async function getSpeedHistory(): Promise<SpeedResult[]> {
+  if (!isTauri()) {
+    return [...browserSpeedHistory];
+  }
+  return invoke<SpeedResult[]>("get_speed_history");
 }
 
 // ---- P10: chats and projects (the browser preview keeps them in memory) ----

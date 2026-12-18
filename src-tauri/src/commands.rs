@@ -371,7 +371,8 @@ pub async fn move_models_folder(
     let emit = progress_emitter(app);
     let (o, n) = (old.clone(), new.clone());
     MOVE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-    blocking(move || download::move_models_folder_cancellable(&o, &n, &emit, &MOVE_CANCEL)).await??;
+    blocking(move || download::move_models_folder_cancellable(&o, &n, &emit, &MOVE_CANCEL))
+        .await??;
     onyx_core::paths::set_models_location(&loc.app, &new)?;
     state.downloads.models_moved(&old, &new);
     Ok(())
@@ -1083,4 +1084,43 @@ pub fn remote_events(
         }
     });
     Ok(())
+}
+
+// ----- P20: "Test my speed" -----
+
+/// Runs the fixed speed test on the local model and keeps the result (last five). Local only.
+#[tauri::command]
+pub async fn run_speed_test(
+    state: State<'_, AppState>,
+    services: State<'_, Services>,
+) -> Result<onyx_core::speedtest::SpeedResult, ApiError> {
+    let status = state.server.status();
+    if status.state != server::ServerState::Running {
+        return Err(OnyxError::Invalid("Start your AI first, then test its speed.".into()).into());
+    }
+    if services.chats.is_generating() {
+        return Err(OnyxError::Invalid(
+            "Wait for the reply that is being written to finish, then test.".into(),
+        )
+        .into());
+    }
+    let app = app_dir()?;
+    let preset = autoconfig::preset_name_for(&autoconfig::load_settings(&app)?);
+    let base = format!("http://127.0.0.1:{}", status.port.unwrap_or(8080));
+    let key = KeyringStore.get(BASALT_KEY_ACCOUNT).unwrap_or_default();
+    // The server picks its own model name; the screens name the model the way the model list does.
+    let mut result =
+        onyx_core::speedtest::run_speed_test(&base, &key, "", &preset, &CancellationToken::new())
+            .await?;
+    if let Some(shown) = status.model.clone() {
+        result.model = shown;
+    }
+    onyx_core::speedtest::record_result(&app, result.clone())?;
+    Ok(result)
+}
+
+/// The last five speed tests, newest first.
+#[tauri::command]
+pub fn get_speed_history() -> Result<Vec<onyx_core::speedtest::SpeedResult>, ApiError> {
+    Ok(onyx_core::speedtest::load_history(&app_dir()?)?)
 }

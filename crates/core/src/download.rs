@@ -1435,9 +1435,15 @@ mod tests {
         let old = dir.path().join("old");
         let new = dir.path().join("new");
         put(&old, "R-Basalt/a.basalt", 5000);
-        let err = move_models_folder_cancellable(&old, &new, &|_| {}, &AtomicBool::new(true)).unwrap_err();
+        let err = move_models_folder_cancellable(&old, &new, &|_| {}, &AtomicBool::new(true))
+            .unwrap_err();
         assert!(matches!(err, OnyxError::Cancelled));
-        assert_eq!(std::fs::metadata(old.join("R-Basalt/a.basalt")).unwrap().len(), 5000);
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/a.basalt"))
+                .unwrap()
+                .len(),
+            5000
+        );
         assert!(!new.exists());
     }
 
@@ -1459,14 +1465,25 @@ mod tests {
         };
         let err = move_models_folder_cancellable(&old, &new, &progress, &cancel).unwrap_err();
         assert!(matches!(err, OnyxError::Cancelled));
-        for (f, n) in [("R-Basalt/a.basalt", 5000), ("R-Basalt/b.basalt", 3000), ("S-Basalt/c.basalt", 4000)] {
-            assert_eq!(std::fs::metadata(old.join(f)).unwrap().len(), n, "{f} still in the old folder");
+        for (f, n) in [
+            ("R-Basalt/a.basalt", 5000),
+            ("R-Basalt/b.basalt", 3000),
+            ("S-Basalt/c.basalt", 4000),
+        ] {
+            assert_eq!(
+                std::fs::metadata(old.join(f)).unwrap().len(),
+                n,
+                "{f} still in the old folder"
+            );
         }
         assert!(new.exists(), "a folder that was already there stays");
         let mut left = Vec::new();
         all_files(&new, &mut left);
         assert!(left.is_empty(), "nothing copied is left: {left:?}");
-        assert!(std::fs::read_dir(&new).unwrap().next().is_none(), "no empty folders left behind");
+        assert!(
+            std::fs::read_dir(&new).unwrap().next().is_none(),
+            "no empty folders left behind"
+        );
     }
 
     #[test]

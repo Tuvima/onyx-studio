@@ -21,6 +21,7 @@ pub mod remote;
 pub mod runtime;
 pub mod secrets;
 pub mod server;
+pub mod speedtest;
 pub mod store;
 
 use serde::{Deserialize, Serialize};

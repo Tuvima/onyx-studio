@@ -288,7 +288,14 @@ pub async fn install_ffmpeg(basalt_dir: &Path, progress: ProgressFn<'_>) -> Resu
     } else {
         "win64"
     };
-    install_ffmpeg_from(&http_client()?, FFMPEG_DOWNLOAD_BASE, arch, basalt_dir, progress).await
+    install_ffmpeg_from(
+        &http_client()?,
+        FFMPEG_DOWNLOAD_BASE,
+        arch,
+        basalt_dir,
+        progress,
+    )
+    .await
 }
 
 /// [`install_ffmpeg`] against a chosen download base (tests use a local server and their own pin).
@@ -299,8 +306,9 @@ pub async fn install_ffmpeg_from(
     basalt_dir: &Path,
     progress: ProgressFn<'_>,
 ) -> Result<FfmpegStatus> {
-    let pin = pinned_ffmpeg(arch)
-        .ok_or_else(|| OnyxError::Unsupported("There is no FFmpeg build for this computer.".into()))?;
+    let pin = pinned_ffmpeg(arch).ok_or_else(|| {
+        OnyxError::Unsupported("There is no FFmpeg build for this computer.".into())
+    })?;
     install_pinned(client, &ffmpeg_url(base, &pin), &pin, basalt_dir, progress).await
 }
 
@@ -508,7 +516,8 @@ mod tests {
     async fn installs_a_pinned_zip_and_refuses_a_different_one() {
         use sha2::{Digest, Sha256};
         let zip_bytes = build_zip(&[("ffmpeg-n8.1/bin/avformat-62.dll", b"DLL")]);
-        let hash: &'static str = Box::leak(hex::encode(Sha256::digest(&zip_bytes)).into_boxed_str());
+        let hash: &'static str =
+            Box::leak(hex::encode(Sha256::digest(&zip_bytes)).into_boxed_str());
         let pin = PinnedFfmpeg {
             name: "test.zip",
             size: zip_bytes.len() as u64,
@@ -526,7 +535,10 @@ mod tests {
         let status = install_pinned(&http_client().unwrap(), &url, &pin, dir.path(), &|_| {})
             .await
             .unwrap();
-        assert_eq!(std::fs::read(dir.path().join("bin/avformat-62.dll")).unwrap(), b"DLL");
+        assert_eq!(
+            std::fs::read(dir.path().join("bin/avformat-62.dll")).unwrap(),
+            b"DLL"
+        );
         assert!(!dir.path().join(".ffmpeg-download").exists());
         assert!(status.available);
 

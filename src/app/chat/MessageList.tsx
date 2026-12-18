@@ -43,6 +43,11 @@ function UserBubble({ text, files }: { text: string; files: Array<{ name: string
   );
 }
 
+/** Saved thinking time as whole seconds for "Thought for N seconds" (at least 1), or null when unknown. */
+export function thoughtSeconds(ms: number | null | undefined): number | null {
+  return ms === null || ms === undefined || ms < 0 ? null : Math.max(1, Math.round(ms / 1000));
+}
+
 function Reasoning({ text, secs, live }: { text: string; secs: number | null; live: boolean }) {
   const [open, setOpen] = useState(false);
   const label = live ? "Thinking…" : secs ? `Thought for ${secs} ${secs === 1 ? "second" : "seconds"}` : "Thought process";
@@ -90,7 +95,9 @@ function SwitchDivider({ model }: { model: ModelRef }) {
 }
 
 function AssistantMessage({ message }: { message: Message }) {
-  const secs = useStreamStore((s) => s.thoughtSecs[message.id] ?? null);
+  const sessionSecs = useStreamStore((s) => s.thoughtSecs[message.id] ?? null);
+  // The saved time wins (it survives restarts and model switches); the session value covers the moment before the chat reloads.
+  const secs = thoughtSeconds(message.reasoningMs) ?? sessionSecs;
   const text = message.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
   return (
     <div className="flex max-w-[680px] flex-col gap-2.5">

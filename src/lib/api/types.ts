@@ -324,6 +324,19 @@ export interface Metrics {
   state: string;
 }
 
+/** One "Test my speed" result. */
+export interface SpeedResult {
+  /** RFC 3339 date. */
+  date: string;
+  model: string;
+  /** The settings preset in use ("Custom" when none matches). */
+  preset: string;
+  tokens: number;
+  seconds: number;
+  tokensPerSecond: number;
+  wordsPerSecond: number;
+}
+
 // ---- P10: chats and projects ----
 
 /** Where a model runs: `local`, `openai`, `anthropic`, `gemini`, `openrouter` or `compat:<id>`. */
@@ -358,6 +371,8 @@ export interface Message {
   model: ModelRef | null;
   stats: MessageStats | null;
   reasoning: string | null;
+  /** How long the model thought, in milliseconds. Missing on chats saved before it was recorded. */
+  reasoningMs?: number | null;
   createdAt: string;
 }
 

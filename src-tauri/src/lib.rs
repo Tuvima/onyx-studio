@@ -154,6 +154,8 @@ pub fn run() {
             commands::delete_model,
             commands::move_models_folder,
             commands::cancel_move_models,
+            commands::run_speed_test,
+            commands::get_speed_history,
             commands::get_fit,
             commands::recommend,
             commands::start_server,

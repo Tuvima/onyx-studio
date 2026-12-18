@@ -94,7 +94,10 @@ impl MemorySplit {
             gb(self.free)
         );
         if self.ram_model > 0 {
-            text.push_str(&format!(" Another {} of the model sits in RAM.", gb(self.ram_model)));
+            text.push_str(&format!(
+                " Another {} of the model sits in RAM.",
+                gb(self.ram_model)
+            ));
         } else {
             text.push_str(" The whole model fits on the card.");
         }
@@ -218,7 +221,10 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         "ram" => Verdict::Ram,
         _ => Verdict::No,
     };
-    let split = split_from_cards(&mem.cards, mem.experts.as_ref().map(|e| e.bytes).unwrap_or(0));
+    let split = split_from_cards(
+        &mem.cards,
+        mem.experts.as_ref().map(|e| e.bytes).unwrap_or(0),
+    );
     let host = mem.host.unwrap_or(RawHost {
         total: 0,
         available: 0,
@@ -414,13 +420,22 @@ mod tests {
         let p = parse_plan(FIXTURE).unwrap();
         let split = p.split.clone().expect("the fixture lists a card");
         // Card: 17,066,360,832 total. Model on card = weights + experts + workspace + runtime.
-        assert_eq!(split.gpu_model, 2_707_323_904 + 9_552_991_744 + 179_921_120 + 526_082_492);
+        assert_eq!(
+            split.gpu_model,
+            2_707_323_904 + 9_552_991_744 + 179_921_120 + 526_082_492
+        );
         assert_eq!(split.conversation, 123_153_408);
-        assert_eq!(split.free, 17_066_360_832 - split.gpu_model - split.conversation);
+        assert_eq!(
+            split.free,
+            17_066_360_832 - split.gpu_model - split.conversation
+        );
         // The rest of the experts (18,119,557,120 in all) are in RAM.
         assert_eq!(split.ram_model, 18_119_557_120 - 9_552_991_744);
         // The graphics-card parts add up to the card, and all four to the card plus RAM.
-        assert_eq!(split.gpu_model + split.conversation + split.free, 17_066_360_832);
+        assert_eq!(
+            split.gpu_model + split.conversation + split.free,
+            17_066_360_832
+        );
         assert_eq!(split.total(), 17_066_360_832 + split.ram_model);
         assert_eq!(
             split.sentence,
