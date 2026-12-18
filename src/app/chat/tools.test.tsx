@@ -67,4 +67,27 @@ describe("tool cards", () => {
     await userEvent.click(screen.getByRole("button", { name: "Allow once" }));
     expect(onToolAnswer).toHaveBeenCalledWith("k9", "once");
   });
+
+  it("cards already waiting when a screen opens are picked up, shown once, and dropped when the reply ends", () => {
+    const card = { callId: "k1", name: "calculator", summary: "Work out 1+1", arguments: "{}", status: "asking" as const, result: null };
+    useStreamStore.getState().adoptPending("w", [card]);
+    expect(useStreamStore.getState().streams.w.tools).toEqual([card]);
+    // a screen that already has a stream for the chat keeps it
+    useStreamStore.getState().adoptPending("w", [{ ...card, callId: "other" }]);
+    expect(useStreamStore.getState().streams.w.tools.map((t) => t.callId)).toEqual(["k1"]);
+    useStreamStore.getState().applyEvents([ev({ ...card, status: "done", result: "2" }, { chatId: "w" })]);
+    expect(useStreamStore.getState().streams.w.tools[0].status).toBe("done");
+    useStreamStore.getState().applyEvents([ev(null, { chatId: "w", done: true })]);
+    expect(useStreamStore.getState().streams.w).toBeUndefined();
+    useStreamStore.getState().adoptPending("none", []);
+    expect(useStreamStore.getState().streams.none).toBeUndefined();
+  });
+
+  it("a saved message's card isn't shown a second time while the live reply shows it", () => {
+    const m = (over: Partial<Message>): Message => ({ id: "x", role: "assistant", parts: [], model: local, stats: null, reasoning: null, createdAt: "", parentId: null, ...over }) as Message;
+    const messages = [m({ id: "a", parts: [{ kind: "tool-call", id: "k1", name: "calculator", summary: "Work out 1+1", arguments: "{}" }] })];
+    const stream = { chatId: "c", messageId: "m", user: { text: "", files: [] }, text: "", reasoning: "", startedAt: 0, thoughtSecs: null, done: false, error: null, tools: [{ callId: "k1", name: "calculator", summary: "Work out 1+1", arguments: "{}", status: "asking" as const, result: null }] };
+    renderWithProviders(<MessageList messages={messages} model={local} stream={stream} onToolAnswer={() => {}} />);
+    expect(screen.getAllByText(/Work out 1\+1/)).toHaveLength(1);
+  });
 });

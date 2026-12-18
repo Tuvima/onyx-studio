@@ -28,6 +28,8 @@ export interface Stream {
   error: ShownError | null;
   /** Tool cards of this reply, in the order the AI asked (P33). */
   tools: ToolEvent[];
+  /** Picked up from the PC when the chat was opened mid-reply (nothing on this screen started it). */
+  adopted?: boolean;
   /** Present while two models answer the same message (Compare). */
   sides?: [SideStream, SideStream];
 }
@@ -41,6 +43,8 @@ interface StreamState {
   beginCompare: (chatId: string, user?: Stream["user"], now?: number) => void;
   /** Applies a whole batch of events as ONE state update. */
   applyEvents: (events: ChatEvent[], now?: number) => void;
+  /** Shows cards that were already waiting when this screen opened the chat (no-op when a stream exists). */
+  adoptPending: (chatId: string, tools: ToolEvent[], now?: number) => void;
   fail: (chatId: string, error: unknown) => void;
   finish: (chatId: string, messageId?: string) => void;
 }
@@ -92,8 +96,16 @@ export const useStreamStore = create<StreamState>((set) => ({
         if (e.done) next.done = true;
         if (e.error) next.error = toShownError(e.error);
         streams[e.chatId] = next;
+        if (cur.adopted && e.done && !e.error) delete streams[e.chatId];
       }
       return { streams };
+    }),
+  adoptPending: (chatId, tools, now = Date.now()) =>
+    set((s) => {
+      if (s.streams[chatId] || tools.length === 0) return s;
+      return {
+        streams: { ...s.streams, [chatId]: { chatId, messageId: null, user: { text: "", files: [] }, text: "", reasoning: "", startedAt: now, thoughtSecs: null, done: false, error: null, tools, adopted: true } },
+      };
     }),
   fail: (chatId, error) =>
     set((s) => {

@@ -137,6 +137,7 @@ mod tests {
             // P33/P35: tools run on the PC (its folders, its approval), and the phone only answers the card
             // through `remote_call`. Folder settings and the Connect-an-app screen are PC-only.
             "answer_tool_call",
+            "pending_tool_calls",
             "get_tool_settings",
             "save_tool_settings",
             // P34/P36: connections and the answer format are managed on the PC; a phone reads them through
@@ -146,6 +147,7 @@ mod tests {
             "add_mcp_server",
             "remove_mcp_server",
             "set_mcp_enabled",
+            "confirm_mcp_server",
             "set_mcp_tool_policy",
             "check_mcp_server",
             "preview_mcp_import",

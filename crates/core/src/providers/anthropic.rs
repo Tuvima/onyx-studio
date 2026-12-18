@@ -98,6 +98,15 @@ fn thinking_budget(effort: &str) -> Option<u32> {
 
 /// The request body.
 pub fn build_body(model: &str, messages: &[WireMessage], options: &ChatOptions) -> Value {
+    // Anthropic rejects tool_use / tool_result blocks when the request offers no tools, so with tools off
+    // earlier tool steps are told as plain text.
+    let as_text;
+    let messages = if options.tools.is_empty() && crate::chat_stream::has_tool_history(messages) {
+        as_text = crate::chat_stream::tool_history_as_text(messages);
+        &as_text[..]
+    } else {
+        messages
+    };
     let (system, msgs) = to_anthropic(messages);
     // Thinking blocks would have to be sent back with every tool result; they are not kept, so thinking is
     // left off while tools are in use.
@@ -196,6 +205,7 @@ impl Provider for Anthropic {
                             id: b["id"].as_str().unwrap_or_default().into(),
                             name: b["name"].as_str().unwrap_or_default().into(),
                             arguments: String::new(),
+                            thought_signature: None,
                         },
                     );
                 }
@@ -365,7 +375,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         };
         let msgs = vec![
             WireMessage::text(WireRole::User, "hi"),
-            WireMessage { role: WireRole::Assistant, parts: vec![WirePart::ToolCall(ToolCall { id: "t1".into(), name: "calculator".into(), arguments: "{\"expression\":\"1\"}".into() })] },
+            WireMessage { role: WireRole::Assistant, parts: vec![WirePart::ToolCall(ToolCall { id: "t1".into(), name: "calculator".into(), arguments: "{\"expression\":\"1\"}".into(), thought_signature: None })] },
             WireMessage { role: WireRole::Tool, parts: vec![WirePart::ToolResult { call_id: "t1".into(), name: "calculator".into(), content: "1".into() }] },
         ];
         let b = build_body("m", &msgs, &o);
@@ -376,6 +386,12 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         assert_eq!(b["messages"][2]["role"], "user");
         assert_eq!(b["messages"][2]["content"][0]["type"], "tool_result");
         assert_eq!(b["messages"][2]["content"][0]["tool_use_id"], "t1");
+        // Tools off in a chat that used them: no tool blocks (Anthropic would reject them), the steps are told as text.
+        let b = build_body("m", &msgs, &ChatOptions::default());
+        assert!(b.get("tools").is_none());
+        let sent = b["messages"].to_string();
+        assert!(!sent.contains("tool_use") && !sent.contains("tool_result"), "{sent}");
+        assert!(sent.contains("[Used tool calculator:") && sent.contains("[Result of calculator: 1]"), "{sent}");
     }
 
 

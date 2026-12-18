@@ -1137,7 +1137,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "list_chats" => out(chats::list_chats(&dir)?),
         "get_chat" => out(chats::get_chat(&dir, &arg::<String>(&args, "id")?)?),
         "save_chat" => out(chats::save_chat(&dir, arg(&args, "chat")?)?),
-        "delete_chat" => out(chats::delete_chat(&dir, &arg::<String>(&args, "id")?)?),
+        "delete_chat" => out(services.chats.delete_chat(&arg::<String>(&args, "id")?)?),
         "send_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
             remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
@@ -1227,6 +1227,10 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
             )?;
             Ok(Value::Null)
         }
+        // Cards waiting for an answer in this chat, so a reloaded screen or reopened phone can still answer them.
+        "pending_tool_calls" => out(services
+            .chats
+            .pending_tool_calls(&arg::<String>(&args, "chatId")?)),
         "get_tool_settings" => out(onyx_core::tools::load_tool_settings(&dir)?),
         // P34/P36: a paired device may read what is on offer and compare models; it cannot manage connections
         // or change the answer format.
@@ -1234,7 +1238,9 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
         "get_answer_format" => out(onyx_core::answer_format::load(&dir)?),
         "compare_message" => {
             let options: Option<ChatOptions> = arg(&args, "options")?;
-            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            let other: onyx_core::chats::ModelRef = arg(&args, "other")?;
+            // Both models follow the paired-device rule: no cloud model unless the owner allowed it.
+            remote::check_device_compare(&dir, &arg::<String>(&args, "chatId")?, &other)?;
             onyx_core::update::check_not_updating()?;
             let _reply = onyx_core::update::ReplyGuard::begin();
             out(services
@@ -1242,7 +1248,7 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
                 .compare_message(
                     &arg::<String>(&args, "chatId")?,
                     arg(&args, "parts")?,
-                    arg(&args, "other")?,
+                    other,
                     options.unwrap_or_default(),
                     crate::events::chat_emitter(app.clone()),
                 )
@@ -1358,7 +1364,15 @@ pub fn save_chat(chat: Chat) -> Result<Chat, ApiError> {
     Ok(chats::save_chat(&app_dir()?, chat)?)
 }
 
-/// Deletes a chat.
+/// Deletes a chat (and forgets its open tool cards and "Always allow" choices).
+#[cfg(not(client_only))]
+#[tauri::command]
+pub fn delete_chat(services: State<'_, Services>, id: String) -> Result<(), ApiError> {
+    Ok(services.chats.delete_chat(&id)?)
+}
+
+/// Deletes a chat on a device that only shows screens (nothing runs tools here).
+#[cfg(client_only)]
 #[tauri::command]
 pub fn delete_chat(id: String) -> Result<(), ApiError> {
     Ok(chats::delete_chat(&app_dir()?, &id)?)
@@ -1422,6 +1436,16 @@ pub fn answer_tool_call(
     decision: onyx_core::tools::Decision,
 ) -> Result<(), ApiError> {
     Ok(services.chats.answer_tool_call(&chat_id, &call_id, decision)?)
+}
+
+#[cfg(not(client_only))]
+/// The tool cards of a chat that are waiting for an answer (shown again when a screen loads the chat).
+#[tauri::command]
+pub fn pending_tool_calls(
+    services: State<'_, Services>,
+    chat_id: String,
+) -> Vec<onyx_core::tools::ToolEvent> {
+    services.chats.pending_tool_calls(&chat_id)
 }
 
 #[cfg(not(client_only))]
@@ -1500,6 +1524,17 @@ pub async fn set_mcp_enabled(
     enabled: bool,
 ) -> Result<(), ApiError> {
     Ok(services.chats.mcp().set_enabled(&id, enabled).await?)
+}
+
+#[cfg(not(client_only))]
+/// Turns a connection back on after the person saw its full command again (it was changed outside the app).
+#[tauri::command]
+pub async fn confirm_mcp_server(
+    services: State<'_, Services>,
+    id: String,
+    confirmed: String,
+) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().confirm_changed(&id, &confirmed).await?)
 }
 
 #[cfg(not(client_only))]
