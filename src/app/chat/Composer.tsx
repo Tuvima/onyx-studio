@@ -6,6 +6,8 @@ import { Menu } from "../../components/Menu";
 import type { Attachment } from "./attachments";
 
 export interface ComposerProps {
+  /** Text to start with, e.g. a suggested first message from setup. */
+  initialText?: string;
   attachments: Attachment[];
   onAttach: (files: File[]) => void;
   onRemoveAttachment: (index: number) => void;
@@ -25,8 +27,8 @@ const THINKING: Array<{ id: Thinking; label: string }> = [
 ];
 
 /** The message box: attach, Thinking picker, and Send (which becomes Stop while an answer is written). */
-export function Composer({ attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop }: ComposerProps) {
-  const [text, setText] = useState("");
+export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop }: ComposerProps) {
+  const [text, setText] = useState(initialText ?? "");
   const fileInput = useRef<HTMLInputElement>(null);
   const canSend = !blocked && (text.trim() !== "" || attachments.length > 0);
 

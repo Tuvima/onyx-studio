@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
 import { deleteChat, getChat, getServerStatus, getSettings, listProjects, localModel, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
@@ -48,6 +48,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const project = (projects.data ?? []).find((p) => p.id === projectId);
 
   const [draftModel, setDraftModel] = useState<ModelRef | null>(null);
+  const draftText = (useLocation().state as { draft?: string } | null)?.draft;
   const model: ModelRef = chat?.model ?? draftModel ?? project?.defaultModel ?? lastModel ?? localModel("");
   const described = directory.describe(model);
 
@@ -281,6 +282,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         </div>
       ) : null}
       <Composer
+        initialText={draftText}
         attachments={attachments}
         onAttach={(files) => void attach(files)}
         onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, j) => j !== i))}

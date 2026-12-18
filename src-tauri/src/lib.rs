@@ -22,6 +22,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| power_os::show_main(app)))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .setup(|app| {
             let hidden = std::env::args().any(|a| a == "--hidden");
@@ -83,6 +84,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
+            commands::get_locations,
+            commands::set_locations,
+            commands::get_setup_state,
+            commands::save_setup_state,
+            commands::pick_folder,
             commands::get_hardware_report,
             commands::list_drives,
             commands::install_basalt,

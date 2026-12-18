@@ -65,6 +65,11 @@ const LOCAL_ONLY = new Set([
   "find_hosts",
   "remote_call",
   "remote_events",
+  "get_locations",
+  "set_locations",
+  "get_setup_state",
+  "save_setup_state",
+  "pick_folder",
 ]);
 
 /** Commands only the PC that runs the AI can do (keys stay there). */
@@ -1139,4 +1144,75 @@ export async function findHosts(): Promise<FoundHost[]> {
     return [{ name: "Desktop PC", address: "192.168.1.20:47600" }];
   }
   return invoke<FoundHost[]>("find_hosts");
+}
+
+
+// ---- P4: setup state, locations and the folder picker ----
+
+/** The folders Onyx Studio uses: app data (fixed), Basalt and models. */
+export interface Locations {
+  app: string;
+  basalt: string;
+  models: string;
+}
+
+const browserLocations: Locations = {
+  app: "C:\\Users\\Shy\\AppData\\Local\\Tuvima\\Onyx Studio\\data",
+  basalt: "C:\\Users\\Shy\\AppData\\Local\\Tuvima\\Onyx Studio\\data\\basalt",
+  models: "E:\\Onyx Studio Models",
+};
+const BROWSER_SETUP_KEY = "onyx-preview-setup-state";
+const BROWSER_LOCATIONS_KEY = "onyx-preview-locations";
+
+function browserGet<T>(key: string, fallback: T): T {
+  try {
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function browserSet(key: string, value: unknown): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // preview only
+  }
+}
+
+/** The locations in use. Maps to `get_locations`. */
+export async function getLocations(): Promise<Locations> {
+  if (!isTauri()) return browserGet(BROWSER_LOCATIONS_KEY, browserLocations);
+  return invoke<Locations>("get_locations");
+}
+
+/** Creates the Basalt and models folders and remembers them. Maps to `set_locations`. */
+export async function setLocations(basalt: string, models: string): Promise<Locations> {
+  if (!isTauri()) {
+    const next = { ...browserLocations, basalt, models };
+    browserSet(BROWSER_LOCATIONS_KEY, next);
+    return next;
+  }
+  return invoke<Locations>("set_locations", { basalt, models });
+}
+
+/** The setup wizard's saved progress, or null before the first save. Maps to `get_setup_state`. */
+export async function getSetupStateRaw(): Promise<unknown> {
+  if (!isTauri()) return browserGet<unknown>(BROWSER_SETUP_KEY, null);
+  return invoke<unknown>("get_setup_state");
+}
+
+/** Saves the setup wizard's progress. Maps to `save_setup_state`. */
+export async function saveSetupStateRaw(state: unknown): Promise<void> {
+  if (!isTauri()) {
+    browserSet(BROWSER_SETUP_KEY, state);
+    return;
+  }
+  await invoke<void>("save_setup_state", { state });
+}
+
+/** Opens the system folder picker. Null when cancelled or in the browser preview. Maps to `pick_folder`. */
+export async function pickFolder(start?: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>("pick_folder", { start: start ?? null });
 }

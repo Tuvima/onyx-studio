@@ -47,12 +47,47 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 /// The standard locations, with the models folder the user moved to (if any).
 /// A moved folder is remembered in `config/locations.json` until the setup screens (P4) own this.
 pub(crate) fn current_locations() -> Result<Locations, ApiError> {
-    let mut loc = default_locations()?;
-    let saved: serde_json::Value = onyx_core::store::load_json(&loc.app.join("config").join("locations.json")).unwrap_or_default();
-    if let Some(m) = saved["models"].as_str().filter(|m| !m.is_empty()) {
-        loc.models = PathBuf::from(m);
+    Ok(onyx_core::paths::load_locations()?)
+}
+
+/// The three locations in use (app data, Basalt, models).
+#[tauri::command]
+pub fn get_locations() -> Result<Locations, ApiError> {
+    current_locations()
+}
+
+/// Creates and remembers the Basalt and models folders chosen in setup.
+#[tauri::command]
+pub fn set_locations(basalt: String, models: String) -> Result<Locations, ApiError> {
+    let app = default_locations()?.app;
+    Ok(onyx_core::paths::save_locations(&app, &PathBuf::from(basalt), &PathBuf::from(models))?)
+}
+
+/// The setup wizard's saved progress (null before the first save).
+#[tauri::command]
+pub fn get_setup_state() -> Result<serde_json::Value, ApiError> {
+    Ok(onyx_core::paths::load_setup_state(&default_locations()?.app))
+}
+
+/// Saves the setup wizard's progress.
+#[tauri::command]
+pub fn save_setup_state(state: serde_json::Value) -> Result<(), ApiError> {
+    Ok(onyx_core::paths::save_setup_state(&default_locations()?.app, &state)?)
+}
+
+/// Opens the system folder picker; returns the chosen folder, or null when cancelled.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, ApiError> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file();
+    if let Some(s) = start.filter(|s| !s.is_empty()) {
+        dialog = dialog.set_directory(s);
     }
-    Ok(loc)
+    dialog.pick_folder(move |folder| {
+        let _ = tx.send(folder.and_then(|f| f.into_path().ok()).map(|p| p.display().to_string()));
+    });
+    Ok(rx.await.unwrap_or(None))
 }
 
 /// Checks this computer and decides host or client. `min_driver` overrides the default driver minimum.
