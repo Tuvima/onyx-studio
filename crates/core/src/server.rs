@@ -360,9 +360,16 @@ impl ServerManager {
         #[cfg(unix)]
         cmd.process_group(0);
         no_window(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| OnyxError::Server(format!("Basalt could not start ({e}).")))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                // Basalt never read the key, so don't leave it lying around.
+                if let Some(p) = &key_file {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(OnyxError::Server(format!("Basalt could not start ({e}).")));
+            }
+        };
         let pid = child.id();
         *self.inner.pid.lock().unwrap() = pid;
         self.inner.stopping.store(false, Ordering::SeqCst);
@@ -410,9 +417,10 @@ impl ServerManager {
                         if let Some(h) = me.health(&base).await {
                             let asleep = h.loaded && !h.loading && tick.is_multiple_of(4) && me.is_asleep(&base).await;
                             let (state, pct) = state_from_health(&h, ever_running, lazy, asleep);
+                            // Any answer means Basalt is up and has read the key file.
+                            if let Some(p) = &key_file { let _ = std::fs::remove_file(p); }
                             if matches!(state, ServerState::Running) {
                                 ever_running = true;
-                                if let Some(p) = &key_file { let _ = std::fs::remove_file(p); }
                             }
                             me.set_status(|s| {
                                 if matches!(s.state, ServerState::Starting | ServerState::Running | ServerState::Asleep) {
@@ -582,16 +590,18 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        // An old file (maybe with looser permissions) is removed first, so 0600 always applies.
+        let _ = std::fs::remove_file(path);
         let mut f = std::fs::OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .mode(0o600)
             .open(path)?;
         f.write_all(text.as_bytes())?;
     }
     #[cfg(not(unix))]
     {
+        let _ = std::fs::remove_file(path);
         std::fs::write(path, text)?;
     }
     Ok(())
@@ -1019,5 +1029,56 @@ mod tests {
         assert!(!lines.iter().any(|l| l.contains("secret-key")));
         assert!(!dir.path().join("app/config/basalt_api_key").exists());
         mgr.stop_server().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn l6_key_file_is_removed_on_the_first_health_answer_of_any_state() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_basalt(&dir.path().join("basalt"), "exec sleep 60");
+        // Basalt answers, but is still loading: never reaches Running.
+        let health = health_server(r#"{"status":"loading","loading":true,"percent":10}"#).await;
+        let mgr = ServerManager::new(|_| {})
+            .unwrap()
+            .with_base_url(&health.uri());
+        let mut l = launch(dir.path(), 18085);
+        l.api_key = Some("secret-key".into());
+        mgr.start(l).await.unwrap();
+        let key = dir.path().join("app/config/basalt_api_key");
+        for _ in 0..50 {
+            if !key.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!key.exists(), "key file still there");
+        assert_eq!(mgr.status().state, ServerState::Starting);
+        mgr.stop_server().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn l6_key_file_is_removed_when_spawning_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_basalt(&dir.path().join("basalt"), "exit 0");
+        let exe = dir.path().join("basalt/bin").join(basalt_exe());
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mgr = ServerManager::new(|_| {}).unwrap();
+        let mut l = launch(dir.path(), 18086);
+        l.api_key = Some("secret-key".into());
+        assert!(mgr.start(l).await.is_err());
+        assert!(!dir.path().join("app/config/basalt_api_key").exists());
+    }
+
+    #[test]
+    fn l6_an_existing_key_file_gets_private_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("key");
+        std::fs::write(&p, "old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&p, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

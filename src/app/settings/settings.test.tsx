@@ -141,8 +141,23 @@ describe("Devices", () => {
     expect(screen.getByText(/Expires in 5:00/)).toBeTruthy();
   });
 
+  it("keeps cloud models off for paired devices until the owner turns the switch on", async () => {
+    const base = { enabled: true, port: 47600, devices: 0, restartAi: false };
+    const get = vi.spyOn(api, "getSharing").mockResolvedValue({ ...base, allowDevicesCloud: false });
+    const spy = vi.spyOn(api, "setDevicesCloud").mockResolvedValue({ ...base, allowDevicesCloud: true });
+    renderWithProviders(<SettingsPage />, "/settings?tab=devices");
+    const name = "Let paired devices use my cloud models (paid)";
+    const cloud = await screen.findByRole("switch", { name });
+    expect(cloud.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect((screen.getByRole("switch", { name }) as HTMLButtonElement).disabled).toBe(false));
+    await userEvent.click(screen.getByRole("switch", { name }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith(true));
+    get.mockRestore();
+    spy.mockRestore();
+  });
+
   it("offers to restart the AI when sharing changes while it runs", async () => {
-    const spy = vi.spyOn(api, "setSharing").mockResolvedValue({ enabled: true, port: 47600, devices: 0, restartAi: true });
+    const spy = vi.spyOn(api, "setSharing").mockResolvedValue({ enabled: true, port: 47600, devices: 0, allowDevicesCloud: false, restartAi: true });
     renderWithProviders(<SettingsPage />, "/settings?tab=devices");
     await userEvent.click(await screen.findByRole("switch", { name: "Let other devices use this PC" }));
     expect(await screen.findByRole("button", { name: "Restart the AI" })).toBeTruthy();

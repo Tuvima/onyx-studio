@@ -4,11 +4,11 @@ use onyx_core::chat_stream::ChatEvent;
 use onyx_core::chats::ChatEmitter;
 use onyx_core::download::DownloadItem;
 use onyx_core::remote::EventBus;
+use onyx_core::server::ServerStatus;
+use onyx_core::Progress;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::Manager;
-use onyx_core::server::ServerStatus;
-use onyx_core::Progress;
 use tauri::{AppHandle, Emitter};
 
 /// Event name the UI listens on for install and move progress.

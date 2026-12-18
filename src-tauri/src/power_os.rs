@@ -18,7 +18,11 @@ const GAME_HOLD_SECS: u32 = 30;
 /// Turns "start with the computer" on or off. The app is launched with `--hidden`, so it starts in the tray.
 pub fn apply_autostart(app: &AppHandle, enabled: bool) {
     let launcher = app.autolaunch();
-    let _ = if enabled { launcher.enable() } else { launcher.disable() };
+    let _ = if enabled {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    };
 }
 
 /// Shows and focuses the main window. With "while the window is open" memory mode this also reloads the model.
@@ -62,14 +66,20 @@ fn idle_mode() -> Option<IdleMode> {
 
 /// Whether closing the window should hide it to the tray.
 pub fn close_hides_to_tray() -> bool {
-    current_locations().ok().and_then(|l| power::load_power(&l.app).ok()).is_some_and(|p| p.start_with_os)
+    current_locations()
+        .ok()
+        .and_then(|l| power::load_power(&l.app).ok())
+        .is_some_and(|p| p.start_with_os)
 }
 
 /// Sets up the tray icon and the background watcher.
 pub fn setup(app: &tauri::App, started_hidden: bool) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     if started_hidden {
-        let open = current_locations().ok().and_then(|l| power::load_power(&l.app).ok()).is_some_and(|p| p.open_window_at_start);
+        let open = current_locations()
+            .ok()
+            .and_then(|l| power::load_power(&l.app).ok())
+            .is_some_and(|p| p.open_window_at_start);
         if !open {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.hide();
@@ -89,7 +99,10 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle = MenuItem::with_id(app, "toggle", "Start or stop the AI", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &toggle, &quit])?;
-    let mut builder = TrayIconBuilder::with_id("main").tooltip("Onyx Studio").menu(&menu).show_menu_on_left_click(false);
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("Onyx Studio")
+        .menu(&menu)
+        .show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
@@ -114,7 +127,12 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, button_state: tauri::tray::MouseButtonState::Up, .. } = event {
+            if let tauri::tray::TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Left,
+                button_state: tauri::tray::MouseButtonState::Up,
+                ..
+            } = event
+            {
                 show_main(tray.app_handle());
             }
         })
@@ -129,7 +147,12 @@ fn spawn_watcher(app: AppHandle) {
         let mut awake: Option<keepawake::KeepAwake> = None;
         loop {
             std::thread::sleep(LOOK_EVERY);
-            let Some(settings) = current_locations().ok().and_then(|l| power::load_power(&l.app).ok()) else { continue };
+            let Some(settings) = current_locations()
+                .ok()
+                .and_then(|l| power::load_power(&l.app).ok())
+            else {
+                continue;
+            };
             let state = app.state::<AppState>();
 
             let in_front = settings.free_gpu_for_games && fullscreen_other_program();
@@ -146,7 +169,12 @@ fn spawn_watcher(app: AppHandle) {
             }
 
             let (day, minutes) = power::local_day_and_minutes();
-            let want = power::should_keep_awake(&settings, state.devices_paired.load(Ordering::Relaxed), day, minutes);
+            let want = power::should_keep_awake(
+                &settings,
+                state.devices_paired.load(Ordering::Relaxed),
+                day,
+                minutes,
+            );
             if want && awake.is_none() {
                 awake = keepawake::Builder::default()
                     .idle(true)
@@ -167,8 +195,12 @@ fn spawn_watcher(app: AppHandle) {
 #[cfg(windows)]
 pub fn fullscreen_other_program() -> bool {
     use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+    };
     // SAFETY: plain Win32 queries about the foreground window, with correctly sized out-parameters.
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -192,7 +224,10 @@ pub fn fullscreen_other_program() -> bool {
             return false;
         }
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return false;
         }

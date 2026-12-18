@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Smartphone } from "lucide-react";
-import { forgetHost, getPairedHost, getRole, getServerStatus, getSharing, listDevices, removeDevice, setSharing, startPairing, startServer, stopServer } from "../../lib/api";
+import { forgetHost, getPairedHost, getRole, getServerStatus, getSharing, listDevices, removeDevice, setDevicesCloud, setSharing, startPairing, startServer, stopServer } from "../../lib/api";
 import type { PairingInfo } from "../../lib/api";
 import { Button, Card, EmptyState, ErrorState, toShownError } from "../../components";
 import type { ShownError } from "../../components";
@@ -70,6 +70,14 @@ function HostDevices() {
     },
     onError: (e) => setError(toShownError(e)),
   });
+  const cloudToggle = useMutation({
+    mutationFn: (allowed: boolean) => setDevicesCloud(allowed),
+    onSuccess: (next) => {
+      setError(null);
+      qc.setQueryData(["sharing"], next);
+    },
+    onError: (e) => setError(toShownError(e)),
+  });
   const restart = useMutation({
     mutationFn: async () => {
       await stopServer();
@@ -132,6 +140,13 @@ function HostDevices() {
           checked={on}
           disabled={sharing.isLoading || toggle.isPending}
           onChange={(v) => toggle.mutate(v)}
+        />
+        <SwitchRow
+          title="Let paired devices use my cloud models (paid)"
+          description="Off by default. If you turn this on, your paired devices can chat with the cloud models you connected on this PC. That costs money on your accounts and sends their messages to those companies."
+          checked={sharing.data?.allowDevicesCloud ?? false}
+          disabled={sharing.isLoading || cloudToggle.isPending || !on}
+          onChange={(v) => cloudToggle.mutate(v)}
         />
         {restartNeeded ? (
           <div role="status" className="flex flex-wrap items-center gap-3 rounded-[10px] bg-stone-950 px-4 py-3.5">

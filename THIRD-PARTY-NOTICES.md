@@ -37,7 +37,7 @@ Added with the install engine (hardware check, Basalt download, Python and FFmpe
 
 | Component | Publisher | Licence | How Onyx Studio gets it |
 | --- | --- | --- | --- |
-| tokio, reqwest (with rustls and aws-lc-rs; aws-lc is ISC/Apache-2.0/MIT/BSD-3-Clause), futures-util, sysinfo, sha2, hex, flate2, tar, zip (with zopfli, Apache-2.0) | Their respective authors | MIT, Apache-2.0 or ISC | Built into the app |
+| tokio, reqwest (with rustls and aws-lc-rs; aws-lc is ISC/Apache-2.0/MIT/BSD-3-Clause), futures-util, sysinfo, sha2, hmac, hex, flate2, tar, zip (with zopfli, Apache-2.0) | Their respective authors | MIT, Apache-2.0 or ISC | Built into the app |
 | minisign-verify | Frank Denis | MIT | Built into the app; checks Basalt's release signature |
 | wiremock, minisign (tests only) | Their respective authors | MIT or Apache-2.0 | Used only while testing; not shipped |
 

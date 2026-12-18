@@ -432,6 +432,8 @@ export interface SharingStatus {
   enabled: boolean;
   port: number | null;
   devices: number;
+  /** Paired devices may use this PC's cloud models (paid, with the owner's keys). Off until the owner allows it. */
+  allowDevicesCloud: boolean;
   /** The AI was running when sharing changed: restart it so it picks up the sharing key. */
   restartAi: boolean;
 }
@@ -461,6 +463,8 @@ export interface FoundHost {
   name: string;
   /** `ip:port`, ready for `pairWithHost`. */
   address: string;
+  /** Start of the certificate fingerprint the host announced; pairing refuses if the PC answering differs. */
+  fingerprint?: string | null;
 }
 
 export type TransportMode = "local" | "remote";

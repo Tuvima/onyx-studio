@@ -56,6 +56,7 @@ const LOCAL_ONLY = new Set([
   "set_role",
   "get_sharing",
   "set_sharing",
+  "set_devices_cloud",
   "start_pairing",
   "pair_with_host",
   "get_paired_host",
@@ -1028,7 +1029,7 @@ export function localModel(model = ""): ModelRef {
 // ---- P14: this PC and other devices ----
 
 let browserRole: Role | null = null;
-let browserSharing: SharingStatus = { enabled: false, port: null, devices: 0, restartAi: false };
+let browserSharing: SharingStatus = { enabled: false, port: null, devices: 0, allowDevicesCloud: false, restartAi: false };
 let browserDevices: DeviceInfo[] = [];
 let browserHost: PairedHost | null = null;
 
@@ -1078,10 +1079,19 @@ export async function getSharing(): Promise<SharingStatus> {
 /** Turns "Let other devices use this PC" on or off. Maps to `set_sharing`. */
 export async function setSharing(enabled: boolean): Promise<SharingStatus> {
   if (!isTauri()) {
-    browserSharing = { enabled, port: enabled ? 47600 : null, devices: browserDevices.length, restartAi: false };
+    browserSharing = { ...browserSharing, enabled, port: enabled ? 47600 : null, devices: browserDevices.length, restartAi: false };
     return browserSharing;
   }
   return invoke<SharingStatus>("set_sharing", { enabled });
+}
+
+/** Lets paired devices use this PC's cloud models (paid, with this PC's keys), or stops them. Maps to `set_devices_cloud`. */
+export async function setDevicesCloud(allowed: boolean): Promise<SharingStatus> {
+  if (!isTauri()) {
+    browserSharing = { ...browserSharing, allowDevicesCloud: allowed, restartAi: false };
+    return browserSharing;
+  }
+  return invoke<SharingStatus>("set_devices_cloud", { allowed });
 }
 
 /** Starts a 6-digit pairing code (valid 5 minutes). Maps to `start_pairing`. */
@@ -1094,13 +1104,13 @@ export async function startPairing(): Promise<PairingInfo> {
 }
 
 /** On a client: pairs with the host using the code shown there. Maps to `pair_with_host`. */
-export async function pairWithHost(address: string, code: string, deviceName: string): Promise<PairedHost> {
+export async function pairWithHost(address: string, code: string, deviceName: string, fingerprintHint?: string | null): Promise<PairedHost> {
   if (!isTauri()) {
     if (!/^\d{6}$/.test(code.trim())) throw new Error("That code isn't right.");
     browserHost = { address: address.includes(":") ? address : `${address}:47600`, fingerprint: "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12", hostName: "Desktop PC", deviceName };
     return browserHost;
   }
-  const host = await invoke<PairedHost>("pair_with_host", { address, code, deviceName });
+  const host = await invoke<PairedHost>("pair_with_host", { address, code, deviceName, fingerprintHint: fingerprintHint ?? null });
   await initTransport();
   return host;
 }

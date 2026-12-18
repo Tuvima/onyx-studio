@@ -54,6 +54,28 @@ pub struct DownloadItem {
     pub error: Option<String>,
     /// Folder the files go to: `<models>/<repo-name>`.
     pub dest_dir: PathBuf,
+    /// Files whose SHA-256 was checked on this PC, so they aren't hashed again on every start.
+    #[serde(default)]
+    pub verified: Vec<VerifiedFile>,
+}
+
+/// A finished file whose checksum was verified (size and modified time tell if it changed since).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedFile {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    pub modified_ms: u128,
+}
+
+fn modified_ms(path: &Path) -> u128 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 /// What to download.
@@ -299,6 +321,7 @@ impl DownloadManager {
                     eta_secs: None,
                     error: None,
                     dest_dir,
+                    verified: Vec::new(),
                 };
                 st.items.push(item.clone());
                 item
@@ -421,6 +444,24 @@ impl Inner {
         let _ = save_json(&downloads_file(&self.app_dir), &items);
     }
 
+    /// Remembers that this file's checksum was verified (kept in downloads.json).
+    fn record_verified(&self, id: &str, part: &PackFile, dest: &Path) {
+        let entry = VerifiedFile {
+            name: part.name.clone(),
+            size: part.size,
+            sha256: part.sha256.to_ascii_lowercase(),
+            modified_ms: modified_ms(dest),
+        };
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(i) = st.items.iter_mut().find(|i| i.id == id) {
+                i.verified.retain(|v| v.name != entry.name);
+                i.verified.push(entry);
+            }
+        }
+        self.persist();
+    }
+
     fn update(&self, id: &str, f: impl FnOnce(&mut DownloadItem)) {
         let snapshot = {
             let mut st = self.state.lock().unwrap();
@@ -524,10 +565,60 @@ impl Inner {
                 tokio::fs::create_dir_all(parent).await?;
             }
             if dest.is_file() && std::fs::metadata(&dest)?.len() == part.size {
-                // Finished earlier (it was verified before it was renamed).
-                base += part.size;
-                self.update(id, |i| i.done_bytes = base);
-                continue;
+                // A file of the right size is only trusted if it was verified here, unchanged since, or
+                // hashes correctly now (hashed once, then remembered).
+                let known = item.verified.iter().any(|v| {
+                    v.name == part.name
+                        && v.size == part.size
+                        && v.sha256.eq_ignore_ascii_case(&part.sha256)
+                        && v.modified_ms == modified_ms(&dest)
+                });
+                let ok = if known {
+                    true
+                } else {
+                    self.update(id, |i| i.state = DownloadState::Verifying);
+                    let (d, f2) = (dest.clone(), flag.clone());
+                    let hashed = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
+                        let mut file = std::fs::File::open(&d)?;
+                        let mut h = Sha256::new();
+                        let mut buf = vec![0u8; 1 << 20];
+                        loop {
+                            if f2.load(Ordering::SeqCst) != RUN {
+                                return Ok(None);
+                            }
+                            let r = file.read(&mut buf)?;
+                            if r == 0 {
+                                break;
+                            }
+                            h.update(&buf[..r]);
+                        }
+                        Ok(Some(hex::encode(h.finalize())))
+                    })
+                    .await
+                    .map_err(|e| OnyxError::Tool(e.to_string()))??;
+                    self.update(id, |i| i.state = DownloadState::Downloading);
+                    match hashed {
+                        None => {
+                            return Ok(if flag.load(Ordering::SeqCst) == CANCEL {
+                                Outcome::Cancelled
+                            } else {
+                                Outcome::Paused
+                            })
+                        }
+                        Some(d) if d.eq_ignore_ascii_case(&part.sha256) => {
+                            self.record_verified(id, part, &dest);
+                            true
+                        }
+                        Some(_) => false,
+                    }
+                };
+                if ok {
+                    base += part.size;
+                    self.update(id, |i| i.done_bytes = base);
+                    continue;
+                }
+                // Same size but not the file we expected: throw it away and download it properly.
+                let _ = std::fs::remove_file(&dest);
             }
             let url = format!("{}/{}/resolve/main/{}", self.hf_base, item.repo, part.name);
             match self
@@ -686,6 +777,7 @@ impl Inner {
             return Err(OnyxError::Damaged);
         }
         tokio::fs::rename(&partial, dest).await?;
+        self.record_verified(id, part, dest);
         self.update(id, |i| i.done_bytes = base + part.size);
         Ok(Outcome::Done)
     }
@@ -865,19 +957,32 @@ fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Moves the models folder: copies file by file with progress, checks sizes, then deletes the old copies.
 pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -> Result<()> {
-    if old == new || new.starts_with(old) {
-        return Err(OnyxError::Invalid(
-            "Choose a different folder, outside the current models folder.".into(),
-        ));
+    let same_place = || {
+        OnyxError::Invalid("Choose a different folder, outside the current models folder.".into())
+    };
+    // Create the new folder first, then compare the real places (links and upper/lower-case spellings resolved),
+    // so moving a folder onto itself can never delete the models.
+    let existed = new.exists();
+    std::fs::create_dir_all(new)?;
+    let (old_real, new_real) = (
+        std::fs::canonicalize(old).unwrap_or_else(|_| old.to_path_buf()),
+        std::fs::canonicalize(new)?,
+    );
+    if old_real == new_real || new_real.starts_with(&old_real) || old_real.starts_with(&new_real) {
+        if !existed {
+            let _ = std::fs::remove_dir(new);
+        }
+        return Err(same_place());
     }
+    let (old, new) = (old_real.as_path(), new_real.as_path());
     let mut files = Vec::new();
     all_files(old, &mut files);
-    let total: u64 = files
+    // What each file weighs before copying; the originals are deleted only if the copies match.
+    let sizes: Vec<u64> = files
         .iter()
-        .filter_map(|f| std::fs::metadata(f).ok())
-        .map(|m| m.len())
-        .sum();
-    std::fs::create_dir_all(new)?;
+        .map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
+        .collect();
+    let total: u64 = sizes.iter().sum();
     if let Some(free) = free_space_for(new) {
         check_space(total + GIB, free)?;
     }
@@ -885,7 +990,7 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
     let mut copied: Vec<PathBuf> = Vec::new();
     let mut last = Instant::now() - Duration::from_secs(1);
     for f in &files {
-        let rel = f.strip_prefix(old).unwrap();
+        let rel = f.strip_prefix(old).unwrap_or(f);
         let target = new.join(rel);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
@@ -927,6 +1032,15 @@ pub fn move_models_folder(old: &Path, new: &Path, progress: &dyn Fn(Progress)) -
             return Err(e);
         }
         copied.push(target);
+    }
+    for (target, size) in copied.iter().zip(&sizes) {
+        let got = std::fs::metadata(target).map(|m| m.len()).unwrap_or(0);
+        if got != *size || (*size > 0 && got == 0) {
+            for c in &copied {
+                let _ = std::fs::remove_file(c);
+            }
+            return Err(OnyxError::Damaged);
+        }
     }
     for f in &files {
         std::fs::remove_file(f)?;
@@ -1110,6 +1224,7 @@ mod tests {
             eta_secs: Some(3),
             error: None,
             dest_dir: dest.parent().unwrap().to_path_buf(),
+            verified: Vec::new(),
         };
         save_json(
             &downloads_file(&f.dir.path().join("app")),
@@ -1294,5 +1409,74 @@ mod tests {
         assert!(!old.join("R-Basalt").exists());
         assert_eq!(seen.lock().unwrap().last().unwrap().stage, "done");
         assert!(move_models_folder(&new, &new.join("inside"), &|_| {}).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m4_moving_onto_a_linked_alias_of_itself_keeps_the_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("models");
+        put(&old, "R-Basalt/a.basalt", 5000);
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&old, &alias).unwrap();
+        assert!(move_models_folder(&old, &alias, &|_| {}).is_err());
+        assert!(move_models_folder(&alias, &old, &|_| {}).is_err());
+        assert_eq!(
+            std::fs::metadata(old.join("R-Basalt/a.basalt"))
+                .unwrap()
+                .len(),
+            5000
+        );
+        // a folder containing the models folder is refused too
+        assert!(move_models_folder(&old, dir.path(), &|_| {}).is_err());
+        assert!(old.join("R-Basalt/a.basalt").exists());
+    }
+
+    #[test]
+    fn m4_case_variant_of_the_same_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("Models");
+        put(&old, "R-Basalt/a.basalt", 100);
+        if !dir.path().join("mODELS").exists() {
+            return; // case-sensitive file system: nothing to test here
+        }
+        assert!(move_models_folder(&old, &dir.path().join("mODELS"), &|_| {}).is_err());
+        assert!(old.join("R-Basalt/a.basalt").exists());
+    }
+
+    #[test]
+    fn m4_refused_move_into_itself_leaves_no_new_folder_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("models");
+        put(&old, "R-Basalt/a.basalt", 100);
+        assert!(move_models_folder(&old, &old.join("sub"), &|_| {}).is_err());
+        assert!(!old.join("sub").exists());
+    }
+
+    #[tokio::test]
+    async fn l5_a_same_size_file_with_wrong_content_is_replaced_and_verified_files_are_remembered()
+    {
+        let f = fixture(0).await;
+        let dest = f.dir.path().join("models/Tiny-Basalt/Tiny-NVFP4.basalt");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, vec![7u8; f.data.len()]).unwrap(); // right size, wrong bytes
+        let (m, _) = manager(&f);
+        m.start_download(request(&f, sha(&f.data))).await.unwrap();
+        m.wait_idle().await;
+        assert_eq!(m.list_downloads()[0].state, DownloadState::Done);
+        assert_eq!(std::fs::read(&dest).unwrap(), f.data);
+        // the verified file is recorded in downloads.json
+        let saved: Vec<DownloadItem> =
+            load_json(&downloads_file(&f.dir.path().join("app"))).unwrap();
+        assert_eq!(saved[0].verified.len(), 1);
+        assert_eq!(saved[0].verified[0].sha256, sha(&f.data));
+        // an existing good file is accepted without downloading again
+        let hits = f.hits.load(Ordering::SeqCst);
+        let (m2, _) = manager(&f);
+        m2.resume_pending().unwrap();
+        m2.start_download(request(&f, sha(&f.data))).await.unwrap();
+        m2.wait_idle().await;
+        assert_eq!(m2.list_downloads()[0].state, DownloadState::Done);
+        assert_eq!(f.hits.load(Ordering::SeqCst), hits);
     }
 }

@@ -15,6 +15,44 @@ use std::path::{Path, PathBuf};
 /// The pinned uv release Onyx Studio downloads when it has no bundled copy.
 pub const UV_VERSION: &str = "0.13.17";
 
+/// SHA-256 of each uv 0.13.17 archive, pinned here (and in `scripts/fetch-uv.mjs`) so a changed or swapped
+/// download is refused even if the checksum file next to it was swapped too. Copied from astral-sh/uv's
+/// published `.sha256` files; the Linux x64 value was also computed from the downloaded archive.
+pub const UV_SHA256: &[(&str, &str)] = &[
+    (
+        "x86_64-pc-windows-msvc",
+        "36f0b1614657755db8782842a627bc56f293a6275cfc5d14fa2d62b215646a55",
+    ),
+    (
+        "aarch64-pc-windows-msvc",
+        "7f95115162af9e345304e9b4e3c7a24e0d0e1601220103b4fbffb7c1dd6adfe9",
+    ),
+    (
+        "x86_64-unknown-linux-gnu",
+        "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c",
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4",
+    ),
+    (
+        "aarch64-apple-darwin",
+        "12d7e5283a4107716389940d8b7b9eff3e5e8152edf3cf51b26d3a7b6736b4ab",
+    ),
+    (
+        "x86_64-apple-darwin",
+        "eb37547e938896bcaa35fb0d7e52b41cb5f62cf4e41f5ea5cc676216e8ef25ff",
+    ),
+];
+
+/// The pinned SHA-256 for a uv target name (for example `x86_64-unknown-linux-gnu`).
+pub fn uv_pinned_sha256(target: &str) -> Option<&'static str> {
+    UV_SHA256
+        .iter()
+        .find(|(t, _)| *t == target)
+        .map(|(_, h)| *h)
+}
+
 fn uv_exe_name() -> &'static str {
     if cfg!(windows) {
         "uv.exe"
@@ -59,7 +97,8 @@ impl SetupLog {
 
 // ---------- uv ----------
 
-/// Looks for uv: the bundled sidecar first, then `<app data>/tools/`, then PATH.
+/// Looks for uv: the bundled sidecar first, then `<app data>/tools/`. Never PATH: a uv found there could be
+/// any program.
 pub fn find_uv(sidecar: Option<&Path>, app_dir: &Path) -> Option<PathBuf> {
     if let Some(s) = sidecar {
         if s.is_file() {
@@ -70,10 +109,7 @@ pub fn find_uv(sidecar: Option<&Path>, app_dir: &Path) -> Option<PathBuf> {
     if tools.is_file() {
         return Some(tools);
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(uv_exe_name()))
-        .find(|p| p.is_file())
+    None
 }
 
 /// uv's download target name for a platform key, and whether it is a zip.
@@ -113,23 +149,20 @@ pub fn parse_sha256_file(text: &str, file_name: Option<&str>) -> Option<String> 
     None
 }
 
-/// Downloads the pinned uv into `<app data>/tools/`, checking the published SHA-256. No install scripts.
+/// Downloads the pinned uv into `<app data>/tools/`, checking it against the SHA-256 pinned in this program
+/// (not one fetched from the same place). No install scripts.
 pub async fn install_uv(app_dir: &Path, progress: ProgressFn<'_>) -> Result<PathBuf> {
     let platform = platform_key();
-    let (archive_url, sha_url) = uv_urls(UV_VERSION, &platform).ok_or_else(|| {
+    let (archive_url, _) = uv_urls(UV_VERSION, &platform).ok_or_else(|| {
         OnyxError::Unsupported(
             "This computer can't run uv, which Onyx Studio needs for the Basalt host.".into(),
         )
     })?;
     let client = http_client()?;
-    let sha_text = client
-        .get(&sha_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let hash = parse_sha256_file(&sha_text, None).ok_or(OnyxError::Damaged)?;
+    let hash = uv_target(&platform)
+        .and_then(|(target, _)| uv_pinned_sha256(target))
+        .ok_or(OnyxError::Damaged)?
+        .to_string();
     let tools = app_dir.join("tools");
     std::fs::create_dir_all(&tools)?;
     let file_name = archive_url
@@ -581,6 +614,44 @@ mod tests {
         assert_eq!(
             find_uv(Some(&dir.path().join("nope")), &app).unwrap(),
             tools
+        );
+    }
+
+    #[test]
+    fn m6_find_uv_ignores_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_path = dir.path().join("bin");
+        touch(&on_path.join(uv_exe_name()));
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let mut parts = vec![on_path];
+        parts.extend(std::env::split_paths(&old));
+        std::env::set_var("PATH", std::env::join_paths(parts).unwrap());
+        let found = find_uv(None, &dir.path().join("app"));
+        std::env::set_var("PATH", old);
+        assert!(found.is_none(), "{found:?}");
+    }
+
+    #[test]
+    fn m6_every_uv_download_has_a_pinned_hash_matching_the_fetch_script() {
+        let script = include_str!("../../../scripts/fetch-uv.mjs");
+        for p in ["windows-x64", "windows-arm64", "linux-x64", "linux-arm64"] {
+            let (target, _) = uv_target(p).unwrap();
+            assert!(uv_pinned_sha256(target).is_some(), "{target}");
+        }
+        assert_eq!(UV_SHA256.len(), 6);
+        for (target, hash) in UV_SHA256 {
+            assert_eq!(hash.len(), 64);
+            assert!(hash
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+            assert!(
+                script.contains(target) && script.contains(hash),
+                "script lacks {target}"
+            );
+        }
+        assert_eq!(
+            uv_pinned_sha256("x86_64-unknown-linux-gnu").unwrap(),
+            "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c"
         );
     }
 

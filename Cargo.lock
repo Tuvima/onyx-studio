@@ -3181,6 +3181,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "hmac",
  "jsonschema",
  "keyring",
  "libc",

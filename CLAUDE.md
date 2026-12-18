@@ -23,6 +23,11 @@ User docs: Tuvima/tuvima-docs, content/products/onyx-studio/.
 - No network calls except GitHub releases, Hugging Face, PyPI (via uv), the FFmpeg download
   (only when the user turns on video), the local Basalt server, and cloud providers the user
   connected with their own key. No telemetry, no Onyx server in between.
+- Paired devices: pairing sends an HMAC proof of the code bound to the host's certificate fingerprint,
+  never the code. A device can use this PC's cloud models only if the owner turned that on
+  (off by default). Chats refer to files only as `attachments/<chat id>/<name>`.
+- Downloads of tools are pinned: uv by SHA-256 constants in the code (never from PATH); a model
+  folder move never deletes a source until every copy matches its size.
 - Cloud models: opt-in, clearly labelled as paid and sending data off the PC; keys only in the
   OS secure store (never files or logs); conversations stored provider-neutral so a chat can
   switch between local and cloud models.
@@ -37,6 +42,7 @@ User docs: Tuvima/tuvima-docs, content/products/onyx-studio/.
 - Work one packet at a time (docs/PLAN.md, Work packets). Touch only its listed files.
 - Out-of-scope needs: stop and write them under "Spec questions" in the PR description.
 - Every packet adds tests for its done check. Run `pnpm lint`, `pnpm test`, `cargo test`.
+- A change to pairing, sharing, downloads or file handling needs a test that fails without it.
 - A change users can see needs a matching tuvima-docs change (PR template box).
 - The product owner (Shy) is not a developer: explain trade-offs in product terms
   (performance, reliability, privacy, ease of use) and end plans and finished work

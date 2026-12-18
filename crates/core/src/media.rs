@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The public FFmpeg build releases Onyx Studio reads (BtbN's LGPL shared builds).
+///
+/// TODO(security review M6): this still follows the moving `latest` tag and trusts the `checksums.sha256` that
+/// sits next to the zip, so the check only catches damage, not a swapped release. Pin one dated
+/// `autobuild-YYYY-MM-DD-HH-MM` tag with its exact `win64-lgpl-shared-8.x` and `winarm64` asset names and
+/// SHA-256 values, as `UV_SHA256` does for uv. It could not be done from the review machine: the release list
+/// (API and web) was blocked there, so no dated tag name could be found. The project now lives at
+/// github.com/FFmpeg-Builds/FFmpeg-Builds (the BtbN address redirects).
 pub const FFMPEG_RELEASE_API: &str =
     "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest";
 
@@ -254,6 +261,18 @@ fn pick_ffmpeg_asset(assets: &[(String, String, u64)], arch: &str) -> Option<Ffm
         })
 }
 
+/// FFmpeg's own library names: `^(av|sw|postproc)[A-Za-z0-9_.-]*\.dll$`, no path characters.
+fn is_ffmpeg_dll_name(file: &str) -> bool {
+    let Some(stem) = file.strip_suffix(".dll") else {
+        return false;
+    };
+    let prefixed = ["av", "sw", "postproc"].iter().any(|p| stem.starts_with(p));
+    prefixed
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
 /// Copies only `*/bin/*.dll` (and top-level `bin/*.dll`) from the zip into `dest_bin`. Returns the file names.
 pub fn extract_dlls(zip_path: &Path, dest_bin: &Path) -> Result<Vec<String>> {
     let bad = |e: zip::result::ZipError| OnyxError::Unpack(e.to_string());
@@ -270,11 +289,7 @@ pub fn extract_dlls(zip_path: &Path, dest_bin: &Path) -> Result<Vec<String>> {
         let n = parts.len();
         let in_bin = n >= 2 && parts[n - 2] == "bin" && n <= 3;
         let file = parts[n - 1];
-        if !in_bin
-            || !file.to_ascii_lowercase().ends_with(".dll")
-            || file.contains("..")
-            || file.is_empty()
-        {
+        if !in_bin || !is_ffmpeg_dll_name(file) || file.contains("..") {
             continue;
         }
         let mut out = std::fs::File::create(dest_bin.join(file))?;
@@ -498,6 +513,34 @@ mod tests {
             z.finish().unwrap();
         }
         buf.into_inner()
+    }
+
+    #[test]
+    fn l4_only_ffmpeg_library_names_are_extracted() {
+        let dir = tempfile::tempdir().unwrap();
+        let z = dir.path().join("f.zip");
+        std::fs::write(
+            &z,
+            build_zip(&[
+                ("ffmpeg/bin/avformat-62.dll", b"A"),
+                ("ffmpeg/bin/swresample-6.dll", b"B"),
+                ("ffmpeg/bin/postproc-59.dll", b"C"),
+                ("ffmpeg/bin/evil.dll", b"X"),
+                ("ffmpeg/bin/version.dll", b"X"),
+                ("ffmpeg/bin/av:stream.dll", b"X"),
+                ("ffmpeg/bin/avx y.dll", b"X"),
+                ("ffmpeg/bin/avformat-62.dll.exe", b"X"),
+            ]),
+        )
+        .unwrap();
+        let out = dir.path().join("bin");
+        let mut names = extract_dlls(&z, &out).unwrap();
+        names.sort();
+        assert_eq!(
+            names,
+            ["avformat-62.dll", "postproc-59.dll", "swresample-6.dll"]
+        );
+        assert!(!out.join("evil.dll").exists() && !out.join("version.dll").exists());
     }
 
     #[test]

@@ -318,8 +318,70 @@ pub fn save_chat(app: &Path, mut chat: Chat) -> Result<Chat> {
         chat.created_at = stamp.clone();
     }
     chat.updated_at = stamp;
+    let stored: Option<Chat> = if chat_file(app, &chat.id).exists() {
+        load_json::<Option<Chat>>(&chat_file(app, &chat.id))?
+    } else {
+        None
+    };
+    sanitize_file_parts(&mut chat, stored.as_ref())?;
     save_json(&chat_file(app, &chat.id), &chat)?;
     Ok(chat)
+}
+
+/// A file reference is only ever `attachments/<chat id>/<name>`: no absolute paths, no `..`, no odd separators.
+fn valid_attachment_path(chat_id: &str, file: &str) -> bool {
+    let prefix = format!("attachments/{chat_id}/");
+    let Some(name) = file.strip_prefix(&prefix) else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains(':')
+        && !file.contains("//")
+}
+
+/// Keeps stored messages' files as they are on disk and refuses any other file reference that is not a plain
+/// attachment of this chat, so a client can't make the host read arbitrary files.
+fn sanitize_file_parts(chat: &mut Chat, stored: Option<&Chat>) -> Result<()> {
+    let chat_id = chat.id.clone();
+    for msg in &mut chat.messages {
+        let old: Vec<&Part> = stored
+            .and_then(|c| c.messages.iter().find(|m| m.id == msg.id))
+            .map(|m| {
+                m.parts
+                    .iter()
+                    .filter(|p| !matches!(p, Part::Text { .. }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut n = 0;
+        for part in &mut msg.parts {
+            if matches!(part, Part::Text { .. }) {
+                continue;
+            }
+            let prev = old.get(n).copied();
+            n += 1;
+            if let Some(prev) = prev {
+                if std::mem::discriminant(prev) == std::mem::discriminant(&*part) {
+                    *part = prev.clone();
+                    continue;
+                }
+            }
+            let file = match part {
+                Part::Image { file, .. } | Part::Document { file, .. } => file.as_str(),
+                Part::Text { .. } => continue,
+            };
+            if !valid_attachment_path(&chat_id, file) {
+                return Err(OnyxError::Invalid(
+                    "A file in this chat points somewhere it shouldn't, so the chat wasn't saved."
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Deletes a chat and the files sent in it.
@@ -448,8 +510,21 @@ pub fn remove_project_file(app: &Path, project_id: &str, name: &str) -> Result<P
 
 // ---------- building the request ----------
 
+/// Reads a file under the chats folder; anything that resolves outside it is refused.
+fn read_inside_chats(app: &Path, rel: &str) -> std::io::Result<Vec<u8>> {
+    let root = std::fs::canonicalize(chats_dir(app))?;
+    let full = std::fs::canonicalize(chats_dir(app).join(rel))?;
+    if !full.starts_with(&root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "outside the chats folder",
+        ));
+    }
+    std::fs::read(full)
+}
+
 fn file_part(app: &Path, rel: &str, name: &str, mime: &str, image: bool) -> WirePart {
-    match std::fs::read(chats_dir(app).join(rel)) {
+    match read_inside_chats(app, rel) {
         Ok(bytes) if image => WirePart::Image {
             name: name.into(),
             mime: mime.into(),
@@ -1197,5 +1272,71 @@ mod tests {
         assert_eq!(get_chat(dir.path(), &c.id).unwrap().messages.len(), 2);
         // a second answer can start straight away
         assert!(svc.active.lock().unwrap().is_empty());
+    }
+
+    fn chat_with_file(id: &str, file: &str) -> Chat {
+        let mut c = chat(ModelRef::local("q"));
+        c.id = id.into();
+        c.messages = vec![Message {
+            id: "1".into(),
+            role: Role::User,
+            parts: vec![Part::Image {
+                file: file.into(),
+                mime: "image/png".into(),
+            }],
+            model: None,
+            stats: None,
+            reasoning: None,
+            created_at: String::new(),
+        }];
+        c
+    }
+
+    #[test]
+    fn h1_save_chat_refuses_paths_outside_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [
+            "/etc/passwd",
+            "attachments/c1/../../../secret",
+            "../secret",
+            "C:\\x",
+            "attachments/c1/C:x",
+            "attachments/c1/a\\b",
+            "attachments/other/x.png",
+            "attachments/c1/",
+            "attachments//c1/x.png",
+        ] {
+            let r = save_chat(dir.path(), chat_with_file("c1", bad));
+            assert!(
+                matches!(r, Err(OnyxError::Invalid(_))),
+                "{bad} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn h1_save_chat_accepts_valid_attachment_and_keeps_stored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        save_chat(dir.path(), chat_with_file("c1", "attachments/c1/cat.png")).unwrap();
+        // A later save that tries to swap the stored file for another path keeps the stored one.
+        let mut again = chat_with_file("c1", "/etc/passwd");
+        again.messages[0]
+            .parts
+            .push(Part::Text { text: "hi".into() });
+        let saved = save_chat(dir.path(), again).unwrap();
+        assert!(matches!(&saved.messages[0].parts[0],
+            Part::Image { file, .. } if file == "attachments/c1/cat.png"));
+    }
+
+    #[test]
+    fn h1_file_part_refuses_files_outside_chats_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("chats")).unwrap();
+        std::fs::write(dir.path().join("secret.txt"), b"top secret").unwrap();
+        let w = file_part(dir.path(), "../secret.txt", "s", "text/plain", false);
+        assert!(matches!(w, WirePart::Text(_)));
+        let abs = dir.path().join("secret.txt");
+        let w = file_part(dir.path(), abs.to_str().unwrap(), "s", "text/plain", false);
+        assert!(matches!(w, WirePart::Text(_)));
     }
 }

@@ -12,11 +12,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const UV_VERSION = "0.13.17";
+// SHA-256 of each archive, pinned here (same table as UV_SHA256 in crates/core/src/runtime.rs; a Rust test keeps
+// them equal). Copied from astral-sh/uv's published .sha256 files for this version.
 const TRIPLES = {
-  "x86_64-pc-windows-msvc": { zip: true },
-  "x86_64-unknown-linux-gnu": { zip: false },
-  "aarch64-apple-darwin": { zip: false },
-  "x86_64-apple-darwin": { zip: false },
+  "x86_64-pc-windows-msvc": { zip: true, sha256: "36f0b1614657755db8782842a627bc56f293a6275cfc5d14fa2d62b215646a55" },
+  "aarch64-pc-windows-msvc": { zip: true, sha256: "7f95115162af9e345304e9b4e3c7a24e0d0e1601220103b4fbffb7c1dd6adfe9" },
+  "x86_64-unknown-linux-gnu": { zip: false, sha256: "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c" },
+  "aarch64-unknown-linux-gnu": { zip: false, sha256: "2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4" },
+  "aarch64-apple-darwin": { zip: false, sha256: "12d7e5283a4107716389940d8b7b9eff3e5e8152edf3cf51b26d3a7b6736b4ab" },
+  "x86_64-apple-darwin": { zip: false, sha256: "eb37547e938896bcaa35fb0d7e52b41cb5f62cf4e41f5ea5cc676216e8ef25ff" },
 };
 
 const triple = process.argv[2];
@@ -41,16 +45,12 @@ async function download(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-// 1. Download archive and its checksum file.
+// 1. Download the archive.
 console.log(`Downloading uv ${UV_VERSION} for ${triple}`);
 const archive = await download(base);
-const checksumText = (await download(`${base}.sha256`)).toString("utf8");
 
-// 2. Verify SHA-256 (file format: "<hex>  <name>").
-const expected = checksumText.trim().split(/\s+/)[0].toLowerCase();
-if (!/^[0-9a-f]{64}$/.test(expected)) {
-  throw new Error(`Checksum file for ${archiveName} is not a SHA-256 value`);
-}
+// 2. Verify SHA-256 against the value pinned above (not a file fetched from the same place).
+const expected = TRIPLES[triple].sha256;
 const actual = createHash("sha256").update(archive).digest("hex");
 if (actual !== expected) {
   throw new Error(`SHA-256 mismatch for ${archiveName}: expected ${expected}, got ${actual}. Nothing was installed.`);

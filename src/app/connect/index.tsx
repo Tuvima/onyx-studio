@@ -88,7 +88,7 @@ export function ConnectRoute() {
     setPairing(true);
     setPairError(null);
     try {
-      await pairWithHost(address, code, `${report.data?.os.name ?? "This"} ${kind}`);
+      await pairWithHost(address, code, `${report.data?.os.name ?? "This"} ${kind}`, found.find((h) => h.address === address)?.fingerprint ?? null);
       await qc.invalidateQueries({ queryKey: ["paired-host"] });
       setCode("");
     } catch (e) {

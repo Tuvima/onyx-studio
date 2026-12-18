@@ -38,6 +38,16 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
 - **Errors:** commands return `Result<T, ApiError>` where `ApiError { code, message, fix }` serialises to the UI. `message` is plain English. No panics in core except tests.
 - **Async:** tokio. Long jobs (install, download) take a progress callback `Fn(Progress)`; the Tauri shell forwards it as an event `onyx://progress` with `{ job, stage, done, total, message }`.
 - **Network allowlist** (CLAUDE.md): api.github.com/github.com/objects.githubusercontent.com (Basalt releases, Onyx catalog), huggingface.co and its CDN, PyPI via uv, FFmpeg download, 127.0.0.1 Basalt, user-connected cloud providers. `reqwest` with rustls only.
+- **Security rules** (from the 2026-12-17 independent review):
+  - *Files in chats:* a chat only refers to files as `attachments/<chat id>/<name>` (no `..`, `\`, `:`, leading `/`). `chats::save_chat` refuses anything else and keeps the stored files of existing messages; `file_part` reads only inside the canonical chats folder.
+  - *Pairing:* the 6-digit code is never sent. The new device sends `hex(HMAC-SHA256(code, fingerprint it saw))` (`remote::pairing_proof`); the host checks it against its own fingerprint in constant time, so a machine relaying in the middle can't pair. Three wrong proofs cancel the pending code. If the host announced a fingerprint on the network (mDNS `fp`), the client refuses on mismatch.
+  - *Open event streams* re-check every 5 s (and before each event) that the device is still paired and inside its hours; a removed device loses its stream.
+  - *Cloud models:* paired devices can't use this PC's cloud models (paid, owner's keys) unless the host setting `allow_devices_cloud` (Settings > Devices, off by default) is on. `remote::check_device_send` and `devices_list_or_empty` are the gate used by `dispatch`.
+  - *Pinned downloads:* uv is checked against SHA-256 values pinned in `runtime::UV_SHA256` and `scripts/fetch-uv.mjs` (a test keeps them equal); uv is found only in the bundled sidecar or `<app data>/tools/`, never on PATH. FFmpeg is still checked against the release's own `checksums.sha256` (see the TODO in `media.rs`). Only FFmpeg library names (`av*`, `sw*`, `postproc*`, `.dll`) are unpacked.
+  - *Moving models:* the new folder is created first, both paths are canonicalized, and the move is refused if they are the same or nested; sources are deleted only after every copy matches its recorded size. The Basalt folder choice is kept (`paths::set_models_location`).
+  - *Downloads:* a finished file of the right size is hashed once and recorded in `downloads.json` (`verified`); a file that fails is replaced.
+  - *Basalt API key file:* removed on Basalt's first health answer (any state) and if starting fails; an old file is deleted before the new one is written with mode 0600.
+  - *Events on a client:* only names starting with `onyx://` are re-emitted to the screens.
 - **Never** require admin rights, never write outside the chosen locations and the app data dir, never log secrets.
 - **Testing:** core logic is unit-tested with fixtures in `crates/core/tests/fixtures/` (no network in tests; use `wiremock` or local files). UI uses Vitest + Testing Library for logic and key components.
 - **Dependencies:** MIT-compatible licences only; add each to THIRD-PARTY-NOTICES.md.
@@ -66,4 +76,4 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
 | P9 | `get_metrics` |
 | P10 | `list_projects`, `save_project`, `delete_project`, `list_chats`, `get_chat`, `save_chat`, `delete_chat`, `send_message` (streams events `onyx://chat` with `{ chatId, delta, done, stats }`) , `stop_generation` |
 | P15 | `list_providers`, `connect_provider` (key goes to OS store), `disconnect_provider`, `list_cloud_models` |
-| P14 | `get_role`, `set_role`, `start_pairing`, `pair_with_host`, `list_devices`, `remove_device`, `find_hosts` |
+| P14 | `get_role`, `set_role`, `start_pairing`, `pair_with_host` (address, code, device name, optional announced fingerprint), `list_devices`, `remove_device`, `find_hosts`, `set_devices_cloud` |

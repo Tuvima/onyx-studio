@@ -55,6 +55,7 @@ import {
   saveProject,
   sendMessage,
   setRole,
+  setDevicesCloud,
   setSharing,
   startPairing,
   stopGeneration,
@@ -227,6 +228,14 @@ describe("Onyx API chats, providers and devices (browser preview)", () => {
     await forgetHost();
     expect(await getPairedHost()).toBeNull();
     expect((await findHosts())[0].address).toContain(":47600");
+  });
+
+  it("keeps paired devices off the cloud models until the owner allows it", async () => {
+    expect((await getSharing()).allowDevicesCloud).toBe(false);
+    expect((await setDevicesCloud(true)).allowDevicesCloud).toBe(true);
+    // turning sharing off and on keeps the choice
+    expect((await setSharing(false)).allowDevicesCloud).toBe(true);
+    expect((await setDevicesCloud(false)).allowDevicesCloud).toBe(false);
   });
 });
 
