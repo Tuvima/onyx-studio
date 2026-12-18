@@ -2423,38 +2423,22 @@ pub async fn start_bench(
             state.server.status().state,
             ServerState::Running | ServerState::Asleep | ServerState::Starting
         );
-        if was_on {
-            emit(onyx_core::Progress::new(
-                "bench",
-                "stopping",
-                0,
-                0,
-                "Stopping your AI so the graphics card is free…",
-            ));
-            state.server.stop_server().await?;
-        }
         let env = runtime::runtime_env(&basalt_dir);
-        let outcome = onyx_core::bench::run_bench(
-            &basalt_dir,
-            std::path::Path::new(&model.path),
-            &submitter,
-            &loc.app.join("bench-community"),
-            &env,
-            &emit,
-            &token,
-        )
+        let host = PausedAi { state: &state, topic: "bench", emit: &emit };
+        // The speed result is saved by the measurement itself; a failed stop or restart is reported plainly.
+        let outcome = onyx_core::pause::with_ai_paused(&host, was_on, async {
+            onyx_core::bench::run_bench(
+                &basalt_dir,
+                std::path::Path::new(&model.path),
+                &submitter,
+                &loc.app.join("bench-community"),
+                &env,
+                &emit,
+                &token,
+            )
+            .await
+        })
         .await;
-        if was_on {
-            emit(onyx_core::Progress::new(
-                "bench",
-                "restarting",
-                0,
-                0,
-                "Starting your AI again…",
-            ));
-            // The speed result matters more than the restart: a failed restart is shown on the Dashboard.
-            let _ = start_server_impl(&state, None, false).await;
-        }
         emit(onyx_core::Progress::new("bench", "done", 0, 0, ""));
         Ok::<_, ApiError>(outcome?)
     }
@@ -2593,8 +2577,38 @@ pub async fn preview_gpu_modes(model_id: Option<String>) -> Result<Vec<onyx_core
 pub async fn preview_max_running(requests: u32, model_id: Option<String>) -> Result<onyx_core::plan::ConcurrencyPreview, ApiError> {
     let setup = PlannerSetup::load(model_id).await?;
     let plans = setup.plans();
-    let (gpu, base) = autoconfig::gpu_choice(&setup.settings);
+    let (gpu, base) = autoconfig::planned_gpu(&setup.settings);
     Ok(onyx_core::plan::preview_max_running(&plans, &gpu, &base, requests).await?)
+}
+
+#[cfg(not(client_only))]
+/// Stops and starts the AI for a flow that needs the graphics card free (Auto-tune, Share your speed).
+struct PausedAi<'a> {
+    state: &'a AppState,
+    topic: &'static str,
+    emit: &'a (dyn Fn(onyx_core::Progress) + Send + Sync),
+}
+
+#[cfg(not(client_only))]
+#[async_trait::async_trait]
+impl onyx_core::pause::AiHost for PausedAi<'_> {
+    async fn stop(&self) -> onyx_core::Result<()> {
+        self.state.server.stop_server().await
+    }
+    async fn start(&self) -> onyx_core::Result<()> {
+        start_server_impl(self.state, None, false)
+            .await
+            .map(|_| ())
+            .map_err(|e| OnyxError::Server(e.message))
+    }
+    fn say(&self, step: &str) {
+        let msg = if step == "stopping" {
+            "Stopping your AI so the graphics card is free…"
+        } else {
+            "Starting your AI again…"
+        };
+        (self.emit)(onyx_core::Progress::new(self.topic, step, 0, 0, msg));
+    }
 }
 
 #[cfg(not(client_only))]
@@ -2631,19 +2645,17 @@ pub async fn start_autotune(
             state.server.status().state,
             ServerState::Running | ServerState::Asleep | ServerState::Starting
         );
-        if was_on {
-            emit(onyx_core::Progress::new("autotune", "stopping", 0, 0, "Stopping your AI so the graphics card is free…"));
-            state.server.stop_server().await?;
-        }
-        let tuned = async {
-            let inputs = ConfigInputs::load(&loc, Some(setup.model.id.clone())).await?;
+        let host = PausedAi { state: &state, topic: "autotune", emit: &emit };
+        let tuned = onyx_core::pause::with_ai_paused(&host, was_on, async {
+            let run = async {
+            let inputs = ConfigInputs::load(&loc, Some(setup.model.id.clone())).await.map_err(|e| OnyxError::Server(e.message))?;
             let (config, _) = autoconfig::generate_config(&inputs.request(&setup.settings)).await?;
             let entry = config["models"][0].clone();
             let plans = setup.plans();
-            let (gpu, extra) = autoconfig::gpu_choice(&setup.settings);
+            let (gpu, extra) = autoconfig::planned_gpu(&setup.settings);
             let arch = onyx_core::plan::PlanSource::plan(&plans, &gpu, &extra).await.map(|p| p.arch).unwrap_or_default();
-            let alias = entry["alias"].as_str().unwrap_or("model").to_string();
-            let profile = loc.app.join("expert-profiles").join(format!("{alias}.prof"));
+            // One placement file per model, in Onyx's own folder (the config writer keeps it per model too).
+            let profile = autoconfig::expert_profile_path(&loc.app.join(autoconfig::EXPERT_PROFILES_DIR), &setup.model.id);
             std::fs::create_dir_all(profile.parent().unwrap_or(&loc.app)).map_err(OnyxError::from)?;
             let tuner = onyx_core::autotune::BenchTuner {
                 basalt_dir: &setup.basalt_dir,
@@ -2666,13 +2678,13 @@ pub async fn start_autotune(
                 &token,
             )
             .await?;
-            Ok::<_, ApiError>(result)
+            Ok::<_, OnyxError>(result)
         }
-        .await;
-        if was_on {
-            emit(onyx_core::Progress::new("autotune", "restarting", 0, 0, "Starting your AI again…"));
-            let _ = start_server_impl(&state, None, false).await;
-        }
+            .await;
+            run
+        })
+        .await
+        .map_err(ApiError::from);
         emit(onyx_core::Progress::new("autotune", "done", 0, 0, ""));
         tuned
     }
@@ -2715,7 +2727,7 @@ pub fn discard_autotune() -> Result<(), ApiError> {
 #[cfg(not(client_only))]
 /// Undo a kept Auto-tune: every setting it changed goes back (the screen then restarts the AI).
 #[tauri::command]
-pub fn undo_autotune() -> Result<(), ApiError> {
+pub fn undo_autotune() -> Result<onyx_core::autotune::UndoReport, ApiError> {
     Ok(onyx_core::autotune::undo(&app_dir()?)?)
 }
 

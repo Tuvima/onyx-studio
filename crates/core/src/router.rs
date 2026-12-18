@@ -51,11 +51,28 @@ pub fn remember_plan(app: &Path, plan: &RouterPlan) -> Result<()> {
     save_json(&file(app), &s)
 }
 
+/// Whether the saved plan keeps both models loaded at once, each on its own graphics card. `a` and `b` are the
+/// names chats ask for (a router entry's alias, or its model id).
+pub fn both_ready_on_separate_cards(app: &Path, a: &str, b: &str) -> bool {
+    let s = load_router(app);
+    let (true, Some(plan)) = (s.enabled, s.plan) else { return false };
+    let find = |name: &str| {
+        (!name.is_empty())
+            .then(|| plan.ready.iter().find(|m| m.alias == name || m.id == name))
+            .flatten()
+            .map(|m| m.gpu)
+    };
+    matches!((find(a), find(b)), (Some(x), Some(y)) if x != y)
+}
+
 /// Saves the choice after checking it.
 pub fn save_router(app: &Path, settings: &RouterSettings) -> Result<()> {
     validate_choice(settings)?;
     save_json(&file(app), settings)
 }
+
+/// Basalt parks a model only if 8 GiB of RAM is still free once its state is held (docs/configuration/models.md).
+pub const PARK_FREE_FLOOR: u64 = 8 * 1024 * 1024 * 1024;
 
 /// A choice that is switched on needs 2 to [`MAX_ROUTER_MODELS`] different models.
 pub fn validate_choice(s: &RouterSettings) -> Result<()> {
@@ -86,8 +103,9 @@ pub struct RouterInput {
     pub alias: String,
     /// The planner's verdict for this model alone on a card.
     pub badge: FitBadge,
-    /// Size of its files (to guess whether a sleeping model can wait in RAM).
-    pub size: u64,
+    /// What it would hold in RAM while parked, as Basalt counts it (its process and the graphics-card state the
+    /// driver moves into RAM; docs/configuration/models.md "Parking models in RAM"), not the size of its file.
+    pub held_bytes: u64,
 }
 
 /// A model that stays loaded.
@@ -143,7 +161,8 @@ impl RouterPlan {
                 self.sleeping
                     .iter()
                     .filter(|s| s.can_run)
-                    .map(|s| (s.id.as_str(), 0)),
+                    // A sleeper loads on the first ready model's card (a card Basalt can run on), ending what is there.
+                    .map(|s| (s.id.as_str(), self.ready.first().map_or(0, |r| r.gpu))),
             )
             .collect()
     }
@@ -169,7 +188,8 @@ pub fn unique_aliases(aliases: &[String]) -> Vec<String> {
 /// - A model that won't run alone on a card can't be kept at all.
 /// - Models that can run are kept ready in the order picked, one per graphics card ("two loaded models never
 ///   share a card"); the rest sleep and wake when asked, ending the least recently used one.
-/// - On Linux, sleepers wait in RAM while they fit in half of the free RAM; otherwise they load from the drive.
+/// - On Linux, a sleeper waits in RAM while Basalt would park it: what it holds fits and [`PARK_FREE_FLOOR`] of RAM
+///   is still free once it is held. Otherwise it loads from the drive.
 pub fn plan_router(
     inputs: &[RouterInput],
     cards: usize,
@@ -179,7 +199,7 @@ pub fn plan_router(
     let cards = cards.max(1);
     let mut ready = Vec::new();
     let mut sleeping = Vec::new();
-    let mut ram_left = ram_available / 2;
+    let mut ram_left = ram_available;
     let mut park = 0u64;
     for i in inputs {
         if i.badge == FitBadge::WontRun {
@@ -202,10 +222,10 @@ pub fn plan_router(
                 gpu: ready.len(),
             });
         } else {
-            let parked = linux && i.size <= ram_left;
+            let parked = linux && ram_left.saturating_sub(i.held_bytes) >= PARK_FREE_FLOOR;
             if parked {
-                ram_left -= i.size;
-                park += i.size;
+                ram_left -= i.held_bytes;
+                park += i.held_bytes;
             }
             sleeping.push(RouterSleeper {
                 id: i.id.clone(),
@@ -256,7 +276,8 @@ pub async fn plan_for_models(
     req_base: &ConfigRequest<'_>,
     models: &[(ConfigModel, String)],
 ) -> Result<(RouterPlan, Vec<Plan>)> {
-    let cards = req_base.hardware.gpus.len().max(1);
+    let card_ids = router_cards(req_base.hardware);
+    let cards = card_ids.len();
     let aliases = unique_aliases(
         &models
             .iter()
@@ -271,23 +292,51 @@ pub async fn plan_for_models(
             ..*req_base
         };
         // The card this model would get if it stays ready; models beyond the cards are planned on card 0.
-        let gpu = if n < cards { n } else { 0 };
+        let gpu = card_ids[if n < cards { n } else { 0 }];
         let (plan, _) = plan_for_settings_on(&req, &gpu.to_string()).await?;
-        let size = std::fs::metadata(&m.path).map(|x| x.len()).unwrap_or(0);
+        // What parking would keep in RAM: the model's RAM side (the plan's `host.total`) plus the card's contents
+        // that the driver moves there (model, workspace and conversation on the card).
+        let held_bytes = plan.host_total
+            + plan.split.as_ref().map_or(0, |s| s.gpu_model + s.conversation);
         inputs.push(RouterInput {
             id: m.id.clone(),
             name: name.clone(),
             alias: aliases[n].clone(),
             badge: crate::plan::fit_from_plan(&plan).badge,
-            size,
+            held_bytes,
         });
         plans.push(plan);
     }
     let linux = req_base.hardware.os.family == OsFamily::Linux;
-    Ok((
-        plan_router(&inputs, cards, linux, req_base.hardware.ram.available_bytes),
-        plans,
-    ))
+    let mut plan = plan_router(&inputs, cards, linux, req_base.hardware.ram.available_bytes);
+    place_on_cards(&mut plan, &card_ids);
+    Ok((plan, plans))
+}
+
+/// The cards a model can be loaded on, as `nvidia-smi` numbers them: the ones Basalt runs on (a Blackwell main
+/// card, docs/configuration/gpus.md). An older card in the same PC is skipped, never given a model. Card 0 when none
+/// is recognised (the single-model default).
+pub fn router_cards(hardware: &HardwareReport) -> Vec<usize> {
+    let ids: Vec<usize> = crate::hardware::assess_gpus(&hardware.gpus, &hardware.os.arch)
+        .cards
+        .iter()
+        .filter(|c| c.supported)
+        .map(|c| c.index as usize)
+        .collect();
+    if ids.is_empty() {
+        vec![0]
+    } else {
+        ids
+    }
+}
+
+/// Turns the ready models' places (1st, 2nd … usable card) into the card numbers Basalt's `gpu` takes.
+pub fn place_on_cards(plan: &mut RouterPlan, card_ids: &[usize]) {
+    for m in &mut plan.ready {
+        if let Some(id) = card_ids.get(m.gpu) {
+            m.gpu = *id;
+        }
+    }
 }
 
 /// Plans the chosen models and writes the router config for them. `primary` is the model the AI was asked to start

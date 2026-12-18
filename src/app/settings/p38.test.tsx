@@ -132,10 +132,12 @@ describe("P38: Auto-tune", () => {
   it("can be undone after Keep, and Undo before Keep changes nothing", async () => {
     vi.spyOn(api, "getAutotuneState").mockResolvedValue({ pending: null, kept: { result: found, before: { drafter: null } } });
     vi.spyOn(api, "getServerStatus").mockResolvedValue({ state: "stopped", percent: null, model: null, port: null } as never);
-    const undo = vi.spyOn(api, "undoAutotune").mockResolvedValue();
+    const undo = vi.spyOn(api, "undoAutotune").mockResolvedValue({ model: "qwen4", restored: [], keptChanged: ["spec"], message: "Kept as they are now, because they changed after Auto-tune: spec." });
     renderWithProviders(<AutoTuneCard />);
+    expect(await screen.findByText(/Auto-tune is on for /)).toBeTruthy();
     await userEvent.click(await screen.findByRole("button", { name: "Undo Auto-tune" }));
     await waitFor(() => expect(undo).toHaveBeenCalled());
+    expect(await screen.findByText(/changed after Auto-tune: spec/)).toBeTruthy();
   });
 
   it("offers Cancel while it runs", async () => {

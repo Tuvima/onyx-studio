@@ -62,7 +62,7 @@ import type {
   SpeedResult,
 } from "./types";
 
-import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings } from "./types";
+import type { MoreSpeedInfo, GpuModePreview, ConcurrencyPreview, TuneResult, TuneState, UndoReport, KeptTune, AnswerFormat, CompareOutcome, McpImportCandidate, McpServer, McpSummary, NewMcpServer, ConnectInfo, ConnectWriteResult, ExportFormat, ExportedFile, Instruction, SearchHit, ToolDecision, ToolSettings } from "./types";
 
 export type * from "./types";
 
@@ -1068,10 +1068,10 @@ export async function discardAutotune(): Promise<void> {
   return invoke<void>("discard_autotune");
 }
 
-/** Puts back everything a kept Auto-tune changed. Maps to `undo_autotune`. */
-export async function undoAutotune(): Promise<void> {
-  if (!isTauri()) return;
-  return invoke<void>("undo_autotune");
+/** Puts back what a kept Auto-tune changed for its model; settings changed since stay and are named. Maps to `undo_autotune`. */
+export async function undoAutotune(): Promise<UndoReport> {
+  if (!isTauri()) return { model: "", restored: [], keptChanged: [], message: "" };
+  return invoke<UndoReport>("undo_autotune");
 }
 
 // ---- P20: Test my speed (local model only) ----

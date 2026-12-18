@@ -7,6 +7,8 @@ import { renderWithProviders } from "../../test-utils";
 import { CompareView, type CompareColumn } from "./CompareView";
 import { ToolCard } from "./ToolCard";
 import { useStreamStore } from "./streamStore";
+import { bothReadyOnSeparateCards } from "../../components/routerModels";
+import type { RouterSettings } from "../../lib/api";
 
 const col = (over: Partial<CompareColumn>): CompareColumn => ({ name: "A", cloud: false, text: "hello", done: true, error: null, stats: { tokens: 10, tokS: 120, ttftS: 0.4 }, messageId: "m1", ...over });
 const ev = (side: number, over: Partial<ChatEvent>): ChatEvent => ({ chatId: "c", messageId: `m${side}`, delta: "", reasoningDelta: "", done: false, stats: null, error: null, side, ...over });
@@ -69,5 +71,17 @@ describe("tool cards from a connection", () => {
     renderWithProviders(<ToolCard summary="Use read from Notes" name="mcp_ab_read" args="{}" status="asking" server="Notes" onAnswer={vi.fn()} />);
     expect(screen.getByText(/From the connection “Notes”/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+});
+
+describe("Compare two models on this PC", () => {
+  const member = (alias: string, gpu: number) => ({ id: alias, name: alias, alias, gpu });
+  const router = (ready: ReturnType<typeof member>[], enabled = true): RouterSettings => ({ enabled, models: ready.map((r) => r.id), plan: { fitsTogether: true, ready, sleeping: [], maxLoaded: ready.length, parkMib: 0, message: "" } });
+  it("is allowed only when both are ready on separate graphics cards", () => {
+    expect(bothReadyOnSeparateCards(router([member("a", 0), member("b", 1)]), "a", "b")).toBe(true);
+    expect(bothReadyOnSeparateCards(router([member("a", 0), member("b", 0)]), "a", "b")).toBe(false);
+    expect(bothReadyOnSeparateCards(router([member("a", 0)]), "a", "b")).toBe(false);
+    expect(bothReadyOnSeparateCards(router([member("a", 0), member("b", 1)], false), "a", "b")).toBe(false);
+    expect(bothReadyOnSeparateCards(undefined, "a", "b")).toBe(false);
   });
 });

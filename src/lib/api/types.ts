@@ -1045,6 +1045,14 @@ export interface KeptTune {
   before: Record<string, unknown>;
 }
 
+export interface UndoReport {
+  model: string;
+  restored: string[];
+  /** Left as they are now: changed after Keep wrote them. */
+  keptChanged: string[];
+  message: string;
+}
+
 export interface TuneState {
   pending: TuneResult | null;
   kept: KeptTune | null;

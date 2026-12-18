@@ -3,13 +3,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Gauge } from "lucide-react";
 import { Button, Card, ErrorState, Progress, toShownError } from "../../components";
 import { cancelAutotune, discardAutotune, getAutotuneState, getServerStatus, getTransportMode, isMobile, keepAutotune, onProgress, startAutotune, startServer, stopServer, undoAutotune } from "../../lib/api";
+import { localModel } from "../../lib/api";
 import type { TuneResult } from "../../lib/api";
+import { useModelDirectory } from "../../components/useModelDirectory";
 
 const rate = (n: number) => `${n.toFixed(1)} tokens per second`;
 
 /** Dashboard › "Auto-tune this PC". Only on the PC that runs the AI. Nothing changes until the person presses Keep. */
 export function AutoTuneCard() {
   const qc = useQueryClient();
+  const directory = useModelDirectory();
+  const nameOf = (id: string) => (id ? directory.describe(localModel(id)).name : "this model");
   const state = useQuery({ queryKey: ["autotune"], queryFn: getAutotuneState });
   const status = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
   const [message, setMessage] = useState("Getting ready…");
@@ -41,7 +45,7 @@ export function AutoTuneCard() {
 
   const run = useMutation({ mutationFn: () => startAutotune(), onSettled: refresh });
   const keep = useMutation({ mutationFn: async () => { await keepAutotune(); await restart(); }, onSettled: refresh });
-  const undo = useMutation({ mutationFn: async () => { await undoAutotune(); await restart(); }, onSettled: refresh });
+  const undo = useMutation({ mutationFn: async () => { const report = await undoAutotune(); await restart(); return report; }, onSettled: refresh });
   const discard = useMutation({ mutationFn: discardAutotune, onSettled: refresh });
 
   if (isMobile() || getTransportMode() === "remote") return null;
@@ -56,7 +60,7 @@ export function AutoTuneCard() {
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h2 className="m-0 text-base font-semibold text-stone-50">Auto-tune this PC</h2>
           <p className="m-0 text-text-secondary">
-            Tries a few of Basalt&apos;s own speed settings, a few minutes each, and finds the fastest one your PC can run. Your AI stops while it works and starts again after. Nothing changes until you press Keep.
+            Tries a few of Basalt&apos;s own speed settings for the model you are using, a few minutes each, and finds the fastest one your PC can run. What it finds is kept for that model only. Your AI stops while it works and starts again after. Nothing changes until you press Keep.
           </p>
         </div>
         {!run.isPending && !pending ? (
@@ -84,7 +88,7 @@ export function AutoTuneCard() {
       {pending && !run.isPending ? (
         <div role="status" className="flex flex-col gap-2 rounded-lg bg-stone-950 p-3.5">
           <span className="font-semibold text-stone-50">
-            {pending.faster ? `Faster: ${rate(pending.beforeTokensPerSecond)} before, ${rate(pending.afterTokensPerSecond)} after` : `Nothing faster found. You're at ${rate(pending.beforeTokensPerSecond)}.`}
+            {pending.faster ? `Faster for ${nameOf(pending.model)}: ${rate(pending.beforeTokensPerSecond)} before, ${rate(pending.afterTokensPerSecond)} after` : `Nothing faster found for ${nameOf(pending.model)}. You're at ${rate(pending.beforeTokensPerSecond)}.`}
           </span>
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-[13px] text-text-secondary">
             {pending.changes.map((c) => (
@@ -115,9 +119,11 @@ export function AutoTuneCard() {
         </div>
       ) : null}
 
+      {undo.data?.message ? <p role="status" className="m-0 text-text-secondary">{undo.data.message}</p> : null}
+
       {kept && !pending ? (
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-stone-200">Auto-tune is on: {rate(kept.result.beforeTokensPerSecond)} before, {rate(kept.result.afterTokensPerSecond)} after.</span>
+          <span className="text-stone-200">Auto-tune is on for {nameOf(kept.result.model)}: {rate(kept.result.beforeTokensPerSecond)} before, {rate(kept.result.afterTokensPerSecond)} after.</span>
           <Button variant="ghost" disabled={undo.isPending} onClick={() => undo.mutate()}>
             {undo.isPending ? "Undoing…" : "Undo Auto-tune"}
           </Button>

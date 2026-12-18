@@ -135,11 +135,26 @@ pub fn sync_records(app: &Path, models_dir: &Path) -> Vec<ModelRecord> {
         {
             continue;
         }
+        // A part listed without a SHA-256 gets the one the download computed, so the daily check compares like
+        // with like (an empty record hash would look "changed" against every published one).
+        let parts = item
+            .parts
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                if p.sha256.len() != 64 {
+                    if let Some(v) = item.verified.iter().find(|v| v.name == p.name && v.size == p.size) {
+                        p.sha256 = v.sha256.clone();
+                    }
+                }
+                p
+            })
+            .collect();
         records.push(ModelRecord {
             model_id: item.model_id.clone(),
             repo: item.repo.clone(),
             first_file: item.file.clone(),
-            parts: item.parts.clone(),
+            parts,
             recorded_at: now_secs(),
         });
     }
@@ -212,7 +227,8 @@ pub fn detect_changes(
             continue;
         };
         let remote = basalt_files(&files);
-        let changed = r.parts.iter().any(|p| {
+        // A local part with no known hash can't be compared, so it never counts as changed.
+        let changed = r.parts.iter().filter(|p| p.sha256.len() == 64).any(|p| {
             remote.iter().any(|f| {
                 f.path == p.name
                     && f.sha256
