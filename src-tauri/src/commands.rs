@@ -1191,6 +1191,26 @@ pub async fn dispatch(app: &AppHandle, command: &str, args: Value) -> Result<Val
             Ok(Value::Null)
         }
         "get_tool_settings" => out(onyx_core::tools::load_tool_settings(&dir)?),
+        // P34/P36: a paired device may read what is on offer and compare models; it cannot manage connections
+        // or change the answer format.
+        "get_mcp_summary" => out(services.chats.mcp().summary()),
+        "get_answer_format" => out(onyx_core::answer_format::load(&dir)?),
+        "compare_message" => {
+            let options: Option<ChatOptions> = arg(&args, "options")?;
+            remote::check_device_send(&dir, &arg::<String>(&args, "chatId")?)?;
+            onyx_core::update::check_not_updating()?;
+            let _reply = onyx_core::update::ReplyGuard::begin();
+            out(services
+                .chats
+                .compare_message(
+                    &arg::<String>(&args, "chatId")?,
+                    arg(&args, "parts")?,
+                    arg(&args, "other")?,
+                    options.unwrap_or_default(),
+                    crate::events::chat_emitter(app.clone()),
+                )
+                .await?)
+        }
         "list_providers" => out(remote::devices_list_or_empty(
             &dir,
             services.providers.list_providers()?,
@@ -1328,6 +1348,31 @@ pub async fn send_message(
         .await?)
 }
 
+/// **Compare (P36).** Sends a message to the chat's model and to `other`; both answers are kept as branches.
+/// Progress arrives as `onyx://chat` events marked with `side` 0 or 1.
+#[tauri::command]
+pub async fn compare_message(
+    app: AppHandle,
+    services: State<'_, Services>,
+    chat_id: String,
+    parts: Vec<IncomingPart>,
+    other: onyx_core::chats::ModelRef,
+    options: Option<ChatOptions>,
+) -> Result<onyx_core::chats::CompareOutcome, ApiError> {
+    onyx_core::update::check_not_updating()?;
+    let _reply = onyx_core::update::ReplyGuard::begin();
+    Ok(services
+        .chats
+        .compare_message(
+            &chat_id,
+            parts,
+            other,
+            options.unwrap_or_default(),
+            crate::events::chat_emitter(app),
+        )
+        .await?)
+}
+
 #[cfg(not(client_only))]
 /// Answers the card for a tool the AI wants to use ("Allow once", "Always allow for this chat", "Don't allow").
 #[tauri::command]
@@ -1354,6 +1399,97 @@ pub fn save_tool_settings(
     settings: onyx_core::tools::ToolSettings,
 ) -> Result<onyx_core::tools::ToolSettings, ApiError> {
     Ok(onyx_core::tools::save_tool_settings(&app_dir()?, settings)?)
+}
+
+#[cfg(not(client_only))]
+/// The answer format (Settings > Advanced). A paired device can read it; only this PC changes it.
+#[tauri::command]
+pub fn get_answer_format() -> Result<onyx_core::answer_format::AnswerFormat, ApiError> {
+    Ok(onyx_core::answer_format::load(&app_dir()?)?)
+}
+
+#[cfg(not(client_only))]
+/// Saves the answer format. A schema must be a valid JSON Schema.
+#[tauri::command]
+pub fn save_answer_format(
+    format: onyx_core::answer_format::AnswerFormat,
+) -> Result<onyx_core::answer_format::AnswerFormat, ApiError> {
+    Ok(onyx_core::answer_format::save(&app_dir()?, format)?)
+}
+
+// ---- P34: MCP connections. Managing them is for this PC only; a phone uses them through the chat. ----
+
+#[cfg(not(client_only))]
+/// How many MCP connections and tools are on offer (a paired device may read this).
+#[tauri::command]
+pub fn get_mcp_summary(services: State<'_, Services>) -> onyx_core::mcp::McpSummary {
+    services.chats.mcp().summary()
+}
+
+#[cfg(not(client_only))]
+/// The saved MCP connections, with their tools and the exact command each one runs.
+#[tauri::command]
+pub async fn list_mcp_servers(
+    services: State<'_, Services>,
+) -> Result<Vec<onyx_core::mcp::McpServer>, ApiError> {
+    Ok(services.chats.mcp().list().await?)
+}
+
+#[cfg(not(client_only))]
+/// Adds a connection (it is not started). The command must be the one the person was shown.
+#[tauri::command]
+pub async fn add_mcp_server(
+    services: State<'_, Services>,
+    server: onyx_core::mcp::NewMcpServer,
+) -> Result<onyx_core::mcp::McpServer, ApiError> {
+    Ok(services.chats.mcp().add(server).await?)
+}
+
+#[cfg(not(client_only))]
+/// Removes a connection and its saved secrets.
+#[tauri::command]
+pub async fn remove_mcp_server(services: State<'_, Services>, id: String) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().remove(&id).await?)
+}
+
+#[cfg(not(client_only))]
+/// Turns a connection on or off.
+#[tauri::command]
+pub async fn set_mcp_enabled(
+    services: State<'_, Services>,
+    id: String,
+    enabled: bool,
+) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().set_enabled(&id, enabled).await?)
+}
+
+#[cfg(not(client_only))]
+/// "Ask every time" or "Allow without asking" for one tool of a connection.
+#[tauri::command]
+pub fn set_mcp_tool_policy(
+    services: State<'_, Services>,
+    id: String,
+    tool: String,
+    allow_without_asking: bool,
+) -> Result<(), ApiError> {
+    Ok(services.chats.mcp().set_tool_policy(&id, &tool, allow_without_asking)?)
+}
+
+#[cfg(not(client_only))]
+/// "Check connection": starts it once, saves its tool list, stops it again.
+#[tauri::command]
+pub async fn check_mcp_server(
+    services: State<'_, Services>,
+    id: String,
+) -> Result<onyx_core::mcp::McpServer, ApiError> {
+    Ok(services.chats.mcp().check(&id).await?)
+}
+
+#[cfg(not(client_only))]
+/// Reads an `mcp.json` and shows what each entry would run. Adds nothing.
+#[tauri::command]
+pub fn preview_mcp_import(content: String) -> Result<Vec<onyx_core::mcp::ImportCandidate>, ApiError> {
+    Ok(onyx_core::mcp::parse_mcp_json(&content)?)
 }
 
 #[cfg(not(client_only))]

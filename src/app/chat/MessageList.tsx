@@ -278,11 +278,11 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
         {stream ? (
           <>
             {showPending ? <UserBubble text={stream.user.text} files={stream.user.files} /> : null}
-            <div className="flex max-w-[680px] flex-col gap-2.5">
+            {stream.sides ? null : <div className="flex max-w-[680px] flex-col gap-2.5">
               {stream.reasoning ? <Reasoning text={stream.reasoning} secs={stream.thoughtSecs} live={stream.text === "" && !stream.error} /> : null}
               {stream.text ? <Markdown text={stream.text} streaming={!stream.done} /> : null}
               {stream.tools.map((t) => (
-                <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
+                <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
               ))}
               {!stream.error && !stream.text && !stream.reasoning && stream.tools.length === 0 ? <span className="text-text-secondary">Getting started…</span> : null}
               {stream.error ? (
@@ -290,7 +290,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
               ) : (
                 <ModelLine model={model} writing />
               )}
-            </div>
+            </div>}
           </>
         ) : null}
       </div>

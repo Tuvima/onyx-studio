@@ -194,6 +194,9 @@ pub struct ToolEvent {
     pub arguments: String,
     pub status: ToolStatus,
     pub result: Option<String>,
+    /// The connection the tool comes from (P34), shown on the card. `None` for the built-in tools.
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
 /// The person's answer on a card.

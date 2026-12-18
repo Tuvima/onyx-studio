@@ -81,6 +81,8 @@ src/                       React 19 + TypeScript + Vite + Tailwind CSS v4
 | P10 | `list_projects`, `save_project`, `delete_project`, `list_chats`, `get_chat`, `save_chat`, `delete_chat`, `send_message` (streams events `onyx://chat` with `{ chatId, delta, done, stats }`) , `stop_generation` |
 | P15 | `list_providers`, `connect_provider` (key goes to OS store), `disconnect_provider`, `list_cloud_models` |
 | P33 | `get_tool_settings`, `save_tool_settings` (PC only), `answer_tool_call` (also from a paired phone through `remote_call`) |
+| P34 | `list_mcp_servers`, `add_mcp_server`, `remove_mcp_server`, `set_mcp_enabled`, `set_mcp_tool_policy`, `check_mcp_server`, `preview_mcp_import` (PC only, not on phones); `get_mcp_summary` (readable through `remote_call`). MCP calls use the P33 approval card. |
+| P36 | `get_answer_format` (readable through `remote_call`), `save_answer_format` (PC only), `compare_message` (also from a paired phone) |
 | P35 | `get_connect_info`, `write_connect_config` (PC only) |
 | P14 | `get_role`, `set_role`, `start_pairing`, `pair_with_host` (address, code, device name, optional announced fingerprint), `list_devices`, `remove_device`, `find_hosts`, `set_devices_cloud` |
 

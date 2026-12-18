@@ -36,6 +36,10 @@ pub struct ChatEvent {
     /// paired phone sees the same approval card as this PC.
     #[serde(default)]
     pub tool: Option<crate::tools::ToolEvent>,
+    /// Which answer of a comparison this piece belongs to: 0 is the chat's own model, 1 the one chosen with
+    /// "Compare with…" (P36). `None` for an ordinary reply.
+    #[serde(default)]
+    pub side: Option<u8>,
 }
 
 /// Per-message options from the chat box.
@@ -52,6 +56,32 @@ pub struct ChatOptions {
     /// settings, never read from a screen or another device.
     #[serde(skip)]
     pub tools: Vec<ToolSpec>,
+    /// The exact answer format from Settings > Advanced (P36). Filled in by the chat service from this PC's own
+    /// settings, never read from a screen or another device.
+    #[serde(skip)]
+    pub response_format: Option<ResponseFormat>,
+}
+
+/// An exact shape the answer must have.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResponseFormat {
+    /// Any valid JSON.
+    Json,
+    /// JSON that matches this JSON Schema.
+    Schema(serde_json::Value),
+}
+
+impl ResponseFormat {
+    /// The OpenAI-format `response_format` field (also what Basalt and compatible servers take).
+    pub fn openai_value(&self) -> serde_json::Value {
+        match self {
+            ResponseFormat::Json => serde_json::json!({"type": "json_object"}),
+            ResponseFormat::Schema(s) => serde_json::json!({
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "schema": s}
+            }),
+        }
+    }
 }
 
 /// A tool described to the model (name, plain description and the shape of its arguments).

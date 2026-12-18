@@ -4,6 +4,7 @@ import { FolderPlus, X } from "lucide-react";
 import { getToolSettings, pickFolder, saveToolSettings } from "../../lib/api";
 import type { ToolSettings } from "../../lib/api";
 import { Button, Card, ErrorState, toShownError } from "../../components";
+import { McpConnections } from "./McpConnections";
 import { Note, SwitchRow } from "./ui";
 
 /** Settings > Tools: what the AI may ask to use. Everything is off, and no folder is shared, until you say so. */
@@ -59,6 +60,7 @@ export function ToolsTab() {
         {save.error ? <ErrorState message={toShownError(save.error).message} /> : null}
         {pickError ? <ErrorState message={toShownError(pickError).message} /> : null}
       </Card>
+      <McpConnections />
     </div>
   );
 }

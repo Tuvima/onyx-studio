@@ -55,6 +55,7 @@ pub fn run() {
             commands::save_chat,
             commands::delete_chat,
             commands::send_message,
+            commands::compare_message,
             commands::stop_generation,
             commands::edit_message,
             commands::regenerate_message,
@@ -138,6 +139,18 @@ mod tests {
             "answer_tool_call",
             "get_tool_settings",
             "save_tool_settings",
+            // P34/P36: connections and the answer format are managed on the PC; a phone reads them through
+            // `remote_call` and uses the PC's connections through the chat.
+            "get_mcp_summary",
+            "list_mcp_servers",
+            "add_mcp_server",
+            "remove_mcp_server",
+            "set_mcp_enabled",
+            "set_mcp_tool_policy",
+            "check_mcp_server",
+            "preview_mcp_import",
+            "get_answer_format",
+            "save_answer_format",
             "get_connect_info",
             "write_connect_config",
         ] {
@@ -148,6 +161,7 @@ mod tests {
         }
         // P31/P32: chat basics and saved instructions are client features and work on the phone.
         for client in [
+            "compare_message",
             "edit_message",
             "regenerate_message",
             "select_branch",

@@ -91,6 +91,19 @@ pub fn build_body(messages: &[WireMessage], options: &ChatOptions) -> Value {
     if let Some(b) = budget {
         gen["thinkingConfig"] = json!({"includeThoughts": true, "thinkingBudget": b});
     }
+    if options.tools.is_empty() {
+        // P36: the exact answer format (Gemini takes a type and, optionally, a JSON Schema).
+        match &options.response_format {
+            Some(crate::chat_stream::ResponseFormat::Json) => {
+                gen["responseMimeType"] = json!("application/json");
+            }
+            Some(crate::chat_stream::ResponseFormat::Schema(s)) => {
+                gen["responseMimeType"] = json!("application/json");
+                gen["responseJsonSchema"] = s.clone();
+            }
+            None => {}
+        }
+    }
     if gen.as_object().is_some_and(|o| !o.is_empty()) {
         body["generationConfig"] = gen;
     }
@@ -306,4 +319,13 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMet
         assert_eq!(b["contents"][1]["parts"][0]["functionResponse"]["response"]["content"], "noon");
     }
 
+
+    #[test]
+    fn p36_gemini_takes_the_json_type_and_schema() {
+        use crate::chat_stream::ResponseFormat;
+        let o = ChatOptions { response_format: Some(ResponseFormat::Schema(json!({"type":"object"}))), ..Default::default() };
+        let b = build_body(&[], &o);
+        assert_eq!(b["generationConfig"]["responseMimeType"], "application/json");
+        assert_eq!(b["generationConfig"]["responseJsonSchema"]["type"], "object");
+    }
 }

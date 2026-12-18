@@ -36,10 +36,10 @@ rcgen = "0.14.12"
 mdns-sd = "0.23.0"
 rustls = "0.23.49"
 hmac = "0.13.0"
+jsonschema = { version = "0.66.1", default-features = false }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
-jsonschema = { version = "0.66.1", default-features = false }
 minisign = "0.11.0"
 tempfile = "3"
 wiremock = "0.6.5"
