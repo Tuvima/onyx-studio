@@ -379,19 +379,25 @@ jobs:
               || { echo "::error::latest.json has no signed entry for $platform; the release stays a hidden draft."; exit 1; }
           done
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
-      - name: Check the app's update address answers
-        # The updater reads .../releases/latest/download/latest.json. If it doesn't answer, nobody can update.
+      - name: Check the app's update address answers with this version
+        # The updater reads .../releases/latest/download/latest.json. It must answer, and with this release's
+        # version: the previous release's file answering would mean nobody is offered this update.
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          found=""
           for try in 1 2 3 4 5 6; do
-            if curl -sfL -o /dev/null "$url"; then
-              echo "The update address answers: $url"
+            found=$(curl -sfL "$url" | jq -r '.version // empty' 2>/dev/null || true)
+            found="${found#v}"
+            if [ "$found" = "$VERSION" ]; then
+              echo "The update address answers with v$VERSION: $url"
               exit 0
             fi
-            echo "Not answering yet (try $try of 6); waiting."
+            echo "Not answering with v$VERSION yet (got '${found:-nothing}', try $try of 6); waiting."
             sleep 10
           done
-          echo "::error::The update address $url does not answer, so the app could not find updates."
+          echo "::error::The update address $url answers with '${found:-nothing}', not v$VERSION, so the app could not find this update."
           exit 1
 
   phones:

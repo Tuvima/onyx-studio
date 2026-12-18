@@ -878,6 +878,11 @@ mod tests {
         assert!(yml.contains("-F prerelease=false"));
         assert!(yml.contains("make_latest=true"));
         assert!(yml.contains("releases/latest/download/latest.json"), "the publish job checks the update address");
+        // The previous release's latest.json answering must not pass the check: the version inside is compared.
+        assert!(
+            yml.contains("jq -r '.version // empty'") && yml.contains(r#"[ "$found" = "$VERSION" ]"#),
+            "the update-address check compares the version inside latest.json with this release"
+        );
     }
 
     use super::*;

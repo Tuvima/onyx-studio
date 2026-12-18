@@ -208,6 +208,11 @@ pub trait PackPlanner: Send + Sync {
     fn state_key(&self, _pack: &Pack) -> String {
         String::new()
     }
+    /// Whether this version is on this PC, so Basalt can measure it. A downloaded version is always measured,
+    /// however big: Basalt can stream experts from an SSD, and its answer beats any size rule of ours.
+    fn is_local(&self, pack: &Pack) -> bool {
+        !self.state_key(pack).is_empty()
+    }
 }
 
 /// Remembers fits so a version is planned once (a plan can take seconds). Key: version, its size and the
@@ -233,8 +238,8 @@ impl FitCache {
 }
 
 /// A version so large that even reading it from the drive can't work (more than 25% beyond the card plus all
-/// the RAM plus the 64 GiB the drive can stand in for). Basalt's memory planner is not run for these: it would
-/// only start a program to say no, and a long list of huge versions would start one each.
+/// the RAM plus the 64 GiB the drive can stand in for). Used only for versions that aren't downloaded: a
+/// downloaded one is always measured by Basalt's memory planner, which knows what SSD streaming can do.
 pub fn obviously_too_big(total_size: u64, vram_bytes: u64, ram_bytes: u64) -> bool {
     let limit = (vram_bytes as f64 + ram_bytes as f64 + (64u64 << 30) as f64) * 1.25;
     total_size as f64 > limit
@@ -263,7 +268,7 @@ pub async fn pack_fits(
         let fit = match cache.get(&key) {
             Some(f) => f,
             None => {
-                let f = if obviously_too_big(p.total_size, vram, ram) {
+                let f = if !planner.is_local(p) && obviously_too_big(p.total_size, vram, ram) {
                     Fit {
                         badge: FitBadge::WontRun,
                         estimate: true,
@@ -575,5 +580,39 @@ mod tests {
         assert!(rows[2].fit.why.starts_with("Too big for this PC"));
         assert!(obviously_too_big(510 * GIB, 16 * GIB, 31 * GIB));
         assert!(!obviously_too_big(100 * GIB, 16 * GIB, 31 * GIB));
+    }
+
+    /// Says every version is downloaded, and Basalt (SSD streaming) says the huge one runs.
+    struct LocalPlanner(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl PackPlanner for LocalPlanner {
+        async fn measure(&self, _pack: &Pack) -> Option<Fit> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Fit {
+                badge: FitBadge::RamHelp,
+                estimate: false,
+                why: "measured: experts stream from the SSD".into(),
+                largest_context: Default::default(),
+                split: None,
+            })
+        }
+        fn state_key(&self, _pack: &Pack) -> String {
+            "downloaded".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_downloaded_huge_version_is_still_measured_by_basalt() {
+        let mut m = catalog()
+            .into_iter()
+            .find(|m| m.id == "Qwen4-35B-A3B")
+            .unwrap();
+        m.packs = vec![pack("deepseek-iq1.basalt", 260 * GIB, "IQ1_M")];
+        assert!(obviously_too_big(260 * GIB, 16 * GIB, 31 * GIB));
+        let planner = LocalPlanner(Default::default());
+        let rows = pack_fits(&m, &reference_hw(), &planner, &FitCache::default(), "k").await;
+        assert_eq!(planner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(rows[0].fit.badge, FitBadge::RamHelp, "Basalt's answer wins over the size rule");
+        assert!(!rows[0].fit.estimate);
     }
 }
