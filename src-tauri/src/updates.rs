@@ -1,0 +1,283 @@
+//! App updates (P18): checks GitHub releases for a newer Onyx Studio and installs it on request.
+//!
+//! The update feed is `latest.json` on the newest GitHub release, signed with the project's updater
+//! key (the public half lives in `tauri.conf.json`). Nothing else is contacted. The download happens
+//! in the background; installing (which closes the app on Windows) waits until the person restarts.
+
+use onyx_core::paths::default_locations;
+use onyx_core::ApiError;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+use tauri::{AppHandle, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+/// Where people go for a manual download (the `.deb` build cannot update itself).
+pub const RELEASES_PAGE: &str = "https://github.com/Tuvima/onyx-studio/releases/latest";
+
+/// What a check found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateStatus {
+    UpToDate,
+    Available,
+    /// This build has no updater key yet (a development or unsigned build).
+    NotSetUp,
+    /// The check itself failed (offline, GitHub unreachable). Shown quietly.
+    Error,
+}
+
+/// The result of a check, as the screens see it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheck {
+    pub status: UpdateStatus,
+    pub version: Option<String>,
+    /// Release notes from `latest.json`.
+    pub notes: Option<String>,
+    /// False when this install cannot update itself (the `.deb`); the screens link to the release page.
+    pub can_install: bool,
+    pub message: Option<String>,
+}
+
+/// The person's choice about checking for updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSettings {
+    pub auto_check: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { auto_check: true }
+    }
+}
+
+/// An update found by the last check, and its downloaded installer once it has arrived.
+#[derive(Default)]
+pub struct UpdateState {
+    inner: Mutex<Pending>,
+}
+
+#[derive(Default)]
+struct Pending {
+    update: Option<Update>,
+    bytes: Option<Vec<u8>>,
+}
+
+/// True when the config holds a real updater public key (not empty, not the placeholder).
+pub fn key_is_set(pubkey: &str) -> bool {
+    let key = pubkey.trim();
+    !key.is_empty() && !key.starts_with("REPLACE_WITH")
+}
+
+/// Whether this install can replace itself. Windows and macOS always can; on Linux only the AppImage can
+/// (it sets `APPIMAGE`); the `.deb` is managed by the system, so the person downloads the new one.
+pub fn can_self_update(os: &str, appimage_set: bool) -> bool {
+    os != "linux" || appimage_set
+}
+
+fn this_install_can_update() -> bool {
+    can_self_update(std::env::consts::OS, std::env::var_os("APPIMAGE").is_some())
+}
+
+fn configured_key(app: &AppHandle) -> String {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn settings_path(dir: &Path) -> std::path::PathBuf {
+    dir.join("config").join("updates.json")
+}
+
+/// Reads the update settings (on by default; a missing or unreadable file means the default).
+pub fn load_update_settings(dir: &Path) -> UpdateSettings {
+    std::fs::read_to_string(settings_path(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the update settings.
+pub fn save_update_settings_to(dir: &Path, settings: UpdateSettings) -> std::io::Result<()> {
+    let path = settings_path(dir);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&settings).unwrap_or_default())
+}
+
+fn quiet(message: &str) -> UpdateCheck {
+    UpdateCheck {
+        status: UpdateStatus::Error,
+        version: None,
+        notes: None,
+        can_install: false,
+        message: Some(message.to_string()),
+    }
+}
+
+fn update_error(message: &str) -> ApiError {
+    ApiError {
+        code: "update".into(),
+        message: message.into(),
+        fix: Some("Try again later.".into()),
+    }
+}
+
+/// Looks for a newer version of Onyx Studio.
+#[tauri::command]
+pub async fn check_for_update(
+    app: AppHandle,
+    state: State<'_, UpdateState>,
+) -> Result<UpdateCheck, ApiError> {
+    if !key_is_set(&configured_key(&app)) {
+        return Ok(UpdateCheck {
+            status: UpdateStatus::NotSetUp,
+            version: None,
+            notes: None,
+            can_install: false,
+            message: Some("Updates aren't set up in this build.".into()),
+        });
+    }
+    let checked = match app.updater() {
+        Ok(updater) => updater.check().await,
+        Err(e) => Err(e),
+    };
+    match checked {
+        Ok(Some(update)) => {
+            let found = UpdateCheck {
+                status: UpdateStatus::Available,
+                version: Some(update.version.clone()),
+                notes: update.body.clone(),
+                can_install: this_install_can_update(),
+                message: None,
+            };
+            let mut pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // A different version than the one already downloaded means the download is stale.
+            if pending.update.as_ref().map(|u| &u.version) != Some(&update.version) {
+                pending.bytes = None;
+            }
+            pending.update = Some(update);
+            Ok(found)
+        }
+        Ok(None) => Ok(UpdateCheck {
+            status: UpdateStatus::UpToDate,
+            version: None,
+            notes: None,
+            can_install: false,
+            message: None,
+        }),
+        Err(_) => Ok(quiet("Couldn't check for updates. Try again later.")),
+    }
+}
+
+/// Downloads the update found by the last check, without installing it.
+#[tauri::command]
+pub async fn download_update(state: State<'_, UpdateState>) -> Result<(), ApiError> {
+    let update = {
+        let pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        pending.update.clone()
+    };
+    let Some(update) = update else {
+        return Err(update_error("There's no update to download."));
+    };
+    if !this_install_can_update() {
+        return Err(update_error("This install can't update itself."));
+    }
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|_| update_error("Couldn't download the update."))?;
+    state.inner.lock().unwrap_or_else(|e| e.into_inner()).bytes = Some(bytes);
+    Ok(())
+}
+
+/// Installs the downloaded update and restarts Onyx Studio.
+#[tauri::command]
+pub fn restart_to_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), ApiError> {
+    let (update, bytes) = {
+        let mut pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (pending.update.clone(), pending.bytes.take())
+    };
+    let (Some(update), Some(bytes)) = (update, bytes) else {
+        return Err(update_error("The update isn't downloaded yet."));
+    };
+    update
+        .install(bytes)
+        .map_err(|_| update_error("Couldn't install the update."))?;
+    // Installing closes the app on Windows; elsewhere, start the new version.
+    app.restart()
+}
+
+/// Opens the releases page in the browser (for installs that can't update themselves).
+#[tauri::command]
+pub fn open_release_page(app: AppHandle) -> Result<(), ApiError> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(RELEASES_PAGE, None::<&str>)
+        .map_err(|_| update_error("Couldn't open the download page."))
+}
+
+/// Whether to check for updates automatically.
+#[tauri::command]
+pub fn get_update_settings() -> Result<UpdateSettings, ApiError> {
+    Ok(load_update_settings(&default_locations()?.app))
+}
+
+/// Turns automatic update checks on or off.
+#[tauri::command]
+pub fn save_update_settings(settings: UpdateSettings) -> Result<(), ApiError> {
+    save_update_settings_to(&default_locations()?.app, settings)
+        .map_err(|_| update_error("Couldn't save that setting."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_or_empty_key_means_not_set_up() {
+        assert!(!key_is_set(""));
+        assert!(!key_is_set("   "));
+        assert!(!key_is_set("REPLACE_WITH_ONYX_UPDATER_PUBKEY"));
+        assert!(key_is_set("dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6"));
+    }
+
+    #[test]
+    fn deb_cannot_update_itself_but_appimage_and_other_systems_can() {
+        assert!(!can_self_update("linux", false));
+        assert!(can_self_update("linux", true));
+        assert!(can_self_update("windows", false));
+        assert!(can_self_update("macos", false));
+    }
+
+    #[test]
+    fn auto_check_is_on_by_default_and_remembered() {
+        let dir = std::env::temp_dir().join(format!("onyx-updates-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(load_update_settings(&dir).auto_check);
+        save_update_settings_to(&dir, UpdateSettings { auto_check: false }).unwrap();
+        assert!(!load_update_settings(&dir).auto_check);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_shipped_config_has_a_feed_and_a_key() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater = &conf["plugins"]["updater"];
+        assert!(key_is_set(updater["pubkey"].as_str().unwrap()));
+        assert_eq!(
+            updater["endpoints"][0],
+            "https://github.com/Tuvima/onyx-studio/releases/latest/download/latest.json"
+        );
+        assert_eq!(conf["bundle"]["createUpdaterArtifacts"], true);
+    }
+}

@@ -18,6 +18,8 @@ Installers for Windows (`.exe`), Linux (`.AppImage` and `.deb`) and macOS (`.dmg
 - **Windows:** SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
 - **macOS:** right-click the app, choose **Open**, then **Open** again.
 
+Each release's notes say which installers are signed. How signing works, and who may approve it: [CODE_SIGNING.md](CODE_SIGNING.md). Onyx Studio checks for updates itself (Settings › General); the Windows, AppImage and Mac installs update in place.
+
 Onyx Studio installs for your user only and never asks for an admin password.
 
 ## At a glance

@@ -41,6 +41,8 @@ import type {
   ServerStatus,
   Settings,
   Sources,
+  UpdateCheck,
+  UpdateSettings,
 } from "./types";
 
 export type * from "./types";
@@ -50,6 +52,12 @@ export type * from "./types";
 /** Commands that always run on this device, even when it uses another PC. */
 const LOCAL_ONLY = new Set([
   "get_app_info",
+  "check_for_update",
+  "download_update",
+  "restart_to_update",
+  "open_release_page",
+  "get_update_settings",
+  "save_update_settings",
   "get_hardware_report",
   "list_drives",
   "get_role",
@@ -1245,4 +1253,59 @@ export async function openFolder(path: string): Promise<void> {
 export async function openLogsFolder(): Promise<void> {
   if (!isTauri()) throw { code: "preview", message: "In the app this opens the logs folder.", fix: null };
   await invoke<void>("open_logs_folder");
+}
+
+// ---- P18: app updates (always about this device's own app, never the host's) ----
+
+/** Where people download a new version by hand. */
+export const RELEASES_PAGE = "https://github.com/Tuvima/onyx-studio/releases/latest";
+
+/** Looks for a newer Onyx Studio. Maps to `check_for_update`. Never throws: a failed check is a quiet `error` result. */
+export async function checkForUpdate(): Promise<UpdateCheck> {
+  if (!isTauri()) {
+    return { status: "upToDate", version: null, notes: null, canInstall: false, message: null };
+  }
+  try {
+    return await invoke<UpdateCheck>("check_for_update");
+  } catch {
+    return { status: "error", version: null, notes: null, canInstall: false, message: "Couldn't check for updates. Try again later." };
+  }
+}
+
+/** Downloads the update found by the last check, in the background. Maps to `download_update`. */
+export async function downloadUpdate(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("download_update");
+}
+
+/** Installs the downloaded update and restarts the app. Maps to `restart_to_update`. */
+export async function restartToUpdate(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("restart_to_update");
+}
+
+/** Opens the releases page in the browser. Maps to `open_release_page`. */
+export async function openReleasePage(): Promise<void> {
+  if (!isTauri()) {
+    window.open(RELEASES_PAGE, "_blank", "noopener");
+    return;
+  }
+  return invoke<void>("open_release_page");
+}
+
+let browserUpdateSettings: UpdateSettings = { autoCheck: true };
+
+/** Whether to check for app updates automatically. Maps to `get_update_settings`. */
+export async function getUpdateSettings(): Promise<UpdateSettings> {
+  if (!isTauri()) return browserUpdateSettings;
+  return invoke<UpdateSettings>("get_update_settings");
+}
+
+/** Saves the automatic-update-check choice. Maps to `save_update_settings`. */
+export async function saveUpdateSettings(settings: UpdateSettings): Promise<void> {
+  if (!isTauri()) {
+    browserUpdateSettings = settings;
+    return;
+  }
+  return invoke<void>("save_update_settings", { settings });
 }

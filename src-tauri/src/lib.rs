@@ -4,6 +4,7 @@ mod commands;
 mod events;
 mod power_os;
 mod state;
+mod updates;
 
 use onyx_core::chats::ChatService;
 use onyx_core::download::DownloadManager;
@@ -25,6 +26,9 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // P18: app updates from GitHub releases (see updates.rs).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::UpdateState::default())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -195,6 +199,13 @@ pub fn run() {
             commands::find_hosts,
             commands::remote_call,
             commands::remote_events,
+            // P18: app updates
+            updates::check_for_update,
+            updates::download_update,
+            updates::restart_to_update,
+            updates::open_release_page,
+            updates::get_update_settings,
+            updates::save_update_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Onyx Studio");

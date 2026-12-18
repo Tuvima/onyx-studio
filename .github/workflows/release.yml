@@ -71,6 +71,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
         run: |
           cat > notes.md <<'EOF'
           Onyx Studio installs and runs AI models on your own computer.
@@ -84,10 +87,29 @@ jobs:
           - Linux: the `.AppImage` (any distribution) or the `.deb` (Ubuntu, Debian)
           - Mac: `aarch64.dmg` for Apple silicon (M1 and later), `x64.dmg` for Intel Macs
 
-          **Installers are not yet code-signed.** Your computer will warn you the first time you open the app:
-          - **Windows:** SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
-          - **macOS:** right-click (or Control-click) the app, choose **Open**, then **Open** again.
+          **Updates:** the Windows, AppImage and Mac installs update from inside the app. The `.deb` does not; download the new `.deb` here instead.
+
           EOF
+          # Say honestly what is and isn't signed in this release.
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            cat >> notes.md <<'EOF'
+          **Mac:** signed and notarised by Apple, so it opens normally.
+          EOF
+          else
+            cat >> notes.md <<'EOF'
+          **Mac:** not signed yet. Right-click (or Control-click) the app, choose **Open**, then **Open** again.
+          EOF
+          fi
+          echo >> notes.md
+          if [ "$SIGNPATH_ENABLED" = "true" ]; then
+            cat >> notes.md <<'EOF'
+          **Windows:** signed through SignPath Foundation (see CODE_SIGNING.md). SmartScreen may still show a warning for a while until the app builds a reputation: choose **More info**, then **Run anyway**.
+          EOF
+          else
+            cat >> notes.md <<'EOF'
+          **Windows:** not signed yet. SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
+          EOF
+          fi
           # Replace any leftover hidden draft for this version (for example from a failed run),
           # so the release is always built fresh from this commit.
           for old in $(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .tag_name == \"v$VERSION\") | .id"); do
@@ -147,28 +169,178 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Fetch the pinned uv tool for this platform
         run: node scripts/fetch-uv.mjs ${{ matrix.target }}
+      - name: Check the app-update signing key is set
+        # The updater needs the private key to sign each installer; without it the build cannot be updated.
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: test -n "$KEY" || { echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secrets (see docs/RELEASING.md)."; exit 1; }
+      - name: Set up Mac signing (only when the Apple secrets exist)
+        if: startsWith(matrix.os, 'macos')
+        env:
+          APPLE_CERTIFICATE_SECRET: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD_SECRET: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY_SECRET: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER_SECRET: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_SECRET: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8_SECRET: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          # Without the certificate the build still works, unsigned. Empty values must never reach
+          # tauri-action, so the Apple variables are only exported when they are really there.
+          if [ -z "$APPLE_CERTIFICATE_SECRET" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD_SECRET" ] || [ -z "$APPLE_SIGNING_IDENTITY_SECRET" ]; then
+            echo "No Apple signing certificate set; building an unsigned Mac app."
+            exit 0
+          fi
+          {
+            echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE_SECRET"
+            echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD_SECRET"
+            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY_SECRET"
+            echo "MAC_SIGNED=true"
+          } >> "$GITHUB_ENV"
+          if [ -n "$APPLE_API_ISSUER_SECRET" ] && [ -n "$APPLE_API_KEY_SECRET" ] && [ -n "$APPLE_API_KEY_P8_SECRET" ]; then
+            key_path="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_SECRET.p8"
+            printf '%s' "$APPLE_API_KEY_P8_SECRET" > "$key_path"
+            {
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER_SECRET"
+              echo "APPLE_API_KEY=$APPLE_API_KEY_SECRET"
+              echo "APPLE_API_KEY_PATH=$key_path"
+              echo "MAC_NOTARIZED=true"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::Apple notarisation secrets are missing; the Mac app is signed but not notarised."
+          fi
       - name: Build and attach the installers
+        # Windows with SignPath on is built further down, without uploading, so the signed file is what users get.
+        if: ${{ !(startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true') }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create.outputs.id }}
           args: --target ${{ matrix.target }}
+      - name: Check the Mac app is signed and notarised
+        if: ${{ startsWith(matrix.os, 'macos') && env.MAC_SIGNED == 'true' }}
+        run: |
+          set -euo pipefail
+          dmg=$(ls "target/${{ matrix.target }}/release/bundle/dmg/"*.dmg | head -n 1)
+          mnt=$(mktemp -d)
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt"
+          trap 'hdiutil detach "$mnt" -force || true' EXIT
+          app=$(ls -d "$mnt"/*.app | head -n 1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          if [ "${MAC_NOTARIZED:-}" = "true" ]; then
+            spctl -a -vv -t exec "$app"
+            xcrun stapler validate "$app"
+          else
+            echo "Not notarised (no Apple API key); skipping the Gatekeeper and staple checks."
+          fi
+      # ---- Windows signing through SignPath (switched on by the repository variable SIGNPATH_ENABLED) ----
+      - name: Build the Windows installer (not uploaded yet)
+        if: ${{ startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true' }}
+        uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --target ${{ matrix.target }} --bundles nsis
+      - name: Keep the unsigned installer for SignPath
+        if: ${{ startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true' }}
+        id: unsigned
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p signing/unsigned
+          exe=$(ls target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe | head -n 1)
+          cp "$exe" "signing/unsigned/Onyx.Studio_${{ needs.check.outputs.version }}_x64-setup.exe"
+      - name: Upload the unsigned installer
+        if: ${{ startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true' }}
+        id: upload-unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-installer-unsigned
+          path: signing/unsigned/*.exe
+          retention-days: 7
+          if-no-files-found: error
+      - name: Send it to SignPath and wait for the signed file
+        if: ${{ startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true' }}
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signing/signed
+      - name: Re-sign the update file over the signed installer and attach both
+        # The update signature must match the exact file people download, so it is made again here.
+        if: ${{ startsWith(matrix.os, 'windows') && vars.SIGNPATH_ENABLED == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create.outputs.id }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          exe=$(ls signing/signed/*-setup.exe | head -n 1)
+          name=$(basename "$exe")
+          pnpm tauri signer sign "$exe"
+          test -s "$exe.sig" || { echo "::error::The update signature was not created."; exit 1; }
+          for file in "$exe" "$exe.sig"; do
+            gh api --method POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$(basename "$file")" \
+              -H "Content-Type: application/octet-stream" --input "$file" --jq .name
+          done
+          echo "Attached the signed $name and its update signature."
 
   publish:
     name: Publish the release
     needs: [check, create, build]
     runs-on: ubuntu-latest
     steps:
+      - name: Add the signed Windows installer to the update file
+        # With SignPath on, the Windows row attaches the signed .exe and its update signature itself.
+        # latest.json is written by the other rows, so the Windows entries are added here, once they are all done.
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          id="${{ needs.create.outputs.id }}"
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[] | [.id, .name] | @tsv')
+          asset_id() { echo "$assets" | awk -F'\t' -v n="$1" '$2 == n { print $1 }'; }
+          exe="Onyx.Studio_${VERSION}_x64-setup.exe"
+          sig_id=$(asset_id "$exe.sig")
+          json_id=$(asset_id latest.json)
+          test -n "$sig_id" && test -n "$json_id" || { echo "::error::The signed Windows installer or latest.json is missing."; exit 1; }
+          signature=$(gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$sig_id")
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$json_id" > latest.json
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$exe"
+          jq --arg sig "$signature" --arg url "$url" \
+            '.platforms["windows-x86_64"] = {signature: $sig, url: $url} | .platforms["windows-x86_64-nsis"] = {signature: $sig, url: $url}' \
+            latest.json > latest.new.json
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$json_id"
+          gh api --method POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=latest.json" \
+            -H "Content-Type: application/json" --input latest.new.json --jq .name
       - name: Make the release public
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           id="${{ needs.create.outputs.id }}"
-          # Every installer must be attached: .exe (Windows), .AppImage and .deb (Linux), two .dmg (Mac).
+          # Every installer must be attached: .exe (Windows), .AppImage and .deb (Linux), two .dmg (Mac),
+          # plus latest.json, the file the app's updater reads. Without it nobody could update.
           names=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[].name')
           echo "$names"
-          for want in '-setup\.exe$' '\.AppImage$' '\.deb$' 'aarch64\.dmg$' 'x64\.dmg$'; do
-            echo "$names" | grep -qE -- "$want" || { echo "::error::Missing an installer matching $want; the release stays a hidden draft."; exit 1; }
+          for want in '-setup\.exe$' '\.AppImage$' '\.deb$' 'aarch64\.dmg$' 'x64\.dmg$' '^latest\.json$'; do
+            echo "$names" | grep -qE -- "$want" || { echo "::error::Missing a file matching $want; the release stays a hidden draft."; exit 1; }
+          done
+          # latest.json must offer an update for every platform that can update itself.
+          json_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[] | select(.name == "latest.json") | .id')
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$json_id" > latest.json
+          for platform in darwin-aarch64 darwin-x86_64 linux-x86_64 windows-x86_64; do
+            jq -e --arg p "$platform" '.platforms[$p].signature != null and .platforms[$p].url != null' latest.json >/dev/null \
+              || { echo "::error::latest.json has no signed entry for $platform; the release stays a hidden draft."; exit 1; }
           done
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url

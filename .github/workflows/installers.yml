@@ -51,7 +51,8 @@ jobs:
       - name: Fetch the pinned uv tool for this platform
         run: node scripts/fetch-uv.mjs ${{ matrix.target }}
       - name: Build installers
-        run: pnpm tauri build --target ${{ matrix.target }}
+        # Test builds skip the update files: those need the private updater key, which only releases have.
+        run: pnpm tauri build --target ${{ matrix.target }} --config .github/tauri-ci.json
       - uses: actions/upload-artifact@v4
         with:
           name: onyx-studio-${{ matrix.target }}

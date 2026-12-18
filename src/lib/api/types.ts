@@ -468,3 +468,23 @@ export interface FoundHost {
 }
 
 export type TransportMode = "local" | "remote";
+
+// ---- P18: app updates ----
+
+export type UpdateStatus = "upToDate" | "available" | "notSetUp" | "error";
+
+/** What a check for a newer Onyx Studio found. */
+export interface UpdateCheck {
+  status: UpdateStatus;
+  version: string | null;
+  /** Release notes ("What's new"). */
+  notes: string | null;
+  /** False on the .deb install, which cannot update itself: link to the release page instead. */
+  canInstall: boolean;
+  message: string | null;
+}
+
+export interface UpdateSettings {
+  /** Check for app updates automatically (on start and daily). */
+  autoCheck: boolean;
+}

@@ -17,6 +17,7 @@ import {
   withOverride,
 } from "./advanced";
 import { Choice, SwitchRow } from "./ui";
+import { UpdatesCard } from "./UpdatesCard";
 
 const LENGTHS: { value: ConversationLength; label: string }[] = [
   { value: "standard", label: "Standard" },
@@ -232,6 +233,7 @@ export function GeneralTab() {
           </Button>
         </aside>
       </div>
+      <UpdatesCard />
     </div>
   );
 }
