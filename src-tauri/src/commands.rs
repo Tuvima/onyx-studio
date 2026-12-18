@@ -948,7 +948,19 @@ pub fn save_settings(settings: Settings) -> Result<(), ApiError> {
 #[cfg(not(client_only))]
 /// Whether free memory is short right now, and whether the cautious settings are in use for it.
 #[tauri::command]
-pub async fn get_memory_advice() -> Result<Option<autoconfig::MemoryAdvice>, ApiError> {
+pub async fn get_memory_advice(
+    state: State<'_, AppState>,
+) -> Result<Option<autoconfig::MemoryAdvice>, ApiError> {
+    memory_advice_impl(&state).await
+}
+
+#[cfg(not(client_only))]
+async fn memory_advice_impl(state: &AppState) -> Result<Option<autoconfig::MemoryAdvice>, ApiError> {
+    // While the AI is loaded it holds much of the memory itself, so "free memory" would look short only
+    // because of it. The advice is about what the PC has free before the AI starts.
+    if autoconfig::ai_holds_memory(state.server.status().state) {
+        return Ok(None);
+    }
     let settings = autoconfig::load_settings(&current_locations()?.app)?;
     let hardware = hardware_now().await?;
     Ok(autoconfig::memory_advice(&settings, &hardware))
@@ -1420,7 +1432,7 @@ pub async fn dispatch(
         // P39: a paired device's model picker reads which models the PC keeps ready (it never changes them).
         "get_router" => out(onyx_core::router::load_router(&dir)),
         "get_settings" => out(autoconfig::load_settings(&dir)?),
-        "get_memory_advice" => out(get_memory_advice().await?),
+        "get_memory_advice" => out(memory_advice_impl(&state).await?),
         "get_power_settings" => out(power::load_power(&dir)?),
         "get_hardware_report" => out(hardware_now().await?),
         // A paired device may download a model to this PC (plan P14 done check).

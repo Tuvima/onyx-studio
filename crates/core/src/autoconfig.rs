@@ -100,6 +100,13 @@ pub struct MemoryAdvice {
     pub message: String,
 }
 
+/// True while Basalt is loading or loaded (starting or running; asleep means the model was unloaded), when free memory is
+/// mostly what the AI itself took and the low-memory advice would be misleading.
+pub fn ai_holds_memory(state: crate::server::ServerState) -> bool {
+    use crate::server::ServerState::*;
+    matches!(state, Starting | Running)
+}
+
 /// The cautious advice for this PC, or None when there is enough free memory.
 pub fn memory_advice(settings: &Settings, hardware: &HardwareReport) -> Option<MemoryAdvice> {
     let free_mib = hardware.ram.available_bytes >> 20;
@@ -1562,4 +1569,20 @@ mod tests {
         assert_eq!(effective_settings(&fresh, &hw), fresh);
     }
 
+}
+
+#[cfg(test)]
+mod memory_advice_while_running_tests {
+    use super::ai_holds_memory;
+    use crate::server::ServerState;
+
+    #[test]
+    fn advice_is_skipped_only_while_the_ai_holds_memory() {
+        for s in [ServerState::Starting, ServerState::Running] {
+            assert!(ai_holds_memory(s));
+        }
+        for s in [ServerState::Stopped, ServerState::Asleep, ServerState::Crashed, ServerState::External] {
+            assert!(!ai_holds_memory(s));
+        }
+    }
 }
