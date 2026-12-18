@@ -331,9 +331,22 @@ pub fn cleanup_with(
     report
 }
 
-/// The command line the installer uses: `--uninstall-cleanup [--models] [--basalt] [--data] <uninstall.ini>`.
+/// The command line the installer uses: `--uninstall-cleanup [--hooks] [--models] [--basalt] [--data] [<uninstall.ini>]`.
+/// `--hooks` takes away what Onyx Studio set up in the operating system for this person (the sign-in entry, the
+/// PATH folder, the systemd unit and the onyx link; see [`crate::oshooks::remove_os_hooks`]); it needs no ini.
 /// Returns the exit code when the arguments are for this, else `None` (a normal start).
 pub fn run_from_args(args: &[String]) -> Option<i32> {
+    run_from_args_with(args, &|| match std::env::current_exe() {
+        Ok(exe) => crate::oshooks::remove_os_hooks(&exe),
+        Err(_) => (Vec::new(), vec!["this program".into()]),
+    })
+}
+
+/// [`run_from_args`] with the operating-system clean-up replaceable (tests).
+pub fn run_from_args_with(
+    args: &[String],
+    hooks: &dyn Fn() -> (Vec<String>, Vec<String>),
+) -> Option<i32> {
     let pos = args.iter().position(|a| a == "--uninstall-cleanup")?;
     let rest = &args[pos + 1..];
     let choices = Choices {
@@ -341,16 +354,31 @@ pub fn run_from_args(args: &[String]) -> Option<i32> {
         basalt: rest.iter().any(|a| a == "--basalt"),
         data: rest.iter().any(|a| a == "--data"),
     };
-    let Some(ini) = rest.iter().find(|a| !a.starts_with("--")) else {
+    let want_hooks = rest.iter().any(|a| a == "--hooks");
+    let ini = rest.iter().find(|a| !a.starts_with("--"));
+    let wants_folders = choices.models || choices.basalt || choices.data;
+    if ini.is_none() && !(want_hooks && !wants_folders) {
         return Some(2);
-    };
-    match read_ini(Path::new(ini)) {
-        Ok(folders) => {
-            let report = cleanup(&folders, choices);
-            Some(if report.skipped.is_empty() { 0 } else { 1 })
-        }
-        Err(_) => Some(2),
     }
+    let mut code = 0;
+    if want_hooks {
+        let (_, failed) = hooks();
+        if !failed.is_empty() {
+            code = 1;
+        }
+    }
+    if wants_folders {
+        match read_ini(Path::new(ini?)) {
+            Ok(folders) => {
+                let report = cleanup(&folders, choices);
+                if !report.skipped.is_empty() {
+                    code = 1;
+                }
+            }
+            Err(_) => return Some(2),
+        }
+    }
+    Some(code)
 }
 
 #[cfg(test)]
@@ -701,6 +729,40 @@ mod tests {
             Some(2)
         );
         assert_eq!(manifest_read(&s.f.models), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_installer_asks_for_the_operating_system_clean_up_only_with_hooks() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let ok = || {
+            calls.set(calls.get() + 1);
+            (vec!["onyx command".to_string()], Vec::new())
+        };
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // no ini needed for the hooks alone
+        assert_eq!(
+            run_from_args_with(&a(&["x", "--uninstall-cleanup", "--hooks"]), &ok),
+            Some(0)
+        );
+        assert_eq!(calls.get(), 1);
+        // without --hooks (an update, or nothing ticked) the system is left alone
+        assert_eq!(
+            run_from_args_with(&a(&["x", "--uninstall-cleanup"]), &ok),
+            Some(2)
+        );
+        assert_eq!(calls.get(), 1);
+        // a failure is reported in the exit code
+        let bad = || (Vec::new(), vec!["sign-in entry".to_string()]);
+        assert_eq!(
+            run_from_args_with(&a(&["x", "--uninstall-cleanup", "--hooks"]), &bad),
+            Some(1)
+        );
+        // folders ticked but no ini is still an error
+        assert_eq!(
+            run_from_args_with(&a(&["x", "--uninstall-cleanup", "--hooks", "--data"]), &ok),
+            Some(2)
+        );
     }
 
     // ----- P29: things the user already had are never removed -----

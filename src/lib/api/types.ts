@@ -633,7 +633,9 @@ export interface OsSwitch {
   /** False where this computer can't do it. */
   supported: boolean;
   enabled: boolean;
-  /** Plain words about why it isn't available, when it isn't. */
+  /** Already there without Onyx Studio doing anything (the onyx command from a .deb package): no switch is shown. */
+  builtIn?: boolean;
+  /** Plain words about why it isn't available, when it isn't (or that it is already there). */
   note: string | null;
 }
 

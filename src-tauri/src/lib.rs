@@ -54,12 +54,19 @@ pub fn run() {
     // before anything starts, with a plain message.
     let server_args = onyx_core::servermode::ServerArgs::parse(&args);
     let server_lock = if server_args.server {
-        let dir = default_locations().map(|l| l.app).unwrap_or_default();
+        // No data folder: say so plainly and stop (a relative path would put the lock in the wrong place).
+        let Ok(dir) = default_locations().map(|l| l.app) else {
+            server_mode::print_out(onyx_core::servermode::NO_DATA_FOLDER);
+            std::process::exit(1);
+        };
         match onyx_core::servermode::InstanceLock::acquire(&dir) {
             Ok(lock) => Some(lock),
             Err(e) => {
                 server_mode::print_out(&e.to_string());
-                onyx_core::servermode::log_line(&dir, &format!("Server mode refused to start: {e}"));
+                onyx_core::servermode::log_line(
+                    &dir,
+                    &format!("Server mode refused to start: {e}"),
+                );
                 std::process::exit(1);
             }
         }
@@ -73,9 +80,13 @@ pub fn run() {
         if let Some(msg) =
             onyx_core::servermode::display_problem(&|k| std::env::var_os(k), &|p| p.exists())
         {
-            let dir = default_locations().map(|l| l.app).unwrap_or_default();
             server_mode::print_out(msg);
-            onyx_core::servermode::log_line(&dir, &format!("Server mode didn't start: {msg}"));
+            if let Ok(l) = default_locations() {
+                onyx_core::servermode::log_line(
+                    &l.app,
+                    &format!("Server mode didn't start: {msg}"),
+                );
+            }
             std::process::exit(1);
         }
     }
@@ -423,7 +434,10 @@ pub fn run() {
 
     app.run(move |handle, event| {
         // Server mode has no window, so nothing closing should end it; only `exit` (a signal) does.
-        if let RunEvent::ExitRequested { api, code: None, .. } = &event {
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = &event
+        {
             if server_args.server {
                 api.prevent_exit();
             }

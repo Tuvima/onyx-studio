@@ -157,6 +157,39 @@ const LOCAL_ONLY = new Set([
   "reset_trusted_link_sites",
 ]);
 
+/**
+ * "Manage this PC": the owner-only actions a device marked "Can manage this PC" may run on the host from its own
+ * screens. They are in `LOCAL_ONLY` for a host (they act on this PC), but on a client paired to a host they go
+ * through `remote_call`. Keep in step with `ADMIN_COMMANDS` in `crates/core/src/manage.rs`; `save_settings` and
+ * `delete_model` already go to the host. The host refuses everyone else with `manage-refused`.
+ */
+export const MANAGE_REMOTELY = new Set([
+  "check_basalt_update",
+  "update_basalt",
+  "rollback_basalt",
+  "list_devices",
+  "remove_device",
+  "start_bench",
+  "cancel_bench",
+]);
+
+/** What a device sees when the owner hasn't turned on "Can manage this PC" for it. */
+export const MANAGE_REFUSED_MESSAGE = "Ask the owner to turn on 'Can manage this PC' for this device on the PC.";
+
+/** The host's `manage-refused` answer, in this device's own plain words (any other error is passed on unchanged). */
+export function plainManageRefusal(e: unknown): unknown {
+  if (typeof e === "object" && e !== null && (e as { code?: unknown }).code === "manage-refused") {
+    return { code: "manage-refused", message: MANAGE_REFUSED_MESSAGE };
+  }
+  return e;
+}
+
+/** True when `command` runs on this device (not through the paired host) in the current transport mode. */
+export function runsOnThisDevice(command: string): boolean {
+  if (transportMode !== "remote") return true;
+  return LOCAL_ONLY.has(command) && !MANAGE_REMOTELY.has(command);
+}
+
 /** Commands only the PC that runs the AI can do (keys stay there). */
 const HOST_ONLY = new Set(["connect_provider", "disconnect_provider"]);
 
@@ -177,7 +210,7 @@ export function setTransportMode(mode: TransportMode): void {
  * device-only commands is forwarded through `remote_call`, so screens do not change.
  */
 async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (transportMode === "remote" && !LOCAL_ONLY.has(command)) {
+  if (!runsOnThisDevice(command)) {
     if (HOST_ONLY.has(command)) {
       throw {
         code: "host-only",
@@ -185,7 +218,11 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
         fix: "Open Onyx Studio on that PC and add the key in Settings.",
       };
     }
-    return tauriInvoke<T>("remote_call", { command, args: args ?? null });
+    try {
+      return await tauriInvoke<T>("remote_call", { command, args: args ?? null });
+    } catch (e) {
+      throw plainManageRefusal(e);
+    }
   }
   return tauriInvoke<T>(command, args);
 }

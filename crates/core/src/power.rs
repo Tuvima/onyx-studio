@@ -90,6 +90,25 @@ impl Default for DeviceHours {
     }
 }
 
+/// The two ways to start at sign-in exclude each other (one shows a tray icon, the other has no window at all).
+/// `settings` with "start with the computer" turned off for when "start without a window" is turned on; the flag
+/// says whether anything changed.
+pub fn for_windowless_start(settings: &PowerSettings) -> (PowerSettings, bool) {
+    let changed = settings.start_with_os;
+    (
+        PowerSettings {
+            start_with_os: false,
+            ..settings.clone()
+        },
+        changed,
+    )
+}
+
+/// Whether turning on "start with the computer" must turn off "start without a window".
+pub fn tray_start_replaces_windowless(settings: &PowerSettings, windowless_on: bool) -> bool {
+    settings.start_with_os && windowless_on
+}
+
 /// Power and background behaviour.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -234,6 +253,22 @@ pub fn save_power(app_dir: &Path, p: &PowerSettings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_ways_to_start_at_sign_in_exclude_each_other() {
+        let on = PowerSettings {
+            start_with_os: true,
+            ..PowerSettings::default()
+        };
+        let (next, changed) = for_windowless_start(&on);
+        assert!(changed && !next.start_with_os);
+        assert_eq!(next.idle_minutes, on.idle_minutes, "nothing else changes");
+        let (_, changed) = for_windowless_start(&next);
+        assert!(!changed);
+        assert!(tray_start_replaces_windowless(&on, true));
+        assert!(!tray_start_replaces_windowless(&on, false));
+        assert!(!tray_start_replaces_windowless(&next, true));
+    }
 
     fn hours(start: &str, end: &str, days: &[Day]) -> DeviceHours {
         DeviceHours {

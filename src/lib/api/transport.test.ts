@@ -85,3 +85,57 @@ describe("client transport switch", () => {
     expect(invokeMock.mock.calls[0][0]).toBe("save_tool_settings");
   });
 });
+
+describe("P40: managing the host from a client", () => {
+  beforeEach(() => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    invokeMock.mockReset();
+  });
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    setTransportMode("local");
+  });
+
+  it("sends the owner-only actions to the host from a client, and runs them here on a host", async () => {
+    const api = await import("./index");
+    invokeMock.mockResolvedValue(null);
+    setTransportMode("remote");
+    await api.checkBasaltUpdate();
+    await api.updateBasalt(false);
+    await api.rollbackBasalt();
+    await api.listDevices();
+    await api.removeDevice("d1");
+    await api.startBench("me");
+    await api.cancelBench();
+    expect(invokeMock.mock.calls.map((c) => [c[0], c[1].command])).toEqual(
+      ["check_basalt_update", "update_basalt", "rollback_basalt", "list_devices", "remove_device", "start_bench", "cancel_bench"].map((c) => ["remote_call", c]),
+    );
+    // marks, sharing and this device's own update state never go to the host
+    invokeMock.mockClear();
+    await api.getBasaltUpdateState();
+    await api.setDeviceManage("d1", true);
+    expect(invokeMock.mock.calls.map((c) => c[0])).toEqual(["get_basalt_update_state", "set_device_manage"]);
+    // on a host they run here
+    invokeMock.mockClear();
+    setTransportMode("local");
+    await api.listDevices();
+    expect(invokeMock).toHaveBeenCalledWith("list_devices", undefined);
+  });
+
+  it("every owner-only action is reachable from a client", async () => {
+    const api = await import("./index");
+    setTransportMode("remote");
+    for (const c of api.MANAGE_REMOTELY) expect(api.runsOnThisDevice(c)).toBe(false);
+    expect(api.runsOnThisDevice("get_paired_host")).toBe(true);
+  });
+
+  it("turns the host's refusal into a plain message, and leaves other errors alone", async () => {
+    const api = await import("./index");
+    setTransportMode("remote");
+    invokeMock.mockRejectedValueOnce({ code: "manage-refused", message: "This PC's owner hasn't allowed this device to manage it.", fix: "x" });
+    await expect(api.listDevices()).rejects.toEqual({ code: "manage-refused", message: "Ask the owner to turn on 'Can manage this PC' for this device on the PC." });
+    const other = { code: "boom", message: "No." };
+    invokeMock.mockRejectedValueOnce(other);
+    await expect(api.listDevices()).rejects.toBe(other);
+  });
+});

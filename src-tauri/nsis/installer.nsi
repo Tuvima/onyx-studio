@@ -382,7 +382,8 @@ Function un.OnyxCleanupLeave
   StrCpy $OnyxPicked 1
 FunctionEnd
 
-; Runs the app's own clean-up for the ticked parts (nothing when none are ticked or the page was skipped).
+; Runs the app's own clean-up: the ticked parts, and (not on an update) what Onyx Studio set up in Windows
+; for this person (sign-in entry, onyx command on the PATH). Nothing when there is nothing to do.
 Function un.OnyxCleanup
   StrCpy $OnyxFlags ""
   ${If} $OnyxDoModels = 1
@@ -394,11 +395,17 @@ Function un.OnyxCleanup
   ${If} $OnyxDoData = 1
     StrCpy $OnyxFlags "$OnyxFlags --data"
   ${EndIf}
+  ${If} $UpdateMode <> 1
+    StrCpy $OnyxFlags "$OnyxFlags --hooks"
+  ${EndIf}
   ${If} $OnyxFlags != ""
-  ${AndIf} $OnyxIni != ""
   ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
     DetailPrint "Removing the parts of Onyx Studio you chose"
-    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup$OnyxFlags "$OnyxIni"' $OnyxExit
+    ${If} $OnyxIni != ""
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup$OnyxFlags "$OnyxIni"' $OnyxExit
+    ${Else}
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup$OnyxFlags' $OnyxExit
+    ${EndIf}
     DetailPrint "Clean-up finished (code $OnyxExit)"
   ${EndIf}
 FunctionEnd

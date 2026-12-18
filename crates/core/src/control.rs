@@ -116,6 +116,18 @@ pub fn read_info(app: &Path) -> Option<ControlInfo> {
     serde_json::from_slice(&std::fs::read(control_dir(app).join(INFO_FILE)).ok()?).ok()
 }
 
+/// Whether a program with this process id is running (the app that wrote the control files may have closed
+/// since). Unknown counts as not running.
+pub fn process_alive(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+    let Ok(mut sys) = System::new() else {
+        return false;
+    };
+    let pid = Pid::from_u32(pid);
+    sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+    sys.process(pid).is_some()
+}
+
 /// Only the computer's own loopback address is allowed.
 pub fn ensure_loopback(addr: &SocketAddr) -> Result<()> {
     if addr.ip().is_loopback() {
@@ -327,6 +339,12 @@ impl Drop for ControlServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_whether_a_process_is_running() {
+        assert!(process_alive(std::process::id()));
+        assert!(!process_alive(u32::MAX - 1));
+    }
     use async_trait::async_trait;
     use serde_json::json;
 

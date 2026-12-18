@@ -68,6 +68,10 @@ pub struct InstanceLock {
     _file: File,
 }
 
+/// The plain message when the data folder can't be found.
+pub const NO_DATA_FOLDER: &str =
+    "Onyx Studio couldn't find its data folder, so it didn't start. Open Onyx Studio normally once, then try again.";
+
 /// The plain message for a second host.
 pub const ALREADY_RUNNING: &str =
     "Onyx Studio is already running on this PC (as the app or in server mode), so a second host can't start.";
@@ -75,6 +79,11 @@ pub const ALREADY_RUNNING: &str =
 impl InstanceLock {
     /// Takes the lock, or fails with a plain message when another host holds it.
     pub fn acquire(app: &Path) -> Result<InstanceLock> {
+        // Never a relative path: it would put the lock in whatever folder the program happened to start in, and
+        // two hosts for the same data could then both run.
+        if !app.is_absolute() {
+            return Err(OnyxError::Server(NO_DATA_FOLDER.into()));
+        }
         let path = lock_path(app);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -229,6 +238,20 @@ mod tests {
             .chain(a.iter().copied())
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn the_lock_refuses_a_data_folder_it_cant_name_instead_of_using_a_relative_path() {
+        for bad in ["", "config", "./data"] {
+            let e = InstanceLock::acquire(Path::new(bad)).unwrap_err();
+            assert_eq!(e.to_string(), NO_DATA_FOLDER, "{bad:?}");
+        }
+        assert!(
+            !Path::new("config").join("host.lock").exists(),
+            "nothing written to the working folder"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        assert!(InstanceLock::acquire(dir.path()).is_ok());
     }
 
     #[test]

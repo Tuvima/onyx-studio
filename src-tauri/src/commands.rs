@@ -1024,6 +1024,13 @@ pub fn get_power_settings() -> Result<PowerSettings, ApiError> {
 /// Saves the power settings and turns start-with-the-computer on or off.
 #[tauri::command]
 pub fn save_power_settings(app: AppHandle, settings: PowerSettings) -> Result<(), ApiError> {
+    // "Start with the computer" (tray) and "start at sign-in without a window" exclude each other.
+    if power::tray_start_replaces_windowless(
+        &settings,
+        onyx_core::oshooks::server_autostart_status().enabled,
+    ) {
+        onyx_core::oshooks::set_server_autostart(false, &this_program()?)?;
+    }
     power::save_power(&current_locations()?.app, &settings)?;
     crate::power_os::apply_autostart(&app, settings.start_with_os);
     Ok(())
@@ -2035,8 +2042,21 @@ pub fn get_server_autostart() -> onyx_core::oshooks::OsSwitch {
 #[cfg(not(client_only))]
 /// Turns "start at sign-in without a window" on or off, for this person only (no administrator rights).
 #[tauri::command]
-pub fn set_server_autostart(enabled: bool) -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
-    Ok(onyx_core::oshooks::set_server_autostart(enabled, &this_program()?)?)
+pub fn set_server_autostart(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<onyx_core::oshooks::OsSwitch, ApiError> {
+    let switch = onyx_core::oshooks::set_server_autostart(enabled, &this_program()?)?;
+    // "Start with the computer" (tray) and this exclude each other: turning this on turns that off.
+    if enabled && switch.enabled {
+        let dir = current_locations()?.app;
+        let (next, changed) = power::for_windowless_start(&power::load_power(&dir)?);
+        if changed {
+            power::save_power(&dir, &next)?;
+            crate::power_os::apply_autostart(&app, false);
+        }
+    }
+    Ok(switch)
 }
 
 #[cfg(not(client_only))]

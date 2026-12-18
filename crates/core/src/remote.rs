@@ -298,6 +298,23 @@ struct DevicesFile {
     devices: Vec<DeviceRecord>,
 }
 
+/// The paired devices read straight from `<app>/config/remote/devices.json`, without starting a host (and so
+/// without creating the host's certificate). For the `onyx` command when no app is running.
+pub fn devices_on_disk(app: &Path) -> Result<Vec<DeviceInfo>> {
+    let file = load_json::<DevicesFile>(&app.join("config").join("remote").join("devices.json"))?;
+    Ok(file.devices.iter().map(device_info).collect())
+}
+
+fn device_info(d: &DeviceRecord) -> DeviceInfo {
+    DeviceInfo {
+        id: d.id.clone(),
+        name: d.name.clone(),
+        created_at: d.created_at,
+        last_seen: d.last_seen,
+        can_manage: d.can_manage,
+    }
+}
+
 /// A paired device, as shown in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -543,13 +560,7 @@ impl RemoteHost {
             .lock()
             .unwrap()
             .iter()
-            .map(|d| DeviceInfo {
-                id: d.id.clone(),
-                name: d.name.clone(),
-                created_at: d.created_at,
-                last_seen: d.last_seen,
-                can_manage: d.can_manage,
-            })
+            .map(device_info)
             .collect()
     }
 

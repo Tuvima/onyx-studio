@@ -59,7 +59,11 @@ export function PowerTab() {
     onMutate: (next) => {
       qc.setQueryData(["power-settings"], next);
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: ["power-settings"] }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["power-settings"] });
+      // Turning this on turns off "start at sign-in without a window".
+      void qc.invalidateQueries({ queryKey: ["server-autostart"] });
+    },
   });
 
   if (power.error) {
@@ -86,7 +90,7 @@ export function PowerTab() {
           <SwitchRow
             first
             title={`Start with ${os}`}
-            description="Onyx Studio waits quietly in the system tray, so your phone can reach it any time. It doesn't load a model until someone asks something."
+            description="Onyx Studio waits quietly in the system tray, so your phone can reach it any time. It doesn't load a model until someone asks something. Turning this on turns off “Start at sign-in without a window” in Settings > General > Advanced."
             checked={p.startWithOs}
             onChange={(v) => set({ startWithOs: v })}
           />
