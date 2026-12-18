@@ -387,13 +387,13 @@ export function ModelsPage() {
                     <Monogram name={r.maker || r.name} best={r.best} />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-center gap-2">
-                        <span className="truncate font-semibold text-stone-50">{r.name}</span>
+                        <span title={r.name} className="truncate font-semibold text-stone-50">{r.name}</span>
                         {r.best ? <Badge tone="ember">Best fit</Badge> : null}
                         {r.local?.adopted ? <Badge tone="neutral">Yours</Badge> : null}
                         {r.update ? <Badge tone="ember">Update</Badge> : null}
                         {r.source === "community" ? <Badge tone="warn">Community</Badge> : null}
                       </span>
-                      <span className="truncate text-xs text-text-secondary">{r.catalog?.description || r.maker}</span>
+                      <span className="truncate text-xs text-text-secondary">{r.source === "community" ? `By ${r.maker}${r.catalog?.description ? ` · ${r.catalog.description}` : ""}` : r.catalog?.description || r.maker}</span>
                       <span className="flex flex-wrap items-center gap-x-2 text-xs text-text-secondary">
                         <span>{r.bytes > 0 ? formatBytes(r.bytes) : "size unknown"}</span>
                         <span className={r.fit === "wont-run" ? "text-error" : r.fit === "ram-help" ? "text-ember-300" : r.fit ? "text-ok" : ""}>

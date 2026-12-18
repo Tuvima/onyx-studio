@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getTransportMode, isMobile, clearTrustedSites, getBasaltConfig, getServerStatus, getTrustedSites, getSettings, loadTrustedSites, localModel, previewSettings, saveSettings, startServer, stopServer } from "../../lib/api";
+import { getTransportMode, isMobile, clearTrustedSites, getBasaltConfig, getMemoryAdvice, getServerStatus, getTrustedSites, getSettings, loadTrustedSites, localModel, previewSettings, saveSettings, startServer, stopServer } from "../../lib/api";
 import type { ConversationLength, Settings, Thinking } from "../../lib/api";
 import { Button, Card, Dialog, ErrorState, Select, cx, toShownError, useModelDirectory } from "../../components";
 import type { ShownError } from "../../components";
@@ -27,7 +27,7 @@ import { ReadAloudRow, SpeechModelRow } from "./VoiceAdvanced";
 import { KeepReady } from "./KeepReady";
 import { MemorySplitBar } from "./MemorySplitBar";
 import { MoreSpeed } from "./MoreSpeed";
-import { Choice, SwitchRow, inputClass } from "./ui";
+import { Choice, Note, SwitchRow, inputClass } from "./ui";
 import { UpdatesCard } from "./UpdatesCard";
 
 const LENGTHS: { value: ConversationLength; label: string }[] = [
@@ -81,6 +81,7 @@ export function GeneralTab() {
   const qc = useQueryClient();
   const saved = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const status = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
+  const advice = useQuery({ queryKey: ["memory-advice"], queryFn: getMemoryAdvice });
   const config = useQuery({ queryKey: ["basalt-config"], queryFn: () => getBasaltConfig() });
   const directory = useModelDirectory();
 
@@ -191,7 +192,11 @@ export function GeneralTab() {
   }
   if (!current) return <p className="m-0 text-text-secondary" aria-busy="true">Loading your settings…</p>;
 
-  const setSimple = (patch: Partial<Settings["simple"]>) => update({ ...current, simple: { ...current.simple, ...patch } });
+  // Short on free memory and nothing chosen by hand: the cautious values are in use, so they are what the card shows.
+  const cautious = advice.data?.applied === true && !current.simpleByHand;
+  const shown = cautious ? { ...current.simple, conversationLength: "standard" as const, saveMemory: true } : current.simple;
+  // Any change made here is the person's own choice from then on.
+  const setSimple = (patch: Partial<Settings["simple"]>) => update({ ...current, simpleByHand: true, simple: { ...shown, ...patch } });
 
   return (
     <div className="flex flex-col gap-5">
@@ -216,17 +221,20 @@ export function GeneralTab() {
         <section className="min-w-0 flex-[999_1_480px] overflow-hidden rounded-xl border border-stone-850 bg-stone-900">
           {view === "simple" ? (
             <div className="flex flex-col gap-6 p-6">
+              {advice.data ? (
+                <Note tone="warn">{advice.data.message}</Note>
+              ) : null}
               <div className="flex flex-col gap-2">
                 <span className="font-semibold text-stone-50">Conversation length</span>
                 <span className="text-text-secondary">How much of a chat or document the AI can remember at once.</span>
-                <Choice label="Conversation length" value={current.simple.conversationLength} options={LENGTHS} onChange={(v) => setSimple({ conversationLength: v })} />
+                <Choice label="Conversation length" value={shown.conversationLength} options={LENGTHS} onChange={(v) => setSimple({ conversationLength: v })} />
               </div>
               <div className="flex flex-col gap-2">
                 <span className="font-semibold text-stone-50">Thinking</span>
                 <span className="text-text-secondary">How hard the model thinks before it answers. Deeper is slower.</span>
-                <Choice label="Thinking" value={current.simple.thinking} options={THINKING} onChange={(v) => setSimple({ thinking: v })} />
+                <Choice label="Thinking" value={shown.thinking} options={THINKING} onChange={(v) => setSimple({ thinking: v })} />
               </div>
-              <SwitchRow first title="Save memory" description="Stores the conversation more compactly. Helps on tighter PCs." checked={current.simple.saveMemory} onChange={(v) => setSimple({ saveMemory: v })} />
+              <SwitchRow first title="Save memory" description="Stores the conversation more compactly. Helps on tighter PCs." checked={shown.saveMemory} onChange={(v) => setSimple({ saveMemory: v })} />
             </div>
           ) : (
             <div>

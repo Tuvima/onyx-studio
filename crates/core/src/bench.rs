@@ -457,7 +457,7 @@ pub async fn run_bench(
         community_dir,
         fixtures.is_dir().then_some(fixtures.as_path()),
     );
-    let mut cmd = tokio::process::Command::new(&exe);
+    let mut cmd = crate::proc::command(&exe);
     cmd.current_dir(basalt_dir)
         .args(&args)
         .stdin(Stdio::null())
@@ -610,7 +610,7 @@ pub async fn run_tune_bench(
     }
     let fixtures = basalt_dir.join("data").join("bench");
     let args = tune_args(model_path, flags, fixtures.is_dir().then_some(fixtures.as_path()));
-    let mut cmd = tokio::process::Command::new(&exe);
+    let mut cmd = crate::proc::command(&exe);
     cmd.current_dir(basalt_dir)
         .args(&args)
         .stdin(Stdio::null())

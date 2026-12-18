@@ -109,6 +109,7 @@ pub const DEVICE_COMMANDS: &[&str] = &[
     "get_settings",
     "get_power_settings",
     "get_hardware_report",
+    "get_memory_advice",
     "start_download",
     "pause_download",
     "cancel_download",
@@ -215,7 +216,7 @@ mod tests {
         "get_mcp_summary", "get_answer_format", "compare_message", "list_providers", "list_cloud_models",
         "get_server_status", "get_server_log", "start_server", "stop_server", "get_metrics",
         "list_local_models", "get_catalog", "get_router", "get_settings", "get_power_settings",
-        "get_hardware_report", "start_download", "pause_download", "cancel_download", "list_downloads",
+        "get_hardware_report", "get_memory_advice", "start_download", "pause_download", "cancel_download", "list_downloads",
         "get_fit", "get_pack_fits", "get_hf_details", "recommend",
     ];
 

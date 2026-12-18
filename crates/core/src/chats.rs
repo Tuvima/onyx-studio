@@ -144,6 +144,64 @@ pub struct Chat {
     /// The saved instruction (system prompt) chosen for this chat, if any.
     #[serde(default)]
     pub instruction_id: Option<String>,
+    /// Why the last reply didn't arrive, kept so the screen can show it under the message (also after the chat is
+    /// reopened). Set only by the app when a reply fails; the screen never writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_error: Option<ReplyError>,
+}
+
+/// Why a reply failed, in plain words, with what to offer (saved in the chat).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyError {
+    /// The message the reply was for (the error is shown under it, while it is still the last one).
+    pub after_message_id: Option<String>,
+    pub code: String,
+    pub message: String,
+    pub fix: Option<String>,
+    /// `ram-low` when the engine stopped because the PC is almost out of free memory (offers "Use less memory"),
+    /// otherwise `other`.
+    pub kind: String,
+    /// Free memory the engine reported, in MiB (for `ram-low`).
+    pub free_mib: Option<u64>,
+}
+
+/// Reads Basalt's own refusal when free memory runs out (`ram_stop_message` in its source), for example
+/// "engine reported RAM critical (949 MiB free < 1024 MiB hard floor): request stopped" or
+/// "RAM low (3139 MiB free < 3161 MiB guard): request stopped". Returns the free MiB it names.
+pub fn ram_stop_free_mib(text: &str) -> Option<u64> {
+    let at = text.find("RAM critical (").or_else(|| text.find("RAM low ("))?;
+    let rest = &text[at..];
+    let open = rest.find('(')? + 1;
+    let digits: String = rest[open..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let mib: u64 = digits.parse().ok()?;
+    rest[open + digits.len()..].trim_start().starts_with("MiB free").then_some(mib)
+}
+
+/// Turns a failed reply into the saved, plain-English error.
+pub fn reply_error_for(e: &OnyxError, after: Option<String>) -> ReplyError {
+    let api = ApiError { code: e.code().into(), message: e.message(), fix: e.fix() };
+    if let Some(mib) = ram_stop_free_mib(&api.message) {
+        let gb = mib as f64 / 1024.0;
+        return ReplyError {
+            after_message_id: after,
+            code: "ram-low".into(),
+            message: format!(
+                "Your PC is almost out of free memory (about {gb:.1} GB free), so the AI stopped. Close some other programs, or turn on Save memory or a shorter conversation length."
+            ),
+            fix: Some("Use less memory".into()),
+            kind: "ram-low".into(),
+            free_mib: Some(mib),
+        };
+    }
+    ReplyError {
+        after_message_id: after,
+        code: api.code,
+        message: api.message,
+        fix: api.fix,
+        kind: "other".into(),
+        free_mib: None,
+    }
 }
 
 /// A chat in the list (without its messages).
@@ -461,6 +519,10 @@ fn save_chat_with(app: &Path, mut chat: Chat, exact: bool) -> Result<Chat> {
         }
     }
     chat.other_messages = kept;
+    if !exact {
+        // The screen never owns the reply error, so its older copy can't bring back or wipe one.
+        chat.reply_error = stored.as_ref().and_then(|c| c.reply_error.clone());
+    }
     if chat.instruction_id.as_deref().is_some_and(|i| i.is_empty()) {
         chat.instruction_id = None;
     }
@@ -1497,6 +1559,11 @@ impl ChatService {
     ) -> Result<Message> {
         let mut chat = load_full(&self.app, chat_id)?;
         let (token, _guard) = self.begin(chat_id)?;
+        // "Try again" under a failed reply: the shown branch ends with your own message and no answer, so that
+        // message is simply answered (nothing is replaced).
+        if chat.messages.last().is_some_and(|m| m.id == message_id && m.role == Role::User) {
+            return self.generate(chat_id, options, emit, token).await;
+        }
         let old = find_message(&chat, message_id)
             .filter(|m| m.role == Role::Assistant)
             .cloned()
@@ -1530,6 +1597,38 @@ impl ChatService {
     /// When the AI asks to use a tool, the person is asked, the tool runs, and the AI carries on (at most
     /// [`tools::MAX_TOOL_CALLS`] calls per reply). Returns the last message written.
     async fn generate(
+        &self,
+        chat_id: &str,
+        options: ChatOptions,
+        emit: ChatEmitter,
+        token: CancellationToken,
+    ) -> Result<Message> {
+        self.set_reply_error(chat_id, None);
+        let result = self.generate_inner(chat_id, options, emit, token).await;
+        if let Err(e) = &result {
+            // A reply that ends in an error leaves a saved, visible explanation under the message it answered
+            // (the live event alone is lost when the screen reloads the chat).
+            if !matches!(e, OnyxError::Cancelled) {
+                let after = load_full(&self.app, chat_id)
+                    .ok()
+                    .and_then(|c| c.messages.last().map(|m| m.id.clone()));
+                self.set_reply_error(chat_id, Some(reply_error_for(e, after)));
+            }
+        }
+        result
+    }
+
+    /// Saves (or clears) why the last reply failed. A chat that is gone is ignored.
+    fn set_reply_error(&self, chat_id: &str, err: Option<ReplyError>) {
+        if let Ok(mut chat) = load_full(&self.app, chat_id) {
+            if chat.reply_error != err {
+                chat.reply_error = err;
+                let _ = save_chat_exact(&self.app, chat);
+            }
+        }
+    }
+
+    async fn generate_inner(
         &self,
         chat_id: &str,
         options: ChatOptions,
@@ -2520,6 +2619,7 @@ mod tests {
             messages: vec![],
             other_messages: vec![],
             instruction_id: None,
+            reply_error: None,
         }
     }
 
@@ -2634,6 +2734,83 @@ mod tests {
         let again = get_chat(dir.path(), &c.id).unwrap();
         assert_eq!(again.messages[1].reasoning_ms, msg.reasoning_ms);
         assert!(!svc.is_generating());
+    }
+
+    const RAM_STOP: &str = "engine reported RAM critical (949 MiB free < 1024 MiB hard floor): request stopped; other programs took 871 MiB since the engine was ready";
+
+    #[test]
+    fn basalts_ram_refusals_are_recognised() {
+        assert_eq!(ram_stop_free_mib(RAM_STOP), Some(949));
+        assert_eq!(ram_stop_free_mib("RAM low (3139 MiB free < 3161 MiB guard): request stopped"), Some(3139));
+        assert_eq!(ram_stop_free_mib("RAM low (1200 MiB free < 2048 MiB guard) and the system stalls on memory (some 40%, full 5%): request stopped"), Some(1200));
+        assert_eq!(ram_stop_free_mib("something else broke"), None);
+        let e = reply_error_for(&OnyxError::Provider(format!("Your AI stopped the answer: {RAM_STOP}")), Some("u1".into()));
+        assert_eq!(e.kind, "ram-low");
+        assert_eq!(e.fix.as_deref(), Some("Use less memory"));
+        assert!(e.message.starts_with("Your PC is almost out of free memory (about 0.9 GB free), so the AI stopped."));
+        assert!(e.message.contains("Save memory or a shorter conversation length"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_fails_leaves_a_saved_error_and_a_later_success_clears_it() {
+        // Basalt's refusal arrives as an error event inside the stream (after the headers) ...
+        let server = MockServer::start().await;
+        let body = format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"error":{"type":"server_error","message":RAM_STOP}}));
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        // ... or as an HTTP error before any text. The second request answers normally.
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(serde_json::json!({"error":{"type":"server_error","message":RAM_STOP}})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["Hello!"])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _store) = service(dir.path(), server.uri());
+        let c = save_chat(dir.path(), chat(ModelRef::local("qwen4"))).unwrap();
+        let emit: ChatEmitter = Arc::new(|_| {});
+        let say = |t: &str| vec![IncomingPart::Text { text: t.into() }];
+
+        let first = svc.send_message(&c.id, say("hello"), ChatOptions::default(), emit.clone()).await;
+        assert!(first.is_err());
+        let saved = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(saved.messages.len(), 1, "only the user's message; no answer arrived");
+        let err = saved.reply_error.clone().expect("the failure is saved with the chat");
+        assert_eq!(err.kind, "ram-low");
+        assert_eq!(err.after_message_id.as_deref(), Some(saved.messages[0].id.as_str()));
+        assert_eq!(err.free_mib, Some(949));
+
+        // The screen saving its older copy neither wipes nor invents it.
+        let again = save_chat(dir.path(), saved.clone()).unwrap();
+        assert_eq!(again.reply_error, Some(err.clone()));
+
+        // The plain HTTP failure is saved too.
+        let second = svc.send_message(&c.id, say("test"), ChatOptions::default(), emit.clone()).await;
+        assert!(second.is_err());
+        let saved = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(saved.messages.len(), 2);
+        assert_eq!(saved.reply_error.as_ref().unwrap().kind, "ram-low");
+        assert_eq!(saved.reply_error.unwrap().after_message_id.as_deref(), Some(saved.messages[1].id.as_str()));
+
+        // "Try again" on the unanswered message answers it, and clears the error when it works.
+        let last_id = saved.messages[1].id.clone();
+        svc.regenerate(&c.id, &last_id, ChatOptions::default(), emit.clone()).await.unwrap();
+        let after = get_chat(dir.path(), &c.id).unwrap();
+        assert_eq!(after.messages.len(), 3);
+        assert!(after.reply_error.is_none());
+
+        // A reply that works clears it.
+        svc.send_message(&c.id, say("again"), ChatOptions::default(), emit).await.unwrap();
+        assert!(get_chat(dir.path(), &c.id).unwrap().reply_error.is_none());
     }
 
     #[test]
@@ -3803,6 +3980,7 @@ mod tool_loop_tests {
             messages: vec![],
             other_messages: vec![],
             instruction_id: None,
+            reply_error: None,
         };
         c.messages.push(Message {
             id: new_id(),
@@ -4278,6 +4456,7 @@ mod tool_loop_tests {
             messages: vec![],
             other_messages: vec![],
             instruction_id: None,
+            reply_error: None,
         };
         let m = |role, parts| Message {
             id: new_id(),
@@ -4646,6 +4825,7 @@ mod picture_tests {
                 model: ModelRef::local("m"),
                 messages: vec![],
                 other_messages: vec![],
+                reply_error: None,
                 instruction_id: None,
             },
         )

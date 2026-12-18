@@ -77,6 +77,65 @@ pub struct Settings {
     /// model starts, on top of `advanced`. Changed only by Auto-tune's Keep and Undo; saving the settings screen
     /// never overwrites it (it only drops a key the person has just set by hand).
     pub tuned: BTreeMap<String, BTreeMap<String, Value>>,
+    /// True once the person changed conversation length, thinking or Save memory themselves. Until then (and
+    /// while all three still have their starting values) Onyx Studio may pick safer values when memory is short.
+    pub simple_by_hand: bool,
+}
+
+/// Basalt's own "RAM low" guard (`--ram-reserve`, as seen in its log: "RAM low (… MiB free < 2048 MiB guard)").
+pub const RAM_GUARD_MIB: u64 = 2048;
+/// Below this much free memory at start the recommended settings turn cautious: the guard plus 1 GiB of room,
+/// because other programs keep taking memory while the model loads.
+pub const LOW_RAM_BELOW_MIB: u64 = RAM_GUARD_MIB + 1024;
+
+/// What Onyx Studio noticed about free memory (shown on the settings card).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryAdvice {
+    /// Free memory when the PC was last checked, in MiB.
+    pub free_mib: u64,
+    /// True when the cautious values are in use (the person hasn't chosen the three settings by hand).
+    pub applied: bool,
+    /// Plain words for the card, for example "Only about 2 GB of memory is free right now."
+    pub message: String,
+}
+
+/// True while Basalt is loading or loaded (starting or running; asleep means the model was unloaded), when free memory is
+/// mostly what the AI itself took and the low-memory advice would be misleading.
+pub fn ai_holds_memory(state: crate::server::ServerState) -> bool {
+    use crate::server::ServerState::*;
+    matches!(state, Starting | Running)
+}
+
+/// The cautious advice for this PC, or None when there is enough free memory.
+pub fn memory_advice(settings: &Settings, hardware: &HardwareReport) -> Option<MemoryAdvice> {
+    let free_mib = hardware.ram.available_bytes >> 20;
+    if free_mib >= LOW_RAM_BELOW_MIB {
+        return None;
+    }
+    let by_hand = settings.simple_by_hand || settings.simple != SimpleSettings::default();
+    let gb = free_mib as f64 / 1024.0;
+    let how = if by_hand {
+        "Your own choices are kept; a shorter conversation length or Save memory would help."
+    } else {
+        "So Onyx Studio picked a standard conversation length and Save memory for now."
+    };
+    Some(MemoryAdvice {
+        free_mib,
+        applied: !by_hand,
+        message: format!("Only about {gb:.0} GB of memory is free right now. {how}"),
+    })
+}
+
+/// The settings to plan and start with: the person's own, except that when memory is short and they haven't
+/// chosen by hand, the conversation length is Standard and Save memory is on.
+pub fn effective_settings(settings: &Settings, hardware: &HardwareReport) -> Settings {
+    let mut s = settings.clone();
+    if memory_advice(settings, hardware).is_some_and(|a| a.applied) {
+        s.simple.conversation_length = ConversationLength::Standard;
+        s.simple.save_memory = true;
+    }
+    s
 }
 
 impl Settings {
@@ -469,6 +528,8 @@ pub fn build_config(
     ctx: &ServerContext,
 ) -> Result<Value> {
     validate_advanced(&settings.advanced)?;
+    let adjusted = effective_settings(settings, hardware);
+    let settings = &adjusted;
     let entry = build_entry(model, hardware, plan, settings, power, &first_card(hardware));
     let server = build_server(settings, ctx);
     Ok(json!({ "version": 2, "models": [Value::Object(entry)], "server": Value::Object(server) }))
@@ -619,6 +680,11 @@ pub fn user_mmap_choice(settings: &Settings) -> Option<bool> {
 }
 
 pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
+    let adjusted = effective_settings(req.settings, req.hardware);
+    let req = &ConfigRequest {
+        settings: &adjusted,
+        ..*req
+    };
     // A pool starts one single-card engine per card, each holding the whole model: every card is checked, and the
     // tightest one decides (the same check the Settings preview makes).
     if let Some(cards) = pool_cards(req.settings) {
@@ -652,6 +718,11 @@ pub async fn plan_for_settings(req: &ConfigRequest<'_>) -> Result<(Plan, u64)> {
 
 /// [`plan_for_settings`] for graphics card `gpu` (the router plans each model on its own card).
 pub async fn plan_for_settings_on(req: &ConfigRequest<'_>, gpu: &str) -> Result<(Plan, u64)> {
+    let adjusted = effective_settings(req.settings, req.hardware);
+    let req = &ConfigRequest {
+        settings: &adjusted,
+        ..*req
+    };
     let extra = max_running_args(req.settings);
     plan_for_settings_with(req, gpu, &extra).await
 }
@@ -1471,5 +1542,47 @@ mod tests {
         one.advanced.insert("gpu-mode".into(), json!("peer"));
         let cfg = build_config(&qwen4(), &hw(DriveKind::Nvme, OsFamily::Windows), &plan(), &one, &always(), &ServerContext::default()).unwrap();
         assert!(cfg["models"][0].get("gpu-mode").is_none());
+    }
+
+    #[test]
+    fn short_memory_picks_standard_length_and_save_memory_unless_chosen_by_hand() {
+        let mut hw = hw(DriveKind::Nvme, OsFamily::Windows);
+        hw.ram.available_bytes = 2 * GIB;
+        let fresh = Settings::default();
+        let a = memory_advice(&fresh, &hw).unwrap();
+        assert!(a.applied && a.message.starts_with("Only about 2 GB of memory is free right now"));
+        let eff = effective_settings(&fresh, &hw);
+        assert_eq!(eff.simple.conversation_length, ConversationLength::Standard);
+        assert!(eff.simple.save_memory);
+        assert_eq!(eff.simple.thinking, fresh.simple.thinking, "thinking is left alone");
+        // A choice made by hand is never overridden (flag set, or values that differ from the starting ones).
+        let mut by_hand = fresh.clone();
+        by_hand.simple_by_hand = true;
+        assert!(!memory_advice(&by_hand, &hw).unwrap().applied);
+        assert_eq!(effective_settings(&by_hand, &hw).simple, by_hand.simple);
+        let mut changed = fresh.clone();
+        changed.simple.thinking = Thinking::Quick;
+        assert_eq!(effective_settings(&changed, &hw).simple, changed.simple);
+        // Plenty of free memory: nothing changes.
+        hw.ram.available_bytes = 13 * GIB;
+        assert!(memory_advice(&fresh, &hw).is_none());
+        assert_eq!(effective_settings(&fresh, &hw), fresh);
+    }
+
+}
+
+#[cfg(test)]
+mod memory_advice_while_running_tests {
+    use super::ai_holds_memory;
+    use crate::server::ServerState;
+
+    #[test]
+    fn advice_is_skipped_only_while_the_ai_holds_memory() {
+        for s in [ServerState::Starting, ServerState::Running] {
+            assert!(ai_holds_memory(s));
+        }
+        for s in [ServerState::Stopped, ServerState::Asleep, ServerState::Crashed, ServerState::External] {
+            assert!(!ai_holds_memory(s));
+        }
     }
 }

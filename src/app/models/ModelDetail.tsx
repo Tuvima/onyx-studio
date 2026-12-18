@@ -170,7 +170,6 @@ export function UpdateNotice({ name, update, download, busy, onUpdate }: { name:
 /** The right-hand pane: this PC, the model, the download card, what it can do, technical details. */
 export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate }: DetailProps) {
   const [tech, setTech] = useState(false);
-  const [showCard, setShowCard] = useState(false);
   const { openLink, dialog: linkDialog } = useLinkPrompt();
   const repo = r.catalog?.repo ?? "";
   // Neither query holds up the page: the version list and the facts fill in when they arrive.
@@ -230,6 +229,26 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
           ) : null}
         </ul>
       ) : null}
+
+      {info ? (
+        <dl aria-label="Hugging Face facts" className="m-0 flex flex-wrap gap-x-5 gap-y-1 text-[13px]">
+          {[
+            ["Downloads", count(info.downloads)],
+            ["Likes", count(info.likes)],
+            ["Updated", info.lastModified ? new Date(info.lastModified).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "–"],
+            ["Licence", info.license ?? "Not stated"],
+            ["Size", parameterText(info.parameters) ?? "Not stated"],
+            ["Base model", info.baseModel ?? "Not stated"],
+          ].map(([k, v]) => (
+            <div key={k} className="flex gap-1.5">
+              <dt className="text-text-secondary">{k}</dt>
+              <dd className="m-0 text-stone-50">{v}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+
+      {r.catalog?.description ? <p className="m-0 leading-relaxed text-stone-200">{r.catalog.description}</p> : null}
 
       {r.update ? <UpdateNotice name={r.name} update={r.update} download={updateDownload} busy={busy} onUpdate={onUpdate} /> : null}
 
@@ -325,15 +344,10 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
         )}
       </section>
 
-      <section aria-label="What it can do" className="flex flex-col gap-2.5">
-        <h3 className="m-0 text-base font-semibold text-stone-50">What it can do</h3>
-        {r.catalog?.description ? <p className="m-0 leading-relaxed text-stone-200">{r.catalog.description}</p> : null}
-      </section>
-
       {repo ? (
-        <section aria-label="On Hugging Face" className="flex flex-col gap-3">
+        <section aria-label="Model card section" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="m-0 text-base font-semibold text-stone-50">On Hugging Face</h3>
+            <h3 className="m-0 text-base font-semibold text-stone-50">Model card</h3>
             <Button variant="ghost" size="sm" onClick={() => openLink(`${HF}/${repo}`)} leading={<ExternalLink size={14} aria-hidden="true" />}>
               Open on Hugging Face
             </Button>
@@ -342,41 +356,14 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
             {repo}
           </button>
           {hf.isLoading ? <span className="text-[13px] text-text-secondary">Loading the latest from Hugging Face…</span> : null}
-          {hf.isError ? <span className="text-[13px] text-text-secondary">Hugging Face details aren&apos;t available right now (are you offline?). The description above comes from the model list.</span> : null}
+          {hf.isError ? <span className="text-[13px] text-text-secondary">Hugging Face details aren&apos;t available right now (are you offline?). The summary above comes from the model list.</span> : null}
           {hf.data?.stale ? <span className="text-[13px] text-text-secondary">Showing details saved earlier, because Hugging Face can&apos;t be reached.</span> : null}
-          {info ? (
-            <dl aria-label="Hugging Face facts" className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-              <dt className="text-text-secondary">Downloads</dt>
-              <dd className="m-0 text-stone-50">{count(info.downloads)}</dd>
-              <dt className="text-text-secondary">Likes</dt>
-              <dd className="m-0 text-stone-50">{count(info.likes)}</dd>
-              <dt className="text-text-secondary">Last updated</dt>
-              <dd className="m-0 text-stone-50">{info.lastModified ? new Date(info.lastModified).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "–"}</dd>
-              <dt className="text-text-secondary">Licence</dt>
-              <dd className="m-0 text-stone-50">{info.license ?? "Not stated"}</dd>
-              <dt className="text-text-secondary">Size</dt>
-              <dd className="m-0 text-stone-50">{parameterText(info.parameters) ?? "Not stated"}</dd>
-              <dt className="text-text-secondary">Base model</dt>
-              <dd className="m-0 text-stone-50">{info.baseModel ?? "Not stated"}</dd>
-            </dl>
-          ) : null}
           {hf.data?.card ? (
-            <>
-              <button
-                type="button"
-                aria-expanded={showCard}
-                onClick={() => setShowCard(!showCard)}
-                className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 self-start border-0 bg-transparent p-0 text-text-secondary hover:text-stone-50"
-              >
-                <ChevronDown size={14} aria-hidden="true" className={cx("transition-transform", !showCard && "-rotate-90")} />
-                Model card
-              </button>
-              {showCard ? (
-                <div aria-label="Model card" className="max-h-[480px] overflow-auto rounded-xl border border-stone-850 bg-stone-900 p-4 text-[13px]">
-                  <SafeMarkdown text={hf.data.card} base={`${HF}/${repo}/resolve/main/`} onLink={openLink} />
-                </div>
-              ) : null}
-            </>
+            <div aria-label="Model card" className="overflow-x-auto rounded-xl border border-stone-850 bg-stone-900 p-4 text-[13px]">
+              <SafeMarkdown text={hf.data.card} base={`${HF}/${repo}/resolve/main/`} onLink={openLink} />
+            </div>
+          ) : hf.data && !hf.isError ? (
+            <span className="text-[13px] text-text-secondary">This model doesn&apos;t have a model card on Hugging Face.</span>
           ) : null}
         </section>
       ) : null}

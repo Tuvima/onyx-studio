@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::process::Command;
 use sysinfo::{DiskKind, Disks, System};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -288,7 +287,7 @@ pub fn detect_gpus() -> Vec<GpuInfo> {
     let Some(smi) = find_nvidia_smi() else {
         return Vec::new();
     };
-    let out = crate::proc::output_std(Command::new(smi).args([
+    let out = crate::proc::output_std(crate::proc::std_command(smi).args([
         "--query-gpu=index,name,memory.total,memory.used,driver_version,compute_cap",
         "--format=csv,noheader,nounits",
     ]));
@@ -340,7 +339,7 @@ fn detect_glibc() -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let out = crate::proc::output_std(Command::new("ldd").arg("--version")).ok()?;
+    let out = crate::proc::output_std(crate::proc::std_command("ldd").arg("--version")).ok()?;
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     parse_glibc_version(&text)

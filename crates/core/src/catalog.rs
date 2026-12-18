@@ -620,11 +620,14 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
     }
 
     if input.sources.community {
-        let known: Vec<&str> = models.iter().map(|m| m.repo.as_str()).collect();
-        let mut extra = Vec::new();
+        // Hugging Face names are not case-sensitive, so the same repository spelled two ways is one repository.
+        let known: Vec<String> = models.iter().map(|m| m.repo.to_ascii_lowercase()).collect();
+        let mut extra: Vec<CatalogModel> = Vec::new();
         for repo in &input.community_repos {
-            if known.contains(&repo.as_str())
-                || extra.iter().any(|m: &CatalogModel| &m.repo == repo)
+            if known.contains(&repo.to_ascii_lowercase())
+                || extra
+                    .iter()
+                    .any(|m: &CatalogModel| m.repo.eq_ignore_ascii_case(repo))
             {
                 continue;
             }
@@ -638,6 +641,7 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
             let info = input.onyx.community.get(repo).cloned().unwrap_or_default();
             extra.push(simple_model(repo, packs, Source::Community, Some(info)));
         }
+        distinguish_names(&mut extra);
         models.extend(extra);
     }
 
@@ -658,6 +662,33 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
         }
     }
     models
+}
+
+/// Community uploads that would show under the same title get told apart: first by the repository's own name
+/// (which usually carries the version, for example `-1017`), then by the uploader's name. Nothing is hidden.
+fn distinguish_names(models: &mut [CatalogModel]) {
+    let count = |models: &[CatalogModel], name: &str| models.iter().filter(|m| m.name == name).count();
+    let dupes: Vec<String> = models
+        .iter()
+        .filter(|m| count(models, &m.name) > 1)
+        .map(|m| m.name.clone())
+        .collect();
+    for m in models.iter_mut().filter(|m| dupes.contains(&m.name)) {
+        let short = m.repo.split('/').next_back().unwrap_or(&m.repo);
+        m.name = short
+            .trim_end_matches("-Basalt")
+            .trim_end_matches("-basalt")
+            .replace(['-', '_'], " ");
+    }
+    let still: Vec<String> = models
+        .iter()
+        .filter(|m| count(models, &m.name) > 1)
+        .map(|m| m.name.clone())
+        .collect();
+    for m in models.iter_mut().filter(|m| still.contains(&m.name)) {
+        let owner = m.repo.split('/').next().unwrap_or("").to_string();
+        m.name = format!("{} ({owner})", m.name);
+    }
 }
 
 fn pick_pack_to_pack(p: &PickPack) -> Pack {
@@ -1475,6 +1506,44 @@ mod tests {
             ..Default::default()
         });
         assert!(cat.iter().all(|m| m.source == Source::BasaltOfficial));
+    }
+
+    #[test]
+    fn community_uploads_are_not_repeated_and_look_different_from_each_other() {
+        let mut listings = HashMap::new();
+        let repos = [
+            "jesdga/DeepSeek-V4.1-Flash-1017-Basalt",
+            "JESDGA/deepseek-v4.1-flash-1017-basalt", // the same repository, spelled another way
+            "jesdga/DeepSeek-V4.1-Flash-1024-Basalt", // a different upload
+            "other/DeepSeek-V4.1-Flash-1024-Basalt",  // same title, another uploader
+        ];
+        for r in repos {
+            listings.insert(r.to_string(), basalt_files(&tree()));
+        }
+        let mut onyx = OnyxCatalog::default();
+        for r in repos {
+            onyx.community.insert(
+                r.to_string(),
+                CommunityInfo {
+                    name: "DeepSeek V4.1 Flash".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let cat = build_catalog(&BuildInput {
+            onyx,
+            listings,
+            community_repos: repos.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+        assert_eq!(cat.len(), 3, "the repeat by spelling is dropped");
+        let names: Vec<_> = cat.iter().map(|m| m.name.clone()).collect();
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "every row has its own title: {names:?}");
+        assert!(names.iter().any(|n| n.contains("1017")));
+        assert!(names.iter().any(|n| n.contains("(other)")));
     }
 
     #[test]

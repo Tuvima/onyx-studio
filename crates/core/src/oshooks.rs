@@ -34,11 +34,7 @@ fn unsupported(note: &str) -> OsSwitch {
 }
 
 fn quiet(cmd: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // no console window
-    }
+    crate::proc::quiet_std(cmd); // no console window
     cmd
 }
 
@@ -112,7 +108,7 @@ fn unit_path() -> Result<PathBuf> {
 /// Whether the host starts at sign-in without a window.
 pub fn server_autostart_status() -> OsSwitch {
     if cfg!(windows) {
-        let on = run(Command::new("reg").args(["query", RUN_KEY, "/v", RUN_VALUE])).is_ok();
+        let on = run(crate::proc::std_command("reg").args(["query", RUN_KEY, "/v", RUN_VALUE])).is_ok();
         OsSwitch {
             supported: true,
             enabled: on,
@@ -138,11 +134,11 @@ pub fn set_server_autostart(enabled: bool, exe: &Path) -> Result<OsSwitch> {
     if cfg!(windows) {
         if enabled {
             let cmd = windows_run_command(&exe)?;
-            run(Command::new("reg").args([
+            run(crate::proc::std_command("reg").args([
                 "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &cmd, "/f",
             ]))?;
         } else if server_autostart_status().enabled {
-            run(Command::new("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]))?;
+            run(crate::proc::std_command("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]))?;
         }
     } else if cfg!(target_os = "linux") {
         let path = unit_path()?;
@@ -151,12 +147,12 @@ pub fn set_server_autostart(enabled: bool, exe: &Path) -> Result<OsSwitch> {
                 std::fs::create_dir_all(dir)?;
             }
             std::fs::write(&path, systemd_unit(&exe)?)?;
-            run(Command::new("systemctl").args(["--user", "daemon-reload"]))?;
-            run(Command::new("systemctl").args(["--user", "enable", UNIT_NAME]))?;
+            run(crate::proc::std_command("systemctl").args(["--user", "daemon-reload"]))?;
+            run(crate::proc::std_command("systemctl").args(["--user", "enable", UNIT_NAME]))?;
         } else if path.exists() {
-            let _ = run(Command::new("systemctl").args(["--user", "disable", UNIT_NAME]));
+            let _ = run(crate::proc::std_command("systemctl").args(["--user", "disable", UNIT_NAME]));
             std::fs::remove_file(&path)?;
-            let _ = run(Command::new("systemctl").args(["--user", "daemon-reload"]));
+            let _ = run(crate::proc::std_command("systemctl").args(["--user", "daemon-reload"]));
         }
     } else {
         return Ok(server_autostart_status());
@@ -281,7 +277,7 @@ pub fn remove_os_hooks(app_exe: &Path) -> (Vec<String>, Vec<String>) {
             "start at sign-in unit",
             unit_path().and_then(|p| {
                 remove_systemd_unit(&p, &|args| {
-                    let _ = run(Command::new("systemctl").args(args));
+                    let _ = run(crate::proc::std_command("systemctl").args(args));
                 })
             }),
         );

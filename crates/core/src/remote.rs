@@ -1913,6 +1913,7 @@ mod tests {
                     messages: vec![],
                     other_messages: vec![],
                     instruction_id: None,
+                    reply_error: None,
                 },
             )
             .unwrap()

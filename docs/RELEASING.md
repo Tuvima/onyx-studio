@@ -17,7 +17,7 @@ Releases are automatic. `.github/workflows/release.yml` runs on every push to `m
    - creates a hidden draft release `v<version>` with the install notes and a list of the merged pull requests
    - builds the installers on Windows (x64), Linux (x64) and macOS (Apple silicon and Intel) and attaches them
    - publishes the release, only if every installer built. If any build fails, the draft stays hidden: fix the problem, then re-run the failed jobs from the Actions tab, or delete the draft and merge a fix
-4. Versions starting `0.` are marked **pre-release** (early access). From `1.0.0` they are normal releases.
+4. Every release is published as a normal release (never marked pre-release), and set as the latest. Versions starting `0.` say "Early Access" in the title and notes instead. This matters: the app's updater reads `releases/latest/download/latest.json`, and GitHub's "latest" address skips pre-releases and answers 404. The publish job checks that address after publishing and fails if it doesn't answer.
 
 You can also start the workflow by hand: **Actions → Release → Run workflow** on `main`. It does the same version check, so it only releases a version that isn't released yet.
 

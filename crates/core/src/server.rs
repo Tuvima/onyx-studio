@@ -343,7 +343,7 @@ impl ServerManager {
         }
         *self.inner.api_key.lock().unwrap() = launch.api_key.clone();
 
-        let mut cmd = tokio::process::Command::new(&exe);
+        let mut cmd = crate::proc::command(&exe);
         cmd.current_dir(&launch.basalt_dir)
             .arg("serve")
             .arg("--config")
@@ -626,7 +626,7 @@ async fn kill_hard(pid: u32) {
 
 #[cfg(windows)]
 async fn terminate_gracefully(pid: u32) {
-    let mut c = tokio::process::Command::new("taskkill");
+    let mut c = crate::proc::command("taskkill");
     c.args(["/PID", &pid.to_string(), "/T"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -636,7 +636,7 @@ async fn terminate_gracefully(pid: u32) {
 
 #[cfg(windows)]
 async fn kill_hard(pid: u32) {
-    let mut c = tokio::process::Command::new("taskkill");
+    let mut c = crate::proc::command("taskkill");
     c.args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());

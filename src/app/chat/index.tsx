@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams, useLocation } from "reac
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageCircle, MoreHorizontal } from "lucide-react";
 import { approveHere, forgetApproval, pythonCodeOf } from "../../lib/sandbox/service";
-import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, makePicture, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
+import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, saveSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, makePicture, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, CompareOutcome, ImageModel, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -268,6 +268,42 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       }
     }
     void run(again.parts, again.user);
+  }
+
+  /** "Try again" under a saved error: answers the last message of yours again (nothing is replaced). */
+  async function retrySaved() {
+    if (!chat || !chatId) return;
+    const last = chat.messages[chat.messages.length - 1];
+    if (!last || last.role !== "user") return;
+    const id = chatId;
+    lastAction.current = () => void retrySaved();
+    setStartError(null);
+    useStreamStore.getState().begin(id, { text: "", files: [] });
+    try {
+      if (aiStopped) qc.setQueryData(["server-status"], await startServer());
+      const message = await regenerateMessage(id, last.id, { reasoningEffort: EFFORT[thinking], useTools: toolsOn });
+      await qc.invalidateQueries({ queryKey: ["chat", id] });
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+      useStreamStore.getState().finish(id, message.id);
+    } catch (e) {
+      useStreamStore.getState().fail(id, e);
+      void qc.invalidateQueries({ queryKey: ["chat", id] });
+    }
+  }
+
+  /** The "almost out of memory" fix: Standard length and Save memory (chosen on the person's behalf), then restart the AI. */
+  async function lessMemory() {
+    try {
+      const s = await getSettings();
+      await saveSettings({ ...s, simpleByHand: true, simple: { ...s.simple, conversationLength: "standard", saveMemory: true } });
+      await stopServer();
+      qc.setQueryData(["server-status"], await startServer());
+      void qc.invalidateQueries({ queryKey: ["settings"] });
+      void qc.invalidateQueries({ queryKey: ["memory-advice"] });
+      setSwitchError(null);
+    } catch (e) {
+      setSwitchError(toShownError(e));
+    }
   }
 
   /** Edit (a new branch from your message) or write an answer again (a new alternative). The old branch is kept. */
@@ -606,6 +642,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             model={model}
             stream={stream}
             onRetry={() => void retry()}
+            replyError={chat?.replyError ?? null}
+            onRetrySaved={() => void retrySaved()}
+            onUseLessMemory={() => void lessMemory()}
             retryLabel={aiStopped ? "Start your AI and try again" : "Try again"}
             onEdit={(id, text) => void branchAction("edit", id, text)}
             onRegenerate={(id) => void branchAction("regenerate", id)}

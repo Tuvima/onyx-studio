@@ -121,13 +121,18 @@ jobs:
             echo "Removing leftover draft $old for v$VERSION"
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$old"
           done
-          prerelease=false
-          case "$VERSION" in 0.*) prerelease=true ;; esac
+          # Always a normal release (never "pre-release"): GitHub's /releases/latest address, which the app's
+          # updater reads, skips pre-releases and would answer 404. Early Access is said in the title and notes.
+          title="Onyx Studio v$VERSION"
+          case "$VERSION" in 0.*)
+            title="Onyx Studio v$VERSION (Early Access)"
+            printf '\n_Early Access: Onyx Studio is still before 1.0, so expect rough edges._\n' >> notes.md ;;
+          esac
           # Create the draft through the API so its id comes straight back (a lookup by tag can miss
           # a brand-new draft). The notes file goes first, then GitHub's list of merged pull requests.
           id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
-            -f tag_name="v$VERSION" -f target_commitish="$GITHUB_SHA" -f name="Onyx Studio v$VERSION" \
-            -F body=@notes.md -F draft=true -F prerelease=$prerelease -F generate_release_notes=true --jq .id)
+            -f tag_name="v$VERSION" -f target_commitish="$GITHUB_SHA" -f name="$title" \
+            -F body=@notes.md -F draft=true -F prerelease=false -F generate_release_notes=true --jq .id)
           if [ -z "$id" ]; then
             echo "::error::GitHub didn't return the new release's id."
             exit 1
@@ -373,7 +378,27 @@ jobs:
             jq -e --arg p "$platform" '.platforms[$p].signature != null and .platforms[$p].url != null' latest.json >/dev/null \
               || { echo "::error::latest.json has no signed entry for $platform; the release stays a hidden draft."; exit 1; }
           done
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+      - name: Check the app's update address answers with this version
+        # The updater reads .../releases/latest/download/latest.json. It must answer, and with this release's
+        # version: the previous release's file answering would mean nobody is offered this update.
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          found=""
+          for try in 1 2 3 4 5 6; do
+            found=$(curl -sfL "$url" | jq -r '.version // empty' 2>/dev/null || true)
+            found="${found#v}"
+            if [ "$found" = "$VERSION" ]; then
+              echo "The update address answers with v$VERSION: $url"
+              exit 0
+            fi
+            echo "Not answering with v$VERSION yet (got '${found:-nothing}', try $try of 6); waiting."
+            sleep 10
+          done
+          echo "::error::The update address $url answers with '${found:-nothing}', not v$VERSION, so the app could not find this update."
+          exit 1
 
   phones:
     name: Phone test builds (skipped until the store secrets exist)
