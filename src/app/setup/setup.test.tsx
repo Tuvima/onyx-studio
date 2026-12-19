@@ -18,7 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const drive = (mount: string, free: number, label = "Data") => ({ mount, label, kind: "fixed" as const, totalBytes: 2e12, freeBytes: free, speed: "fast" as const });
+const drive = (mount: string, free: number, label = "Data") => ({ mount, label, kind: "ssd" as const, totalBytes: 2e12, freeBytes: free, speed: "fast" as const });
 
 describe("simplified setup", () => {
   it("suggests the drive with the most free space and builds folders with its own separators", () => {

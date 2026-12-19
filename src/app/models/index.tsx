@@ -45,8 +45,9 @@ import { COMMUNITY_LABEL, HfSearch } from "./HfSearch";
 
 /** True from 900 px wide (the table and the page side by side). */
 function useWide(): boolean {
-  const q = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 900px)") : null;
-  const [wide, setWide] = useState(q ? q.matches : true);
+  const phone = isMobile();
+  const q = phone ? null : typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 900px)") : null;
+  const [wide, setWide] = useState(phone ? false : q ? q.matches : true);
   useEffect(() => {
     if (!q) return;
     const on = () => setWide(q.matches);

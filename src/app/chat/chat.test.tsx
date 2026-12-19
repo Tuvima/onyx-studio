@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../../App";
 import * as api from "../../lib/api";
@@ -27,15 +27,16 @@ describe("chat screen (browser preview API)", () => {
     expect(screen.getByRole("menuitem", { name: "Deep" })).toBeTruthy();
   });
 
-  it("opens the model picker with its three tabs", async () => {
+  it("chooses the model inside the message box: below on a new chat, with search, load settings and more models", async () => {
     renderWithProviders(<App />, "/chat");
-    await userEvent.click(await screen.findByRole("button", { name: /Choose a model|Qwen|Your AI/ }));
-    expect(screen.getByRole("tab", { name: "On this PC" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: "Get models" }));
-    expect(await screen.findByPlaceholderText("Search, or paste a Hugging Face link")).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Download Gemma 4 (12B)" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: "Cloud" }));
-    expect(screen.getByText("Paid per use · sends your chat to the company")).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: /Change model/ }));
+    const panel = await screen.findByRole("dialog", { name: "Choose a model" });
+    expect(panel.className).toContain("top-[calc(100%+8px)]");
+    expect(within(panel).getByRole("searchbox", { name: "Search your models" })).toBeTruthy();
+    expect(within(panel).getByRole("listbox", { name: "Models on this PC" })).toBeTruthy();
+    expect(within(panel).getByRole("link", { name: /Get more models/ }).getAttribute("href")).toBe("/models");
+    await userEvent.click(within(panel).getByRole("button", { name: /Load settings/ }));
+    expect(await screen.findByLabelText("Load settings")).toBeTruthy();
   });
 
   it("without any model, says to pick one and does not let you send into nothing", async () => {

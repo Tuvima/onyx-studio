@@ -6,6 +6,7 @@ import App from "../App";
 import { ModelsPage } from "./models";
 import { SettingsPage, visibleTabs } from "./settings";
 import { Composer } from "./chat/Composer";
+import { ComposerModel } from "./chat/ComposerModel";
 import { Dialog } from "../components";
 import * as api from "../lib/api";
 import { forgetHost, pairWithQr, setMobilePlatformForTests } from "../lib/api";
@@ -111,6 +112,26 @@ describe("phone screens hide what only the PC does", () => {
     await userEvent.click(await within(list).findByText("Gemma 4 (12B)"));
     await userEvent.click(await screen.findByRole("button", { name: "Download Gemma 4 (12B)" }));
     await waitFor(() => expect(spy).toHaveBeenCalled());
+  });
+});
+
+describe("phone model pickers", () => {
+  it("the chat model pill opens a bottom sheet only when tapped", async () => {
+    renderWithProviders(<ComposerModel value={{ provider: "local", model: "" }} onChange={() => {}} placement="above" loading={null} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: /Change model/ }));
+    const sheet = await screen.findByRole("dialog", { name: "Choose a model" });
+    expect(sheet.className).toContain("rounded-t-[20px]");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Models filters sit behind one Filters button that opens a sheet with a Show button", async () => {
+    await pairWithQr(PAIRING, "Phone");
+    renderWithProviders(<ModelsPage />, "/models");
+    await userEvent.click(await screen.findByRole("button", { name: /^Filters/ }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByRole("button", { name: /^Show \d+ models?/ })).toBeTruthy();
   });
 });
 
