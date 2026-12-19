@@ -1,13 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronUp, Cloud, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ChevronUp, Cloud, Cpu, Download, Search, SlidersHorizontal } from "lucide-react";
 import { getFit, getRouter, getServerStatus, getSettings, isMobile, listCloudModels, listLocalModels, listProviders, localModel, saveSettings } from "../../lib/api";
 import type { ConversationLength, ModelRef, Settings, Thinking } from "../../lib/api";
 import { cx, formatBytes, providerName, useModalFocus, useModelDirectory } from "../../components";
 import { routerStatusOf } from "../../components/routerModels";
 import { findModel, shortId } from "../../lib/catalogIds";
 import { Seg } from "../models/FilterBar";
+import { usePrefs } from "./prefs";
 
 const FIT_DOT = { "fits-gpu": "bg-ok", "ram-help": "bg-ember-300", "wont-run": "bg-error" } as const;
 const FIT_WORDS = { "fits-gpu": "full speed", "ram-help": "RAM help", "wont-run": "won't run" } as const;
@@ -39,9 +40,17 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
   const [settings, setSettings] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const panelId = useId();
-  const sheet = isMobile();
+  // Phones, and any window narrower than 640 px, get the bottom sheet (a popover would run off the screen).
+  const [narrow, setNarrow] = useState(() => typeof window.matchMedia === "function" && window.matchMedia("(max-width: 639px)").matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener?.("change", on);
+    return () => mq.removeEventListener?.("change", on);
+  }, []);
+  const sheet = isMobile() || narrow;
   const directory = useModelDirectory();
-  const current = directory.describe(value);
   const local = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
   const router = useQuery({ queryKey: ["router"], queryFn: getRouter, staleTime: 10_000 });
@@ -50,6 +59,11 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
   const cloudLists = useQueries({ queries: connected.map((p) => ({ queryKey: ["cloud-models", p.id], queryFn: () => listCloudModels(p.id) })) });
   const serverUp = server.data?.state === "running" || server.data?.state === "asleep";
   const alias = server.data?.state === "running" ? (server.data.model ?? "").toLowerCase() : "";
+  const lastModel = usePrefs((st) => st.lastModel);
+  // A chat that says "whatever runs" (empty local model) shows the model that is running, or else the last one used.
+  const unnamed = value.provider === "local" && value.model === "";
+  const useLast = unnamed && alias === "" && lastModel?.provider === "local" && lastModel.model !== "";
+  const current = directory.describe(useLast ? lastModel : value);
 
   const items = useMemo(
     () =>
@@ -114,7 +128,6 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
         i.m.file.toLowerCase().startsWith(key),
     );
   const state = missing ? "Not on this PC" : loading ? `Loading${loading.percent != null ? ` ${loading.percent}%` : ""}` : server.data?.state === "asleep" ? "Asleep" : current.cloud ? "Cloud" : serverUp ? "Ready" : "Stopped";
-  const dot = loading ? "bg-ember-300" : state === "Ready" || state === "Cloud" ? "bg-ember-500" : "bg-stone-500";
 
   const list = (
     <>
@@ -163,12 +176,16 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
         ) : null}
       </div>
       {settings ? <LoadSettings name={current.name} /> : null}
-      <div className="flex items-center gap-1 border-t border-stone-850 p-1.5">
-        <Link to="/models" onClick={() => setOpen(false)} className="inline-flex h-10 items-center gap-2 rounded-lg px-2.5 text-[13px] text-stone-200 no-underline hover:bg-stone-850">
-          <Plus size={15} aria-hidden="true" />
-          Get more models…
+      <div className="flex flex-col gap-0.5 border-t border-stone-850 p-1.5">
+        <Link to="/models" onClick={() => setOpen(false)} className="flex h-9 w-full items-center gap-2 whitespace-nowrap rounded-lg bg-stone-850 px-2.5 text-[13px] text-stone-50 no-underline hover:bg-stone-800">
+          <Download size={14} aria-hidden="true" />
+          Get more models
         </Link>
-        <button type="button" aria-expanded={settings} onClick={() => setSettings(!settings)} className={cx("ml-auto inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border-0 px-2.5 text-[13px] text-stone-200", settings ? "bg-stone-850" : "bg-transparent hover:bg-stone-850")}>
+        <Link to="/settings?tab=cloud" onClick={() => setOpen(false)} className="flex h-9 w-full items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-[13px] text-stone-200 no-underline hover:bg-stone-850">
+          <Cloud size={14} aria-hidden="true" />
+          Connect a cloud model
+        </Link>
+        <button type="button" aria-expanded={settings} onClick={() => setSettings(!settings)} className={cx("flex h-9 w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg border-0 px-2.5 text-[13px] text-stone-200", settings ? "bg-stone-850" : "bg-transparent hover:bg-stone-850")}>
           <SlidersHorizontal size={15} aria-hidden="true" />
           Load settings…
         </button>
@@ -199,9 +216,9 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
         aria-label={`Model: ${shownName}, ${state}. Change model`}
         disabled={disabled}
         onClick={() => setOpen(!open)}
-        className={cx("inline-flex h-9 max-w-[220px] cursor-pointer items-center gap-2 rounded-full border py-0 pl-3 pr-2.5 text-[13px] font-semibold text-stone-50 disabled:cursor-not-allowed disabled:opacity-50", open ? "border-ember-500 bg-stone-800" : "border-stone-700 bg-stone-850")}
+        className={cx("inline-flex h-8 max-w-[220px] cursor-pointer items-center gap-1.5 rounded-lg border-0 px-2.5 text-xs text-stone-50 hover:bg-stone-850 disabled:cursor-not-allowed disabled:opacity-50", open ? "bg-stone-850" : "bg-transparent")}
       >
-        <span aria-hidden="true" className={cx("size-2 shrink-0 rounded-full", dot)} />
+        <Cpu size={15} aria-hidden="true" className={cx("shrink-0", missing ? "text-error" : "text-text-secondary")} />
         <span className="truncate">{shownName}</span>
         <Chev size={12} aria-hidden="true" className="shrink-0 text-text-secondary" />
       </button>
@@ -210,7 +227,7 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
           id={panelId}
           role="dialog"
           aria-label="Choose a model"
-          className={cx("absolute left-0 z-30 flex w-[480px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[14px] border border-stone-700 bg-stone-900 shadow-[0_20px_48px_rgba(0,0,0,0.5)]", placement === "above" ? "bottom-[calc(100%+8px)] max-h-[640px]" : "top-[calc(100%+8px)] max-h-[440px]")}
+          className={cx("absolute right-0 z-30 flex w-[480px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-[14px] border border-stone-700 bg-stone-900 shadow-[0_20px_48px_rgba(0,0,0,0.5)]", placement === "above" ? "bottom-[calc(100%+8px)] max-h-[min(640px,calc(100vh-8rem))]" : "top-[calc(100%+8px)] max-h-[440px]")}
         >
           {search}
           {list}

@@ -61,10 +61,11 @@ describe("P37: community uploads and the one-time warning", () => {
       warned = true;
     });
     renderWithProviders(<ModelsPage />, "/models");
-    const list = await screen.findByRole("table", { name: "Models list" });
+    const list = await screen.findByRole("list", { name: "Models list" });
     await userEvent.click(await within(list).findByText("Tiny Chat"));
     const page = await screen.findByRole("article", { name: "Tiny Chat" });
     expect(within(page).getByText("Community upload · not checked by Onyx Studio")).toBeTruthy();
+    expect(within(page).getByText("Community")).toBeTruthy();
     expect(within(page).getByText(/Uploaded by sample-uploader/)).toBeTruthy();
     expect(within(page).getByText(/verifies each file's size and the SHA-256/)).toBeTruthy();
 
@@ -91,7 +92,7 @@ describe("P37: community uploads and the one-time warning", () => {
   it("says plainly when Hugging Face lists no checksum and doesn't offer that download", async () => {
     vi.spyOn(api, "getCatalog").mockResolvedValue([...api.referenceCatalog, community("")]);
     renderWithProviders(<ModelsPage />, "/models");
-    const list = await screen.findByRole("table", { name: "Models list" });
+    const list = await screen.findByRole("list", { name: "Models list" });
     await userEvent.click(await within(list).findByText("Tiny Chat"));
     const page = await screen.findByRole("article", { name: "Tiny Chat" });
     expect(within(page).getByText(/doesn't list a checksum for this file/)).toBeTruthy();
@@ -102,7 +103,7 @@ describe("P37: community uploads and the one-time warning", () => {
 describe("P37: Search Hugging Face", () => {
   it("lists what it found with the uploader and the 'not checked' words, and opens a result", async () => {
     renderWithProviders(<ModelsPage />, "/models");
-    await screen.findByRole("table", { name: "Models list" });
+    await screen.findByRole("list", { name: "Models list" });
     await userEvent.click(await screen.findByRole("button", { name: /Search Hugging Face/ }));
     const results = await screen.findByRole("region", { name: "Hugging Face results" });
     expect(within(results).getByText("Tiny-Chat-Basalt")).toBeTruthy();
@@ -114,7 +115,7 @@ describe("P37: Search Hugging Face", () => {
   it("says so when nothing is found", async () => {
     vi.spyOn(api, "searchHfModels").mockResolvedValue([]);
     renderWithProviders(<ModelsPage />, "/models");
-    await screen.findByRole("table", { name: "Models list" });
+    await screen.findByRole("list", { name: "Models list" });
     await userEvent.type(screen.getByRole("searchbox", { name: "Search models" }), "zzz");
     await userEvent.click(await screen.findByRole("button", { name: /Search Hugging Face for “zzz”/ }));
     expect(await screen.findByText(/No Basalt models found/)).toBeTruthy();
@@ -131,7 +132,7 @@ describe("P37: a new version of a downloaded model", () => {
     expect(within(notice).getByText("A new version of this model is out")).toBeTruthy();
     expect(within(notice).getByText(/Your current copy keeps working, and it is only replaced once the new one is checked and has started once/)).toBeTruthy();
     expect(screen.getByText(/A new version of 1 model is out\./)).toBeTruthy();
-    expect(within(await screen.findByRole("table", { name: "Models list" })).getByText("· Update")).toBeTruthy();
+    expect(within(await screen.findByRole("list", { name: "Models list" })).getByText("Update")).toBeTruthy();
     await userEvent.click(within(notice).getByRole("button", { name: "Update Qwen4 (35B)" }));
     await waitFor(() => expect(start).toHaveBeenCalledWith("Qwen4-35B-A3B"));
   });

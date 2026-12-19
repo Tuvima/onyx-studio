@@ -244,17 +244,53 @@ pub async fn download_update(app: AppHandle, state: State<'_, UpdateState>) -> R
 
 /// Installs the downloaded update and restarts Onyx Studio.
 #[tauri::command]
-pub fn restart_to_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), ApiError> {
+pub async fn restart_to_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), ApiError> {
     let (update, bytes) = {
-        let mut pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (pending.update.clone(), pending.bytes.take())
+        let pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // A copy: if installing fails, "Restart to update" can be pressed again without downloading again.
+        (pending.update.clone(), pending.bytes.clone())
     };
     let (Some(update), Some(bytes)) = (update, bytes) else {
         return Err(update_error("The update isn't downloaded yet."));
     };
-    update
-        .install(bytes)
-        .map_err(|_| update_error("Couldn't install the update."))?;
+    // Basalt is stopped first, so it never outlives the app it belongs to (a leftover was mistaken for one the
+    // person started and couldn't answer). If the install then fails, the AI is started again.
+    #[cfg(not(client_only))]
+    let was_running = {
+        use tauri::Manager;
+        match app.try_state::<crate::state::AppState>() {
+            Some(app_state) => {
+                use onyx_core::server::ServerState::*;
+                let running = matches!(app_state.server.status().state, Running | Asleep | Starting);
+                let _ = app_state.server.stop_server().await;
+                running
+            }
+            None => false,
+        }
+    };
+    if update.install(bytes).is_err() {
+        #[cfg(not(client_only))]
+        let restarted = was_running && {
+            use tauri::Manager;
+            match app.try_state::<crate::state::AppState>() {
+                Some(app_state) => crate::commands::start_server_impl(&app_state, None, app_state.started_by_os).await.is_ok(),
+                None => false,
+            }
+        };
+        #[cfg(client_only)]
+        let restarted = false;
+        #[cfg(not(client_only))]
+        let ai_off = was_running && !restarted;
+        #[cfg(client_only)]
+        let ai_off = false;
+        return Err(update_error(if restarted {
+            "Couldn't install the update. Your AI was started again."
+        } else if ai_off {
+            "Couldn't install the update, and your AI is off. Start it from the bottom-left corner."
+        } else {
+            "Couldn't install the update. Try again."
+        }));
+    }
     // Installing closes the app on Windows; elsewhere, start the new version.
     app.restart()
 }

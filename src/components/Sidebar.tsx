@@ -5,6 +5,7 @@ import { BarChart3, Box, Folder, MessageCircle, Plus, Settings as SettingsIcon, 
 import { getMetrics, getServerStatus, getTransportMode, listChats, listProjects, onServerStatus, saveProject, startServer } from "../lib/api";
 import type { ChatSummary, Project } from "../lib/api";
 import { Button } from "./Button";
+import { ChatRow } from "./ChatRow";
 import { Dialog } from "./Dialog";
 import { DownloadsIndicator } from "./Downloads";
 import { ChatSearchBox, ChatSearchResults } from "./ChatSearch";
@@ -126,14 +127,7 @@ export function ChatLists({ onNewProject }: { onNewProject: () => void }) {
         {chats.isLoading ? <span className="px-2.5 text-text-secondary">Loading…</span> : null}
         {chats.data && others.length === 0 ? <span className="px-2.5 text-[13px] text-text-secondary">No chats yet. Start one with Chat.</span> : null}
         {others.map((c) => (
-          <Link
-            key={c.id}
-            to={`/chat/${c.id}`}
-            aria-current={chatMatch?.params.chatId === c.id ? "page" : undefined}
-            className={cx("flex min-h-9 items-center rounded-lg px-2.5 no-underline hover:text-stone-200", chatMatch?.params.chatId === c.id ? "bg-stone-850 text-stone-50" : "text-stone-200 hover:bg-stone-850/60")}
-          >
-            <span className="truncate">{c.title || "New chat"}</span>
-          </Link>
+          <ChatRow key={c.id} chat={c} active={chatMatch?.params.chatId === c.id} />
         ))}
       </div>
     </>
@@ -155,14 +149,7 @@ function ProjectItem({ project, chats, open, activeChatId, current }: { project:
       {open && chats.length > 0 ? (
         <div className="ml-[22px] flex flex-col gap-0.5 border-l border-stone-800 pl-2">
           {chats.map((c) => (
-            <Link
-              key={c.id}
-              to={`/chat/${c.id}`}
-              aria-current={activeChatId === c.id ? "page" : undefined}
-              className={cx("flex min-h-8 items-center rounded-md px-2 text-[13px] no-underline hover:text-stone-200", activeChatId === c.id ? "bg-stone-850 text-stone-50" : "text-stone-200 hover:bg-stone-850/60")}
-            >
-              <span className="truncate">{c.title || "New chat"}</span>
-            </Link>
+            <ChatRow key={c.id} chat={c} active={activeChatId === c.id} small />
           ))}
         </div>
       ) : null}

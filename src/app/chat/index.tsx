@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MessageCircle, MoreHorizontal } from "lucide-react";
+import { Columns2, Download, MessageCircle, MessageSquareText, MoreHorizontal, Pencil, Search, Trash2 } from "lucide-react";
 import { approveHere, forgetApproval, pythonCodeOf } from "../../lib/sandbox/service";
 import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, saveSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, makePicture, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, CompareOutcome, ImageModel, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
@@ -22,7 +22,7 @@ import { Composer } from "./Composer";
 import { CompareView, type CompareColumn } from "./CompareView";
 import { deliverFile, printToPdf } from "./exportFile";
 import { FindBar } from "./FindBar";
-import { InstructionPicker } from "./InstructionPicker";
+import { INSTRUCTIONS_HELP, InstructionPicker } from "./InstructionPicker";
 import { MessageList } from "./MessageList";
 import { usePrefs } from "./prefs";
 import { speak, stopSpeaking } from "../../lib/voice/readAloud";
@@ -118,6 +118,10 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const [switchError, setSwitchError] = useState<ShownError | null>(null);
   const [startError, setStartError] = useState<ShownError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [pickingInstruction, setPickingInstruction] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const draggingDepth = useRef(0);
   const [finding, setFinding] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -420,6 +424,24 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
     if (picked?.defaultModel) await switchModel(picked.defaultModel);
   }
 
+  function startRename() {
+    setTitleDraft(chat?.title ?? "");
+    setEditingTitle(true);
+  }
+  async function finishTitle(save: boolean) {
+    if (!editingTitle) return;
+    setEditingTitle(false);
+    const next = titleDraft.trim();
+    if (!save || !chat || next === "" || next === chat.title) return;
+    try {
+      await saveChat({ ...chat, title: next });
+      await qc.invalidateQueries({ queryKey: ["chat", chat.id] });
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+    } catch (e) {
+      setSwitchError(toShownError(e));
+    }
+  }
+
   async function doExport(kind: "markdown" | "pdf") {
     if (!chatId) return;
     setNotice(null);
@@ -498,7 +520,11 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   }
 
   const remove = useMutation({
-    mutationFn: () => deleteChat(chatId!),
+    mutationFn: async () => {
+      // An answer still being written is stopped first, so nothing is saved into a deleted chat.
+      await stopGeneration(chatId!).catch(() => undefined);
+      return deleteChat(chatId!);
+    },
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["chats"] });
       setConfirmDelete(false);
@@ -566,7 +592,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             value={model}
             onChange={(ref) => void switchModel(ref)}
             disabled={generating}
-            placement={centeredNow ? "below" : "above"}
+            placement="above"
             loading={loadingModel ? { name: loadingModel, percent: server.data?.state === "starting" ? server.data.percent : null } : null}
           />
         }
@@ -579,7 +605,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...dropProps}>
-      <header className={isMobile() ? "flex flex-wrap items-center justify-between gap-2 border-b border-stone-850 px-3 py-2" : "flex flex-wrap items-center justify-between gap-3 border-b border-stone-850 px-5 py-3.5 md:px-7"}>
+      <header className={isMobile() ? "flex flex-wrap items-center justify-between gap-2 border-b border-stone-850 px-3 py-2" : "flex min-h-[52px] items-center justify-between gap-3 border-b border-stone-850 px-5 md:px-7"}>
         <div className="flex min-w-0 items-center gap-2">
           {project ? (
             <>
@@ -591,28 +617,58 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
               </span>
             </>
           ) : null}
-          <h1 className="m-0 truncate text-base font-semibold text-stone-50">{title}</h1>
+          {editingTitle && chat ? (
+            <input
+              aria-label="Chat name"
+              autoFocus
+              maxLength={120}
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={() => void finishTitle(true)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void finishTitle(true);
+                } else if (e.key === "Escape") {
+                  e.stopPropagation();
+                  void finishTitle(false);
+                }
+              }}
+              className="h-8 min-w-0 flex-1 rounded-md border border-stone-700 bg-stone-950 px-2 text-sm font-semibold text-stone-50"
+            />
+          ) : (
+            <>
+              <h1 className="m-0 truncate text-sm font-semibold text-stone-50">{title}</h1>
+              {chat ? (
+                <button type="button" aria-label="Rename this chat" onClick={startRename} className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-text-secondary hover:bg-stone-850 hover:text-stone-50">
+                  <Pencil size={14} aria-hidden="true" />
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
         <div className="flex items-center gap-2">
           {described.cloud ? <Badge>Paid · leaves this PC</Badge> : null}
-          <InstructionPicker disabled={generating} instructions={instructions} value={instructionId} onChange={(id) => void chooseInstruction(id)} onManage={() => void navigate("/settings?tab=instructions")} />
-          <Button variant="ghost" disabled={generating || nothingToChatWith} onClick={() => setPickingCompare(true)}>
-            Compare with…
-          </Button>
-          {chatId ? (
-            <Menu
-              align="right"
-              ariaLabel="Chat options"
-              label={<MoreHorizontal size={18} aria-hidden="true" />}
-              triggerClassName="w-10 px-0"
-              items={[
-                { id: "find", label: "Find in chat", onSelect: () => setFinding(true) },
-                { id: "export-md", label: "Export as Markdown", onSelect: () => void doExport("markdown") },
-                { id: "export-pdf", label: "Export as PDF", onSelect: () => void doExport("pdf") },
-                { id: "delete", label: "Delete chat", danger: true, onSelect: () => setConfirmDelete(true) },
-              ]}
-            />
-          ) : null}
+          <Menu
+            align="right"
+            ariaLabel="Chat options"
+            label={<MoreHorizontal size={16} aria-hidden="true" />}
+            triggerClassName="size-8 border-0 bg-transparent text-stone-200 px-0 hover:bg-stone-850 aria-expanded:bg-stone-850"
+            menuClassName="w-[300px] max-w-[calc(100vw-1.5rem)]"
+            items={[
+              ...(chat ? [{ id: "rename", label: "Rename", icon: <Pencil size={14} />, onSelect: startRename }] : []),
+              { id: "instructions", label: `Instructions: ${instructions.find((i) => i.id === instructionId)?.name ?? "None"}`, description: INSTRUCTIONS_HELP, icon: <MessageSquareText size={14} />, onSelect: () => setPickingInstruction(true) },
+              { id: "compare", label: "Compare with another model…", description: "Your next message goes to two models, and their answers show side by side.", icon: <Columns2 size={14} />, disabledReason: generating ? "Wait for the answer to finish." : nothingToChatWith ? "Add a model first." : undefined, onSelect: () => setPickingCompare(true) },
+              ...(chatId
+                ? [
+                    { id: "find", label: "Find in chat", icon: <Search size={14} />, separatorBefore: true, onSelect: () => setFinding(true) },
+                    { id: "export", label: "Export…", icon: <Download size={14} />, onSelect: () => setExporting(true) },
+                    { id: "delete", label: "Delete chat", icon: <Trash2 size={14} />, danger: true, onSelect: () => setConfirmDelete(true) },
+                  ]
+                : []),
+            ]}
+          />
         </div>
       </header>
 
@@ -774,6 +830,36 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           }}
         />
         {compareRefused ? <p role="alert" className="mt-3 text-sm text-ember-300">{COMPARE_LOCAL_REFUSAL}</p> : null}
+      </Dialog>
+
+      <InstructionPicker
+        open={pickingInstruction}
+        onClose={() => setPickingInstruction(false)}
+        instructions={instructions}
+        value={instructionId}
+        onChange={(id) => void chooseInstruction(id)}
+        onManage={() => void navigate("/settings?tab=instructions")}
+      />
+
+      <Dialog
+        open={exporting}
+        onClose={() => setExporting(false)}
+        title="Export this chat"
+        description="Save the conversation as a file."
+        footer={
+          <Button variant="ghost" onClick={() => setExporting(false)}>
+            Cancel
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-0.5">
+          <Button variant="secondary" onClick={() => { setExporting(false); void doExport("markdown"); }}>
+            Markdown
+          </Button>
+          <Button variant="secondary" onClick={() => { setExporting(false); void doExport("pdf"); }}>
+            PDF
+          </Button>
+        </div>
       </Dialog>
 
       <Dialog

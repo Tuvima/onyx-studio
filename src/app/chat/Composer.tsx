@@ -1,10 +1,11 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Camera, FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
+import { ArrowUp, Camera, FileText, Image as ImageIcon, Lightbulb, Paperclip, Plus, Square, Wrench, X } from "lucide-react";
 import { isMobile } from "../../lib/api";
 import type { ImageModel, Thinking } from "../../lib/api";
 import { Button } from "../../components/Button";
 import { Menu } from "../../components/Menu";
 import { Progress } from "../../components/Progress";
+import { cx } from "../../components/cx";
 import type { Attachment } from "./attachments";
 import { PictureAction } from "./PictureAction";
 import { VoiceButton } from "./VoiceButton";
@@ -69,7 +70,7 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
 
   return (
     <form onSubmit={submit} className={centered ? "mx-auto w-full max-w-[820px] px-5 md:px-7" : phone ? "mx-auto w-full max-w-[820px] px-3 pb-3 pt-2" : "mx-auto w-full max-w-[820px] px-5 pb-5 pt-3 md:px-7 md:pb-6"}>
-      <div className="flex flex-col gap-2.5 rounded-[14px] border border-stone-700 bg-stone-900 p-3">
+      <div className="flex flex-col gap-2.5 rounded-2xl border border-stone-800 bg-stone-900 px-3 py-2.5">
         {loading ? (
           <div role="status" className="flex items-center gap-2.5 text-xs text-text-secondary">
             <span>Loading {loading.name}… you can type meanwhile</span>
@@ -106,9 +107,9 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           placeholder={phone ? "Message" : "Ask anything, or drop in a picture, video or document"}
-          className="resize-none border-0 bg-transparent text-[15px] leading-normal text-stone-50 outline-none"
+          className="resize-none border-0 bg-transparent text-[13px] leading-normal text-stone-50 outline-none"
         />
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <input
             ref={fileInput}
             type="file"
@@ -121,28 +122,51 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
             }}
           />
           {phone ? (
-            <>
-              {/* The phone's camera app takes a photo and hands it back. */}
-              <input
-                ref={cameraInput}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                hidden
-                data-testid="camera-input"
-                onChange={(e) => {
-                  onAttach(Array.from(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-              <Button variant="secondary" iconOnly aria-label="Take a photo" onClick={() => cameraInput.current?.click()}>
-                <Camera size={18} aria-hidden="true" />
-              </Button>
-            </>
+            <input
+              ref={cameraInput}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              data-testid="camera-input"
+              onChange={(e) => {
+                onAttach(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
           ) : null}
-          <Button variant="secondary" iconOnly aria-label={phone ? "Attach a photo or file" : "Attach a file"} onClick={() => fileInput.current?.click()}>
-            <Paperclip size={18} aria-hidden="true" />
-          </Button>
+          <Menu
+            up
+            ariaLabel="Add files or tools"
+            label={<Plus size={16} aria-hidden="true" />}
+            triggerClassName={cx("rounded-full border border-stone-700 bg-transparent px-0 text-stone-200 hover:bg-stone-850", phone ? "size-11" : "size-8")}
+            menuClassName="w-72 max-w-[calc(100vw-2rem)]"
+            items={[
+              { id: "attach", label: phone ? "Attach a photo or file" : "Attach a file", icon: <Paperclip size={14} />, onSelect: () => fileInput.current?.click() },
+              ...(phone ? [{ id: "camera", label: "Take a photo", icon: <Camera size={14} />, onSelect: () => cameraInput.current?.click() }] : []),
+              ...(tools
+                ? [{ id: "tools", label: tools.on ? "Tools: on" : "Tools: off", description: tools.on ? "The AI may ask to use your tools. Choose to turn them off for this chat." : "Let the AI ask to use your tools in this chat.", icon: <Wrench size={14} />, separatorBefore: true, onSelect: () => tools.onChange(!tools.on) }]
+                : []),
+            ]}
+          />
+          <Menu
+            up
+            ariaLabel={`Thinking: ${THINKING.find((t) => t.id === thinking)?.label}`}
+            label={
+              <>
+                <Lightbulb size={15} aria-hidden="true" />
+                <span className="text-xs">{THINKING.find((t) => t.id === thinking)?.label}</span>
+              </>
+            }
+            triggerClassName={cx("gap-1.5 border-0 bg-transparent px-2.5 text-text-secondary hover:bg-stone-850 hover:text-stone-50", phone ? "min-h-11" : "min-h-8")}
+            items={THINKING.map((t) => ({ id: t.id, label: t.label, checked: t.id === thinking, onSelect: () => onThinking(t.id) }))}
+          />
+          {onMakePicture ? <PictureAction description={text} busy={!!makingPicture || generating} onMake={async (prompt, m) => {
+            await onMakePicture(prompt, m);
+            setText("");
+          }} /> : null}
+          <span className="flex-1" />
+          {modelSlot}
           {/* P43: speaking instead of typing. The words land in the box for you to read; they are never sent by themselves. */}
           <VoiceButton
             onText={(t) => {
@@ -150,36 +174,14 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
               box.current?.focus();
             }}
           />
-          {onMakePicture ? <PictureAction description={text} busy={!!makingPicture || generating} onMake={async (prompt, m) => {
-            await onMakePicture(prompt, m);
-            setText("");
-          }} /> : null}
-          {modelSlot}
-          <Menu
-            up
-            label={`Thinking: ${THINKING.find((t) => t.id === thinking)?.label}`}
-            items={THINKING.map((t) => ({ id: t.id, label: t.label, checked: t.id === thinking, onSelect: () => onThinking(t.id) }))}
-          />
-          {tools ? (
-            <Menu
-              up
-              label={`Tools: ${tools.on ? "On" : "Off"}`}
-              ariaLabel="Tools for this chat"
-              items={[
-                { id: "on", label: "On: the AI may ask to use your tools", checked: tools.on, onSelect: () => tools.onChange(true) },
-                { id: "off", label: "Off", checked: !tools.on, onSelect: () => tools.onChange(false) },
-              ]}
-            />
-          ) : null}
-          <span className="flex-1" />
           {generating ? (
-            <Button type="submit" variant="primary" aria-label="Stop" className="px-[18px]">
-              Stop
-            </Button>
+            <button type="submit" aria-label="Stop" className={cx("inline-flex cursor-pointer items-center justify-center rounded-full border-0 bg-ember-500 text-stone-950 hover:bg-ember-400", phone ? "size-10" : "size-8")}>
+              <Square size={13} fill="currentColor" aria-hidden="true" />
+            </button>
           ) : (
-            <Button type="submit" variant="primary" aria-label="Send" disabled={!canSend} className="px-[18px]">
-              Send
-            </Button>
+            <button type="submit" aria-label="Send" disabled={!canSend} className={cx("inline-flex items-center justify-center rounded-full border-0 transition-colors", phone ? "size-10" : "size-8", canSend ? "cursor-pointer bg-ember-500 text-stone-950 hover:bg-ember-400" : "cursor-not-allowed bg-stone-800 text-stone-600")}>
+              <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
+            </button>
           )}
         </div>
       </div>

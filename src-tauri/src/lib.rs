@@ -248,6 +248,7 @@ pub fn run() {
                 vram_total_mib: Mutex::new(None),
                 devices_paired: AtomicBool::new(false),
                 started_by_os: hidden,
+                is_host,
             });
             // Downloads that were running when the app was closed carry on.
             tauri::async_runtime::spawn(async move {

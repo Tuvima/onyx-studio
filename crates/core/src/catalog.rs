@@ -774,6 +774,26 @@ fn squash(s: &str) -> String {
         .collect()
 }
 
+/// For a mixture-of-experts model such as "Qwen4-35B-A3B": its squashed name without the trailing active-size
+/// part ("qwen435b") and its size class ("35b"). None for other names (there is nothing careful to match on).
+fn moe_prefix(id: &str) -> Option<(String, String)> {
+    let short = short_id(id);
+    let tokens: Vec<String> = short.split(|c: char| !c.is_ascii_alphanumeric() && c != '.').filter(|t| !t.is_empty()).map(|t| t.to_ascii_lowercase()).collect();
+    let is_size = |t: &str, active: bool| {
+        let t = t.strip_suffix('b').unwrap_or("");
+        let t = if active { t.strip_prefix('a').unwrap_or("") } else { t };
+        !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.') && t.chars().next().is_some_and(|c| c.is_ascii_digit())
+    };
+    let last = tokens.last()?;
+    if !is_size(last, true) {
+        return None;
+    }
+    let size = tokens[..tokens.len() - 1].iter().rev().find(|t| is_size(t, false))?;
+    let all = squash(short);
+    let prefix = all[..all.len() - squash(last).len()].to_string();
+    (prefix.len() >= 6).then(|| (prefix, squash(size)))
+}
+
 /// Finds which model each community version is a version of: the original named in Hugging Face's `base_model`
 /// (followed through versions of versions), matched to an official model by its original or repository, else by
 /// the official model's name inside the version's name; versions of an original that isn't in the list share it.
@@ -798,6 +818,7 @@ fn assign_families(
     }
     // Longest names first, so "Qwen3.8 Flash Next" wins over a shorter name inside it.
     by_name.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    let by_moe_prefix: Vec<(String, String, String)> = known.iter().filter_map(|k| moe_prefix(&k.id).map(|(p, size)| (p, size, k.id.clone()))).collect();
     for m in community.iter_mut() {
         let mut chain: Vec<String> = Vec::new();
         let mut at = m.repo.clone();
@@ -814,11 +835,22 @@ fn assign_families(
             let t = squash(text);
             by_name.iter().find(|(n, _)| t.contains(n.as_str())).map(|(_, id)| id.clone())
         };
+        // Last resort, for an upload with no base_model tag whose name drops the "A3B" part ("Qwen4 35B NVIDIA NVFP4").
+        let by_moe_in = |text: &str| {
+            let t = squash(text);
+            let mut hits = by_moe_prefix.iter().filter(|(p, size, _)| t.starts_with(p.as_str()) && t[p.len()..].chars().next().is_none_or(|c| !c.is_ascii_digit()) && p.ends_with(size.as_str()));
+            match (hits.next(), hits.next()) {
+                (Some((_, _, id)), None) => Some(id.clone()),
+                _ => None,
+            }
+        };
         let official = chain
             .iter()
             .find_map(|b| by_repo.get(&b.to_ascii_lowercase()).cloned())
             .or_else(|| by_name_in(&m.name))
-            .or_else(|| chain.iter().find_map(|b| by_name_in(short_id(b))));
+            .or_else(|| chain.iter().find_map(|b| by_name_in(short_id(b))))
+            .or_else(|| by_moe_in(&m.name))
+            .or_else(|| by_moe_in(short_id(&m.repo)));
         m.family = official.or_else(|| chain.last().map(|b| b.to_ascii_lowercase()));
     }
     // A version of a version whose middle step is itself in the list joins that step's model.
@@ -1885,6 +1917,56 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn untagged_uploads_fold_under_a_mixture_model_only_when_it_is_the_one_match() {
+        let mk = |id: &str, name: &str, repo: &str| {
+            let mut m = simple_model(repo, Vec::new(), Source::Community, None);
+            m.id = id.into();
+            m.name = name.into();
+            m
+        };
+        let official = |id: &str, name: &str| {
+            let mut m = mk(id, name, &format!("basalt/{id}-Basalt"));
+            m.source = Source::BasaltOfficial;
+            m
+        };
+        let known = vec![
+            official("Qwen4-35B-A3B", "Qwen4 (35B)"),
+            official("Qwen3.8-27B", "Qwen3.8 (27B)"),
+            official("Qwen3.8-Flash-Next", "Qwen3.8 Flash-Next"),
+            official("Gemma-4-12B", "Gemma 4 (12B)"),
+            official("Gemma-4-26B-A4B", "Gemma 4 26B A4B"),
+            official("Gemma-4-31B", "Gemma 4 (31B)"),
+        ];
+        let mut community = vec![
+            mk("ncls-p/Qwen4-35B-NVIDIA-NVFP4", "Qwen4 35B NVIDIA NVFP4", "ncls-p/Qwen4-35B-NVIDIA-NVFP4"),
+            mk("a/Q", "Qwen4 32B Thing", "a/Q"),
+            mk("b/Q", "Qwen3.8 27B Heretic", "b/Q"),
+            mk("c/Q", "Qwen3.8 Flash Next 27B", "c/Q"),
+            mk("d/G", "Gemma 4 12B uncensored", "d/G"),
+            mk("e/G", "Gemma 4 26B tuned", "e/G"),
+            mk("f/G", "Gemma 4 31B tuned", "f/G"),
+            mk("g/Q", "Qwen4 350B", "g/Q"),
+        ];
+        assign_families(&known, &mut community, &HashMap::new());
+        let fam: Vec<Option<&str>> = community.iter().map(|m| m.family.as_deref()).collect();
+        assert_eq!(fam[0], Some("Qwen4-35B-A3B"));
+        assert_eq!(fam[1], None, "another size does not match");
+        assert_eq!(fam[2], Some("Qwen3.8-27B"));
+        assert_eq!(fam[3], Some("Qwen3.8-Flash-Next"));
+        assert_eq!(fam[4], Some("Gemma-4-12B"));
+        assert_eq!(fam[5], Some("Gemma-4-26B-A4B"), "a mixture model named with its active size is still its own match");
+        assert_eq!(fam[6], Some("Gemma-4-31B"));
+        assert_eq!(fam[7], None, "35 is not 350");
+        // Two models with the same short name: no guess.
+        let twin = vec![official("Qwen4-35B-A3B", "Qwen4 (35B)"), official("qwen4-35b-a4b", "Qwen4 35B (a4b)")];
+        let mut one = vec![mk("x/Qwen4-35B-Z", "Qwen4 35B Z", "x/Qwen4-35B-Z")];
+        assign_families(&twin, &mut one, &HashMap::new());
+        assert_eq!(one[0].family, None);
+        assert_eq!(moe_prefix("Qwen4-35B-A3B"), Some(("qwen435b".into(), "35b".into())));
+        assert_eq!(moe_prefix("Gemma-4-12B"), None);
     }
 
     #[test]

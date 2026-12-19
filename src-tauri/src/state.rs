@@ -15,6 +15,9 @@ pub struct AppState {
     pub devices_paired: AtomicBool,
     /// Onyx Studio was started by the operating system (`--hidden`).
     pub started_by_os: bool,
+    /// This copy holds the host lock for its data folder (no server-mode copy runs the AI for it): only then may it
+    /// end a Basalt left over from an earlier run.
+    pub is_host: bool,
 }
 
 /// Held for the whole run when this program is the host for the data folder (see `onyx_core::servermode`).

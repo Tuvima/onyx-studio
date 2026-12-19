@@ -1,24 +1,24 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, ChevronDown, Cpu, ExternalLink, HardDrive, MemoryStick, MoreHorizontal, Pause } from "lucide-react";
+import { ArrowLeft, ChevronDown, ExternalLink, MoreHorizontal, Pause } from "lucide-react";
 import { getHfDetails, getPackFits, isMobile } from "../../lib/api";
-import type { DownloadItem, DriveInfo, FitBadge, HardwareReport, ModelUpdate, PackFit } from "../../lib/api";
-import { Badge, Button, Menu, Progress, SafeMarkdown, cx, downloadDetails, formatBytes, useLinkPrompt } from "../../components";
-import { AbilityChip } from "./AbilityChip";
-import { FIT_LABELS, SOURCE_LABELS, chipAbilities } from "./modelRows";
+import type { DownloadItem, FitBadge, ModelUpdate, PackFit } from "../../lib/api";
+import { Button, Menu, Progress, SafeMarkdown, cx, downloadDetails, formatBytes, useLinkPrompt } from "../../components";
+import { ABILITY_LABELS, SOURCE_LABELS, chipAbilities } from "./modelRows";
 import type { ModelRow } from "./modelRows";
+import { Monogram, agoText } from "./ModelsList";
 import { COMMUNITY_LABEL } from "./HfSearch";
 
 const HF = "https://huggingface.co";
 
-/** Fit dots for the version list: colour plus a sentence, never colour alone. */
-const DOT: Record<FitBadge, { colour: string; words: string }> = {
+/** One plain sentence per fit, with a dot (colour plus words, never colour alone). */
+export const FIT_LINE: Record<FitBadge, { colour: string; words: string }> = {
   "fits-gpu": { colour: "bg-ok", words: "Fits on your graphics card" },
-  "ram-help": { colour: "bg-ember-300", words: "Runs with RAM help (slower)" },
+  "ram-help": { colour: "bg-ember-300", words: "Uses your graphics card and RAM" },
   "wont-run": { colour: "bg-error", words: "Too big for this PC" },
 };
 
-/** "48,213" for counts, "48.2K" would hide detail, so keep the full number. */
+/** "48,213" for counts: the full number, nothing hidden. */
 function count(n: number | null | undefined): string {
   return n == null ? "–" : n.toLocaleString("en-US");
 }
@@ -29,94 +29,87 @@ export function parameterText(n: number | null | undefined): string | null {
   return n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e11 ? 0 : 1).replace(/\.0$/, "")}B parameters` : `${Math.round(n / 1e6)}M parameters`;
 }
 
-/** The version list: one row per pack with its fit dot, size and a Recommended tag, and a key underneath. */
-export function VersionPicker({ packs, fits, value, onChange }: { packs: { file: string; quant: string; totalSize: number }[]; fits: PackFit[] | undefined; value: string; onChange: (file: string) => void }) {
-  return (
-    <div className="flex flex-col gap-2">
-      <div role="radiogroup" aria-label="Version" className="flex flex-col gap-1.5">
-        {packs.map((p) => {
-          const f = fits?.find((x) => x.file === p.file);
-          const dot = f ? DOT[f.fit.badge] : null;
-          const on = p.file === value;
-          return (
-            <button
-              key={p.file}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              aria-label={`${p.quant}, ${formatBytes(p.totalSize)}${dot ? `, ${dot.words}` : ""}${f?.recommended ? ", recommended" : ""}`}
-              onClick={() => onChange(p.file)}
-              className={cx("flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border px-3 text-left text-stone-50", on ? "border-ember-500 bg-stone-850" : "border-stone-700 bg-transparent hover:bg-stone-850")}
-            >
-              <span aria-hidden="true" data-testid={`dot-${p.quant}`} data-fit={f?.fit.badge ?? "checking"} className={cx("size-3 shrink-0 rounded-full", dot ? dot.colour : "animate-pulse bg-stone-600")} />
-              <span className="font-semibold">{p.quant}</span>
-              <span className="text-[13px] text-text-secondary">{formatBytes(p.totalSize)}</span>
-              {f?.recommended ? <Badge tone="ember" className="ml-auto">Recommended</Badge> : null}
-            </button>
-          );
-        })}
-      </div>
-      <ul aria-label="Key" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-text-secondary">
-        {(Object.keys(DOT) as FitBadge[]).map((k) => (
-          <li key={k} className="inline-flex items-center gap-1.5">
-            <span aria-hidden="true" className={cx("inline-block size-2.5 rounded-full", DOT[k].colour)} />
-            {DOT[k].words}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-const FIT_TONE = { "fits-gpu": "ok", "ram-help": "warn", "wont-run": "error" } as const;
-
-/** A letter tile from the maker's initial (no logos). */
-export function Monogram({ name, big, best }: { name: string; big?: boolean; best?: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cx(
-        "flex shrink-0 items-center justify-center rounded-xl bg-stone-800 font-semibold text-stone-50",
-        big ? "size-14 text-2xl" : "size-10 text-base",
-        best && "ring-1 ring-ember-500",
-      )}
-    >
-      {(name.trim()[0] ?? "?").toUpperCase()}
-    </span>
-  );
-}
-
 /** "35B" from a name such as "Qwen4 (35B)" or an id such as "Qwen4-35B-A3B". */
 export function parametersOf(row: ModelRow): string | null {
   const m = /(\d+(?:\.\d+)?)\s*B\b/i.exec(`${row.name} ${row.id}`);
   return m ? `${m[1]}B parameters` : null;
 }
 
-function PcChips({ report, drive }: { report: HardwareReport | undefined; drive: DriveInfo | undefined }) {
-  const gpu = report?.gpus[0];
-  const gb = (b: number) => `${Math.round(b / 1024 ** 3)} GB`;
-  const chips = [
-    gpu ? { Icon: Cpu, text: `${gpu.name.replace(/^NVIDIA (GeForce )?/, "")} · ${Math.round(gpu.vramMib / 1024)} GB` } : null,
-    report ? { Icon: MemoryStick, text: `RAM ${gb(report.ram.totalBytes)} · ${gb(report.ram.availableBytes)} free` } : null,
-    drive ? { Icon: HardDrive, text: `Models drive · ${formatBytes(drive.freeBytes)} free` } : null,
-  ].filter((c): c is NonNullable<typeof c> => c !== null);
-  if (chips.length === 0) return null;
+/** The version box's drop-down: the recommended file first and preselected, each with its size. */
+export function VersionPicker({ packs, fits, value, onChange }: { packs: { file: string; quant: string; totalSize: number }[]; fits: PackFit[] | undefined; value: string; onChange: (file: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const cur = packs.find((p) => p.file === value) ?? packs[0];
+  const rec = (file: string) => fits?.find((x) => x.file === file)?.recommended === true;
+  const line = (p: { quant: string; totalSize: number; file: string }) => (
+    <>
+      <span className="rounded-[5px] border border-stone-700 px-1.5 text-[11px] text-text-secondary">{p.quant}</span>
+      <span className="min-w-0 flex-1 truncate">{formatBytes(p.totalSize)}</span>
+      {rec(p.file) ? <span className="rounded-[5px] bg-stone-800 px-[7px] text-[11px] text-stone-200">Recommended</span> : null}
+    </>
+  );
+  if (!cur) return null;
   return (
-    <ul aria-label="This PC" className="m-0 flex list-none flex-wrap gap-2 p-0">
-      {chips.map(({ Icon, text }) => (
-        <li key={text} className="inline-flex items-center gap-1.5 rounded-full border border-stone-800 px-3 py-1 text-xs text-text-secondary">
-          <Icon size={13} aria-hidden="true" />
-          {text}
-        </li>
-      ))}
-    </ul>
+    <div ref={root} className="relative">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`Version: ${cur.quant}, ${formatBytes(cur.totalSize)}${rec(cur.file) ? ", recommended" : ""}`}
+        disabled={packs.length < 2}
+        onClick={() => setOpen(!open)}
+        className="flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-[9px] border border-stone-700 bg-stone-950 px-3 text-left text-xs text-stone-50 disabled:cursor-default"
+      >
+        {line(cur)}
+        {packs.length > 1 ? <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-text-secondary" /> : null}
+      </button>
+      {open ? (
+        <ul role="listbox" aria-label="Version" className="absolute left-0 right-0 top-full z-20 m-0 mt-1 flex list-none flex-col gap-0.5 rounded-xl border border-stone-700 bg-stone-900 p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
+          {packs.map((p) => (
+            <li
+              key={p.file}
+              role="option"
+              aria-selected={p.file === cur.file}
+              tabIndex={0}
+              onClick={() => {
+                onChange(p.file);
+                setOpen(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onChange(p.file);
+                  setOpen(false);
+                }
+              }}
+              className={cx("flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-xs text-stone-50 hover:bg-stone-850", p.file === cur.file && "bg-stone-850")}
+            >
+              {line(p)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
 export interface DetailProps {
   row: ModelRow;
-  report: HardwareReport | undefined;
-  drive: DriveInfo | undefined;
+  /** Where downloads go (shown on a host). */
+  folder?: string;
   /** The pack (file name) chosen in the version select. */
   packFile: string | null;
   onPack: (file: string) => void;
@@ -132,9 +125,10 @@ export interface DetailProps {
   /** P37: the download of this model's newer version, when one is running. */
   updateDownload?: DownloadItem | null;
   onUpdate?: () => void;
-  /** 0.8.3: community versions of this model (changed or repackaged by other people), and how to open one. */
+  /** 0.8.3: community versions of this model (changed or repackaged by other people). */
   versions?: ModelRow[];
-  onSelectVersion?: (id: string) => void;
+  /** Takes the person to this model in the list with its versions open. */
+  onShowVersions?: () => void;
 }
 
 /**
@@ -145,39 +139,6 @@ export function denseNote(r: ModelRow): string | null {
   const known = r.source === "onyx-pick" || r.source === "basalt-official";
   if (!known || r.catalog?.kind !== "dense") return null;
   return "This model has to fit on your graphics card. Your computer's RAM can't help it run, as it can for models like Qwen4, because it uses all of itself for every word.";
-}
-
-/** 0.8.3: the versions folded under a model in the list, most downloaded first, each opening its own page. */
-function VersionsSection({ versions, onSelect }: { versions: ModelRow[]; onSelect: (id: string) => void }) {
-  const [all, setAll] = useState(false);
-  const sorted = [...versions].sort((a, b) => (b.downloads ?? 0) - (a.downloads ?? 0));
-  const shown = all ? sorted : sorted.slice(0, 8);
-  return (
-    <section aria-label="Community versions" className="flex flex-col gap-2">
-      <h3 className="m-0 text-base font-semibold text-stone-50">Community versions ({versions.length})</h3>
-      <p className="m-0 text-[13px] text-text-secondary">
-        Other people's changed or repackaged copies of this model, for example with refusals removed or packed smaller. Onyx Studio can't vouch for them.
-      </p>
-      <ul className="m-0 flex list-none flex-col p-0">
-        {shown.map((v) => (
-          <li key={v.id} className="border-b border-stone-850 last:border-b-0">
-            <button type="button" onClick={() => onSelect(v.id)} className="flex min-h-11 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-1 text-left text-inherit hover:bg-stone-900">
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[13px] font-semibold text-stone-50">{v.name}</span>
-                <span className="truncate text-xs text-text-secondary">{v.maker}</span>
-              </span>
-              <span className="shrink-0 text-xs tabular-nums text-stone-200">{v.bytes > 0 ? formatBytes(v.bytes) : "–"}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      {sorted.length > 8 ? (
-        <Button variant="ghost" className="self-start" onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : `Show all ${sorted.length}`}
-        </Button>
-      ) : null}
-    </section>
-  );
 }
 
 /** P37: "A new version of this model is out · Update", and what the update is doing. */
@@ -213,9 +174,10 @@ export function UpdateNotice({ name, update, download, busy, onUpdate }: { name:
   );
 }
 
-/** The right-hand pane: this PC, the model, the download card, what it can do, technical details. */
-export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate, versions = [], onSelectVersion }: DetailProps) {
-  const [tech, setTech] = useState(false);
+
+/** The right-hand pane: the model, one Version box with the action, its details, then the model card as written. */
+export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate, versions = [], onShowVersions }: DetailProps) {
+  const [why, setWhy] = useState(false);
   const { openLink, dialog: linkDialog } = useLinkPrompt();
   const repo = r.catalog?.repo ?? "";
   // Neither query holds up the page: the version list and the facts fill in when they arrive.
@@ -224,17 +186,20 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
   const info = hf.data?.info ?? null;
   const packs = r.catalog?.packs ?? [];
   const pack = packs.find((p) => p.file === packFile) ?? packs[0];
-  const params = parameterText(info?.parameters) ?? parametersOf(r);
-  const task = info?.task ?? r.catalog?.task ?? null;
-  const baseModel = info?.baseModel ?? r.catalog?.baseModel ?? null;
+  const packFit = packFits.data?.find((f) => f.file === pack?.file)?.fit;
+  const fit = packFit ?? (r.fit ? { badge: r.fit, why: r.fitWhy } : null);
+  const params = parameterText(info?.parameters)?.replace(" parameters", "") ?? parametersOf(r)?.replace(" parameters", "") ?? null;
   const chips = chipAbilities(r.abilities, info?.abilities);
   const downloading = r.state === "downloading" || r.state === "paused";
   const dl = r.download;
+  const downloads = info?.downloads ?? r.downloads;
+  const updatedAt = info?.lastModified ?? r.updated;
   // A community file with no published checksum can't be verified, so it isn't offered.
   const noChecksum = r.source === "community" && !!pack && pack.parts.some((f) => !f.sha256);
+  const installed = r.local ? packs.find((p) => p.file === r.local?.file) : undefined;
 
   return (
-    <article aria-label={r.name} className="flex min-w-0 flex-col gap-5 p-5 md:p-7">
+    <article aria-label={r.name} className="flex min-w-0 flex-col gap-[18px] p-5 md:px-7 md:py-[22px]">
       {linkDialog}
       {onBack ? (
         <div className="min-[900px]:hidden">
@@ -243,93 +208,82 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
           </Button>
         </div>
       ) : null}
-      <PcChips report={report} drive={drive} />
 
-      <header className="flex items-center gap-4">
+      <header className="flex flex-wrap items-center gap-4">
         <Monogram name={r.maker || r.name} big best={r.best} />
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <span className="flex flex-wrap items-center gap-2">
-            <h2 className="m-0 text-2xl font-semibold text-stone-50">{r.name}</h2>
-            {r.best ? <Badge tone="ember">Best fit for this PC</Badge> : null}
-          </span>
-          <span className="text-[13px] text-text-secondary">{[r.maker, params].filter(Boolean).join(" · ")}</span>
+        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-[3px]">
+          <h2 className="m-0 text-[22px] font-bold leading-tight text-stone-50">{r.name}</h2>
+          <span className="break-all text-xs text-text-secondary">{[r.maker, repo].filter(Boolean).join(" · ")}</span>
         </div>
+        {repo ? (
+          <Button variant="ghost" size="sm" onClick={() => openLink(`${HF}/${repo}`)} leading={<ExternalLink size={14} aria-hidden="true" />}>
+            Open on Hugging Face
+          </Button>
+        ) : null}
       </header>
 
-      {task || chips.length > 0 || baseModel ? (
-        <ul aria-label="Tags" className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0">
-          {task ? (
-            <li>
-              <span className="inline-block rounded-full border border-stone-700 px-2.5 py-0.5 text-xs text-stone-50">{task}</span>
-            </li>
-          ) : null}
-          {chips.map((a) => (
-            <AbilityChip key={a} ability={a} />
-          ))}
-          {baseModel ? (
-            <li>
-              <button type="button" onClick={() => openLink(`${HF}/${baseModel}`)} className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border-0 bg-transparent p-0 px-1 text-xs text-text-secondary hover:text-stone-50">
-                Base <span className="text-ember-400">{baseModel}</span>
-              </button>
-            </li>
-          ) : null}
-        </ul>
-      ) : null}
-
-      {info ? (
-        <dl aria-label="Hugging Face facts" className="m-0 flex flex-wrap gap-x-5 gap-y-1 text-[13px]">
-          {[
-            ["Downloads", count(info.downloads)],
-            ["Likes", count(info.likes)],
-            ["Updated", info.lastModified ? new Date(info.lastModified).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "–"],
-            ["Licence", info.license ?? "Not stated"],
-            ["Size", parameterText(info.parameters) ?? "Not stated"],
-            ["Base model", info.baseModel ?? "Not stated"],
-          ].map(([k, v]) => (
-            <div key={k} className="flex gap-1.5">
-              <dt className="text-text-secondary">{k}</dt>
-              <dd className="m-0 text-stone-50">{v}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-
-      {r.catalog?.description ? <p className="m-0 leading-relaxed text-stone-200">{r.catalog.description}</p> : null}
+      <ul aria-label="Facts" className="m-0 flex list-none flex-wrap gap-2 p-0 text-xs text-stone-200">
+        {downloads != null ? <li className="rounded-lg border border-stone-700 px-2.5 py-1">{count(downloads)} downloads</li> : null}
+        {info?.likes != null ? <li className="rounded-lg border border-stone-700 px-2.5 py-1">{count(info.likes)} likes</li> : null}
+        <li className={cx("rounded-lg border border-stone-700 px-2.5 py-1", r.source !== "community" && "text-ember-300")}>{SOURCE_LABELS[r.source]}</li>
+        {updatedAt && agoText(updatedAt) !== "–" ? <li className="px-1 py-1 text-text-secondary">Updated {agoText(updatedAt)}</li> : null}
+      </ul>
 
       {r.update ? <UpdateNotice name={r.name} update={r.update} download={updateDownload} busy={busy} onUpdate={onUpdate} /> : null}
 
-      {r.source === "community" ? (
-        <section aria-label="Community upload" className="flex flex-col gap-1.5 rounded-xl border border-stone-700 bg-stone-900 p-4">
-          <span className="flex flex-wrap items-center gap-2">
-            <Badge tone="warn">Community</Badge>
-            <span className="font-semibold text-stone-50">{COMMUNITY_LABEL}</span>
-          </span>
-          <span className="text-[13px] text-text-secondary">Uploaded by {r.maker}. Onyx Studio can&apos;t tell you what this model does or whether its maker can be trusted.</span>
-          {pack ? (
-            noChecksum ? (
-              <span role="status" className="text-[13px] text-error">Hugging Face doesn&apos;t list a checksum for this file, so Onyx Studio can&apos;t check it and won&apos;t download it.</span>
-            ) : (
-              <span className="text-[13px] text-text-secondary">Downloads are still checked: Onyx Studio verifies each file&apos;s size and the SHA-256 checksum Hugging Face lists for it.</span>
-            )
-          ) : null}
-        </section>
-      ) : null}
+      <section aria-label="Download" className="flex flex-col gap-3 rounded-xl border border-stone-700 bg-stone-900 p-3.5">
+        <div className="flex items-center gap-2">
+          <h3 className="m-0 text-sm font-semibold text-stone-50">Version</h3>
+          <span className="flex-1" />
+          {folder && !isMobile() ? <span className="min-w-0 truncate text-xs text-text-secondary">to {folder}</span> : null}
+        </div>
 
-      <section aria-label="Download" className="flex flex-col gap-3.5 rounded-xl border border-stone-850 bg-stone-900 p-4">
         {r.catalog && packs.length > 0 && !r.local && !downloading ? (
           <VersionPicker packs={packs} fits={packFits.data} value={pack?.file ?? ""} onChange={onPack} />
+        ) : r.local ? (
+          <div className="flex min-h-10 items-center gap-2.5 rounded-[9px] border border-stone-700 bg-stone-950 px-3 text-xs text-stone-50">
+            {installed ? <span className="rounded-[5px] border border-stone-700 px-1.5 text-[11px] text-text-secondary">{installed.quant}</span> : null}
+            <span className="min-w-0 flex-1 truncate">{r.name} · {formatBytes(r.local.size)}</span>
+          </div>
+        ) : pack ? (
+          <div className="flex min-h-10 items-center gap-2.5 rounded-[9px] border border-stone-700 bg-stone-950 px-3 text-xs text-stone-50">
+            <span className="rounded-[5px] border border-stone-700 px-1.5 text-[11px] text-text-secondary">{pack.quant}</span>
+            <span>{formatBytes(pack.totalSize)}</span>
+          </div>
         ) : null}
 
-        {r.fit ? (
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Badge tone={FIT_TONE[r.fit]} icon={r.fit === "wont-run" ? <span aria-hidden="true">✕</span> : <Check size={12} aria-hidden="true" />}>
-              {FIT_LABELS[r.fit]}
-            </Badge>
-            {r.fitWhy ? <span className="min-w-[220px] flex-1 basis-[220px] text-[13px] text-text-secondary">{r.fitWhy}</span> : null}
-            {denseNote(r) ? <p className="m-0 basis-full text-[13px] text-text-secondary">{denseNote(r)}</p> : null}
+        {r.source === "community" ? (
+          <div aria-label="Community upload" role="group" className="flex flex-col gap-1 text-xs text-text-secondary">
+            <span className="font-semibold text-stone-50">{COMMUNITY_LABEL}</span>
+            <span>Uploaded by {r.maker}. Onyx Studio can&apos;t tell you what this model does or whether its maker can be trusted.</span>
+            {pack ? (
+              noChecksum ? (
+                <span role="status" className="text-error">Hugging Face doesn&apos;t list a checksum for this file, so Onyx Studio can&apos;t check it and won&apos;t download it.</span>
+              ) : (
+                <span>Downloads are still checked: Onyx Studio verifies each file&apos;s size and the SHA-256 checksum Hugging Face lists for it.</span>
+              )
+            ) : null}
+          </div>
+        ) : null}
+
+        {fit ? (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-stone-850 px-[9px] py-[3px] text-xs text-stone-50">
+                <span aria-hidden="true" className={cx("size-[7px] rounded-full", FIT_LINE[fit.badge].colour)} />
+                {FIT_LINE[fit.badge].words}
+              </span>
+              {fit.why ? (
+                <button type="button" aria-expanded={why} onClick={() => setWhy(!why)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-text-secondary hover:text-stone-50">
+                  {why ? "Hide details" : "Show details"}
+                </button>
+              ) : null}
+            </div>
+            {why && fit.why ? <p className="m-0 text-xs text-text-secondary">{fit.why}</p> : null}
+            {denseNote(r) ? <p className="m-0 text-xs text-text-secondary">{denseNote(r)}</p> : null}
           </div>
         ) : (
-          <span className="text-[13px] text-text-secondary">Checking how it runs on this PC…</span>
+          <span className="text-xs text-text-secondary">Checking how it runs on this PC…</span>
         )}
 
         {downloading && dl ? (
@@ -363,52 +317,74 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
           </div>
         ) : r.local ? (
           <div className="flex flex-wrap items-center gap-2.5">
-            <Button variant="primary" size="lg" disabled={busy} aria-label={`Start chat with ${r.name}`} onClick={onStartChat}>
-              {r.state === "loaded" ? "Open chat" : "Start chat"}
-            </Button>
-            <span className="text-[13px] text-text-secondary">{formatBytes(r.local.size)} on this PC</span>
+            <span className="text-xs text-text-secondary">{isMobile() ? "On host" : "On this PC already"}</span>
+            <span className="flex-1" />
             {/* Folders and deleting belong to the PC that holds the models, not to a phone. */}
             {isMobile() ? null : (
               <Menu
                 label={<MoreHorizontal size={18} aria-hidden="true" />}
                 ariaLabel={`More for ${r.name}`}
                 align="right"
-                triggerClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-stone-700 bg-transparent text-stone-200 hover:bg-stone-850"
+                triggerClassName="inline-flex h-9 w-9 items-center justify-center !px-0 rounded-lg [border-width:1px] border-stone-700 bg-transparent text-stone-200 hover:bg-stone-850"
                 items={[
                   { id: "folder", label: "Open folder", onSelect: onOpenFolder },
                   { id: "delete", label: "Delete", danger: true, onSelect: onDelete },
                 ]}
-                className="ml-auto"
               />
             )}
+            <Button variant="primary" disabled={busy} aria-label={`Start chat with ${r.name}`} onClick={onStartChat}>
+              {r.state === "loaded" ? "Open chat" : "Start a chat"}
+            </Button>
           </div>
         ) : (
-          <div>
-            <Button variant="primary" size="lg" disabled={busy || !pack || noChecksum} aria-label={`Download ${r.name}`} onClick={onDownload}>
+          <div className="flex justify-end">
+            <Button variant="primary" disabled={busy || !pack || noChecksum} aria-label={`Download ${r.name}`} onClick={onDownload}>
               {pack ? `Download ${formatBytes(pack.totalSize)}` : "Download"}
             </Button>
           </div>
         )}
       </section>
 
-      {versions.length > 0 && onSelectVersion ? <VersionsSection versions={versions} onSelect={onSelectVersion} /> : null}
+      <section aria-label="Details" className="flex flex-col gap-2.5">
+        <h3 className="m-0 text-sm font-semibold text-stone-50">Details</h3>
+        {r.catalog?.description ? <p className="m-0 leading-relaxed text-stone-200">{r.catalog.description}</p> : null}
+        <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-xs min-[640px]:grid-cols-[auto_1fr_auto_1fr]">
+          {params ? (
+            <>
+              <dt className="text-text-secondary">Parameters</dt>
+              <dd className="m-0 text-stone-200">{params}</dd>
+            </>
+          ) : null}
+          <dt className="text-text-secondary">Licence</dt>
+          <dd className="m-0 text-stone-200">{info?.license ?? "–"}</dd>
+          {r.catalog ? (
+            <>
+              <dt className="text-text-secondary">Longest chat</dt>
+              <dd className="m-0 text-stone-200">{r.catalog.maxContext.toLocaleString("en-US")} tokens</dd>
+            </>
+          ) : null}
+          {chips.length > 0 ? (
+            <>
+              <dt className="text-text-secondary">Can do</dt>
+              <dd className="m-0 text-stone-200">{chips.map((a) => ABILITY_LABELS[a]).join(", ")}</dd>
+            </>
+          ) : null}
+        </dl>
+        {versions.length > 0 && onShowVersions ? (
+          <button type="button" onClick={onShowVersions} className="cursor-pointer self-start border-0 bg-transparent p-0 text-xs text-ember-400 hover:text-ember-300">
+            {versions.length} community {versions.length === 1 ? "version" : "versions"} of this model ›
+          </button>
+        ) : null}
+      </section>
 
       {repo ? (
-        <section aria-label="Model card section" className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="m-0 text-base font-semibold text-stone-50">Model card</h3>
-            <Button variant="ghost" size="sm" onClick={() => openLink(`${HF}/${repo}`)} leading={<ExternalLink size={14} aria-hidden="true" />}>
-              Open on Hugging Face
-            </Button>
-          </div>
-          <button type="button" onClick={() => openLink(`${HF}/${repo}`)} className="inline-flex min-h-9 cursor-pointer items-center self-start border-0 bg-transparent p-0 text-[13px] text-ember-400 hover:text-ember-300">
-            {repo}
-          </button>
+        <section aria-label="Model card section" className="flex flex-col gap-2.5">
+          <h3 className="m-0 text-sm font-semibold text-stone-50">Model card</h3>
           {hf.isLoading ? <span className="text-[13px] text-text-secondary">Loading the latest from Hugging Face…</span> : null}
           {hf.isError ? <span className="text-[13px] text-text-secondary">Hugging Face details aren&apos;t available right now (are you offline?). The summary above comes from the model list.</span> : null}
           {hf.data?.stale ? <span className="text-[13px] text-text-secondary">Showing details saved earlier, because Hugging Face can&apos;t be reached.</span> : null}
           {hf.data?.card ? (
-            <div aria-label="Model card" className="overflow-x-auto rounded-xl border border-stone-850 bg-stone-900 p-4 text-[13px]">
+            <div aria-label="Model card" className="overflow-x-auto rounded-xl border border-stone-850 p-4 text-[13px]">
               <SafeMarkdown text={hf.data.card} base={`${HF}/${repo}/resolve/main/`} onLink={openLink} />
             </div>
           ) : hf.data && !hf.isError ? (
@@ -416,48 +392,6 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
           ) : null}
         </section>
       ) : null}
-
-      <section aria-label="Technical details" className="flex flex-col gap-2">
-        <button
-          type="button"
-          aria-expanded={tech}
-          onClick={() => setTech(!tech)}
-          className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 self-start border-0 bg-transparent p-0 text-text-secondary hover:text-stone-50"
-        >
-          <ChevronDown size={14} aria-hidden="true" className={cx("transition-transform", !tech && "-rotate-90")} />
-          Technical details
-        </button>
-        {tech ? (
-          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-            <dt className="text-text-secondary">Source</dt>
-            <dd className="m-0 text-stone-50">{SOURCE_LABELS[r.source]}</dd>
-            {r.catalog ? (
-              <>
-                <dt className="text-text-secondary">Repository</dt>
-                <dd className="m-0 break-all text-stone-50">{r.catalog.repo}</dd>
-                <dt className="text-text-secondary">Kind</dt>
-                <dd className="m-0 text-stone-50">{r.catalog.kind === "moe" ? "Mixture of experts" : "Dense"}</dd>
-                <dt className="text-text-secondary">Longest conversation</dt>
-                <dd className="m-0 text-stone-50">{r.catalog.maxContext.toLocaleString("en-US")} tokens</dd>
-              </>
-            ) : null}
-            {pack ? (
-              <>
-                <dt className="text-text-secondary">Version</dt>
-                <dd className="m-0 text-stone-50">
-                  {pack.quant} · {pack.parts.length} {pack.parts.length === 1 ? "file" : "files"}
-                </dd>
-              </>
-            ) : null}
-            {r.local ? (
-              <>
-                <dt className="text-text-secondary">On this PC</dt>
-                <dd className="m-0 break-all text-stone-50">{r.local.path}</dd>
-              </>
-            ) : null}
-          </dl>
-        ) : null}
-      </section>
     </article>
   );
 }

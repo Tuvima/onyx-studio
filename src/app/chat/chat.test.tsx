@@ -28,11 +28,11 @@ describe("chat screen (browser preview API)", () => {
     expect(screen.getByRole("menuitem", { name: "Deep" })).toBeTruthy();
   });
 
-  it("chooses the model inside the message box: below on a new chat, with search, load settings and more models", async () => {
+  it("chooses the model inside the message box: above the box so it stays on screen, with search, load settings and more models", async () => {
     renderWithProviders(<App />, "/chat");
     await userEvent.click(await screen.findByRole("button", { name: /Change model/ }));
     const panel = await screen.findByRole("dialog", { name: "Choose a model" });
-    expect(panel.className).toContain("top-[calc(100%+8px)]");
+    expect(panel.className).toContain("bottom-[calc(100%+8px)]");
     expect(within(panel).getByRole("searchbox", { name: "Search your models" })).toBeTruthy();
     expect(within(panel).getByRole("listbox", { name: "Models on this PC" })).toBeTruthy();
     expect(within(panel).getByRole("link", { name: /Get more models/ }).getAttribute("href")).toBe("/models");

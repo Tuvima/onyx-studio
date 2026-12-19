@@ -837,6 +837,7 @@ pub(crate) async fn start_server_impl(
         None
     };
     let params = StartParams {
+        replace_leftovers: state.is_host,
         locations: &loc,
         model,
         hardware: &hw,

@@ -21,8 +21,38 @@ describe("Settings navigation", () => {
 
   it("switches tabs with the sub-navigation", async () => {
     renderWithProviders(<SettingsPage />, "/settings");
-    await userEvent.click(await screen.findByRole("link", { name: "This computer" }));
+    await userEvent.click(await screen.findByRole("link", { name: "Engine and folders" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Engine and folders" })).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "Where things are kept" })).toBeTruthy();
+  });
+
+  it("lists the sections down the left in three groups, with smaller rows", async () => {
+    renderWithProviders(<SettingsPage />, "/settings");
+    const nav = within(await screen.findByRole("navigation", { name: "Settings sections" }));
+    const group = (name: string) => within(nav.getByRole("group", { name })).getAllByRole("link").map((l) => l.textContent);
+    expect(group("This app")).toEqual(["General", "Instructions", "Tools", "Connect an app"]);
+    expect(group("Models")).toEqual(["Where models come from", "When it runs", "Cloud models"]);
+    expect(group("This computer")).toEqual(["Devices", "Engine and folders"]);
+    expect(nav.getByRole("link", { name: "General" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("every page has its own heading and one-line description, General included", async () => {
+    renderWithProviders(<SettingsPage />, "/settings");
+    expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+    expect(screen.getByText("How your AI runs on this PC, and app updates.")).toBeTruthy();
+    for (const [id, name] of [["instructions", "Instructions"], ["sources", "Where models come from"], ["power", "When it runs"], ["devices", "Devices"]]) {
+      const view = renderWithProviders(<SettingsPage />, `/settings?tab=${id}`);
+      expect(await within(view.container).findByRole("heading", { level: 1, name })).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("on a narrow screen the sections are a list you tap into, with a way back", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=cloud");
+    const back = await screen.findByRole("link", { name: "Settings" });
+    expect(back.getAttribute("href")).toBe("/settings");
+    await userEvent.click(back);
+    expect(await screen.findByRole("heading", { level: 2, name: "Settings" })).toBeTruthy();
   });
 });
 
@@ -32,6 +62,16 @@ describe("General: guard rail", () => {
     expect(await screen.findByText("Conversation length")).toBeTruthy();
     expect(await screen.findByText("Will start, with RAM help")).toBeTruthy();
     expect(screen.getByRole("radio", { name: "Long" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("puts the check in one compact row inside the card with small Use recommended and Save buttons", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    const row = within(await screen.findByLabelText("Memory check"));
+    expect(row.getByText("Will start, with RAM help")).toBeTruthy();
+    expect(row.getByRole("button", { name: "Use recommended settings" }).textContent).toBe("Use recommended");
+    expect(row.getByRole("button", { name: "Save settings" }).textContent).toBe("Save");
+    expect(row.getByRole("button", { name: "Show details" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Settings view" })).toBeTruthy();
   });
 
   it("shows the cautious picks and the reason when little memory is free, until the person chooses by hand", async () => {

@@ -44,6 +44,8 @@ export function useModelDirectory() {
       if (!ref || ref.provider === "local") {
         const key = ref?.model ?? "";
         const alias = key || server.data?.model || "";
+        // Nothing running and no model named: the only model on this PC is the one that will run.
+        const only = !alias && (local.data ?? []).length === 1 ? (local.data ?? [])[0] : undefined;
         const lower = alias.toLowerCase();
         const byId = key ? findModel(catalogModels, key) : undefined;
         const file = (local.data ?? []).find((m) => m.id === key || m.file === key || (!!m.catalogId && (m.catalogId === key || m.catalogId === byId?.id)));
@@ -51,8 +53,9 @@ export function useModelDirectory() {
         const entry =
           byId ??
           (file?.catalogId ? findModel(catalogModels, file.catalogId) : undefined) ??
+          (only?.catalogId ? findModel(catalogModels, only.catalogId) : undefined) ??
           catalogModels.find((m) => lower !== "" && shortId(m.id).toLowerCase().startsWith(lower));
-        return { name: entry?.name ?? (alias || "Your AI"), where: "On this PC", cloud: false };
+        return { name: entry?.name ?? (alias || only?.name || only?.file.replace(/\.basalt$/i, "") || "Choose a model"), where: "On this PC", cloud: false };
       }
       const found = cloudModels.find((m) => m.provider === ref.provider && m.id === ref.model);
       return { name: found?.name ?? ref.model, where: providerName(ref.provider, connections), cloud: true };

@@ -3,7 +3,7 @@ import { referenceCatalog, referenceFits } from "../../lib/api";
 import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
 import { buildRows, groupFamilies } from "./modelRows";
 import type { ModelRow } from "./modelRows";
-import { DEFAULT_FILTERS, DEFAULT_WIDTHS, SPLIT_DEFAULT, activePills, clampCol, clampSplit, nextSort, passesFilters, removePill, sanitizeView, sortBest, sortBy, useModelsView } from "./modelFilters";
+import { DEFAULT_FILTERS, SORT_OPTIONS, activePills, nextSort, passesFilters, removePill, sanitizeView, sortBest, sortBy, sortChoice, sortFromChoice, useModelsView } from "./modelFilters";
 import type { Filters } from "./modelFilters";
 
 const allOn: Sources = { onyxPicks: true, basaltOfficial: true, community: true, addedByMe: true };
@@ -122,38 +122,34 @@ describe("filters, search and sort", () => {
     expect(best.indexOf("Gemma-4-12B")).toBe(1);
   });
 
-  it("saves filters, column widths and the split per device, with limits", () => {
+  it("saves the filters and the sort order per device", () => {
     const v = useModelsView.getState();
-    v.setWidth("name", 10);
-    v.setWidth("size", 200);
-    v.setSplit(5000);
     v.setFilters({ ...DEFAULT_FILTERS, size: "s8" });
     const saved = JSON.parse(localStorage.getItem("onyx.models.view") ?? "{}").state;
-    expect(saved.widths.name).toBe(clampCol("name", 0));
-    expect(saved.widths.size).toBe(200);
-    expect(saved.split).toBe(clampSplit(5000));
     expect(saved.filters.size).toBe("s8");
+    expect(saved.widths).toBeUndefined();
     v.setSort({ col: "downloads", dir: -1 });
     expect(JSON.parse(localStorage.getItem("onyx.models.view") ?? "{}").state.sort).toEqual({ col: "downloads", dir: -1 });
-    useModelsView.getState().resetWidths();
-    expect(useModelsView.getState().widths.size).toBe(DEFAULT_WIDTHS.size);
     useModelsView.getState().setSort(null);
+  });
+
+  it("the sort menu maps to sorts: best is the default order, popularity and dates go newest first", () => {
+    expect(SORT_OPTIONS.map((o) => o.label)).toEqual(["Best for this PC", "Most downloaded", "Recently updated", "Size", "Name"]);
+    expect(sortFromChoice("best")).toBeNull();
+    expect(sortFromChoice("downloads")).toEqual({ col: "downloads", dir: -1 });
+    expect(sortFromChoice("name")).toEqual({ col: "name", dir: 1 });
+    expect(sortChoice(null)).toBe("best");
+    expect(sortChoice({ col: "size", dir: 1 })).toBe("size");
   });
 
   it("a saved view that is broken or from another version falls back field by field", () => {
     const bad = sanitizeView({
       filters: { size: "huge", fit: 3, source: "community", maker: 7, caps: "vision", hideCopies: "yes" },
-      widths: { name: "wide", size: -5, fit: Infinity, tags: 99999 },
+      widths: { name: "wide" },
       split: "740",
       sort: { col: "colour", dir: 2 },
     });
     expect(bad.filters).toEqual({ ...DEFAULT_FILTERS, source: "community" });
-    expect(bad.widths.name).toBe(DEFAULT_WIDTHS.name);
-    expect(bad.widths.size).toBe(clampCol("size", 0));
-    expect(bad.widths.fit).toBe(DEFAULT_WIDTHS.fit);
-    expect(bad.widths.tags).toBe(1200);
-    expect(bad.widths.updated).toBe(DEFAULT_WIDTHS.updated);
-    expect(bad.split).toBe(SPLIT_DEFAULT);
     expect(bad.sort).toBeNull();
     expect(sanitizeView(null).filters).toEqual(DEFAULT_FILTERS);
     expect(sanitizeView({ filters: { caps: ["pictures", "nope", "pictures"] } }).filters.caps).toEqual(["pictures"]);
