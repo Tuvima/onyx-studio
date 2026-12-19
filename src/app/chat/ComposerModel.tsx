@@ -40,7 +40,16 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
   const [settings, setSettings] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const panelId = useId();
-  const sheet = isMobile();
+  // Phones, and any window narrower than 640 px, get the bottom sheet (a popover would run off the screen).
+  const [narrow, setNarrow] = useState(() => typeof window.matchMedia === "function" && window.matchMedia("(max-width: 639px)").matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener?.("change", on);
+    return () => mq.removeEventListener?.("change", on);
+  }, []);
+  const sheet = isMobile() || narrow;
   const directory = useModelDirectory();
   const local = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
   const server = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
@@ -167,16 +176,16 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
         ) : null}
       </div>
       {settings ? <LoadSettings name={current.name} /> : null}
-      <div className="flex items-center gap-1 border-t border-stone-850 p-1.5">
-        <Link to="/models" onClick={() => setOpen(false)} className="inline-flex h-9 items-center gap-2 rounded-lg bg-stone-850 px-2.5 text-[13px] text-stone-50 no-underline hover:bg-stone-800">
+      <div className="flex flex-col gap-0.5 border-t border-stone-850 p-1.5">
+        <Link to="/models" onClick={() => setOpen(false)} className="flex h-9 w-full items-center gap-2 whitespace-nowrap rounded-lg bg-stone-850 px-2.5 text-[13px] text-stone-50 no-underline hover:bg-stone-800">
           <Download size={14} aria-hidden="true" />
           Get more models
         </Link>
-        <Link to="/settings?tab=cloud" onClick={() => setOpen(false)} className="inline-flex h-9 items-center gap-2 rounded-lg px-2.5 text-[13px] text-stone-200 no-underline hover:bg-stone-850">
+        <Link to="/settings?tab=cloud" onClick={() => setOpen(false)} className="flex h-9 w-full items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-[13px] text-stone-200 no-underline hover:bg-stone-850">
           <Cloud size={14} aria-hidden="true" />
           Connect a cloud model
         </Link>
-        <button type="button" aria-expanded={settings} onClick={() => setSettings(!settings)} className={cx("ml-auto inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border-0 px-2.5 text-[13px] text-stone-200", settings ? "bg-stone-850" : "bg-transparent hover:bg-stone-850")}>
+        <button type="button" aria-expanded={settings} onClick={() => setSettings(!settings)} className={cx("flex h-9 w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg border-0 px-2.5 text-[13px] text-stone-200", settings ? "bg-stone-850" : "bg-transparent hover:bg-stone-850")}>
           <SlidersHorizontal size={15} aria-hidden="true" />
           Load settings…
         </button>
@@ -218,7 +227,7 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
           id={panelId}
           role="dialog"
           aria-label="Choose a model"
-          className={cx("absolute left-0 z-30 flex w-[480px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[14px] border border-stone-700 bg-stone-900 shadow-[0_20px_48px_rgba(0,0,0,0.5)]", placement === "above" ? "bottom-[calc(100%+8px)] max-h-[640px]" : "top-[calc(100%+8px)] max-h-[440px]")}
+          className={cx("absolute right-0 z-30 flex w-[480px] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-[14px] border border-stone-700 bg-stone-900 shadow-[0_20px_48px_rgba(0,0,0,0.5)]", placement === "above" ? "bottom-[calc(100%+8px)] max-h-[min(640px,calc(100vh-8rem))]" : "top-[calc(100%+8px)] max-h-[440px]")}
         >
           {search}
           {list}

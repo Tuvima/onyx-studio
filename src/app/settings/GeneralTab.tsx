@@ -7,7 +7,6 @@ import type { ShownError } from "../../components";
 import {
   ADVANCED_ROWS,
   BUILT_IN_PRESETS,
-  GUARD_BORDER,
   GUARD_RAILS,
   GUARD_TEXT,
   addUserPreset,
@@ -27,9 +26,10 @@ import { ReadAloudRow, SpeechModelRow } from "./VoiceAdvanced";
 import { KeepReady } from "./KeepReady";
 import { MemorySplitBar } from "./MemorySplitBar";
 import { MoreSpeed } from "./MoreSpeed";
-import { Choice, Note, SwitchRow, inputClass } from "./ui";
+import { Choice, Note, SettingRow, SwitchRow, inputClass } from "./ui";
 import { UpdatesCard } from "./UpdatesCard";
 
+const GUARD_DOT = { ok: "bg-ok", warn: "bg-ember-300", error: "bg-error" } as const;
 const LENGTHS: { value: ConversationLength; label: string }[] = [
   { value: "standard", label: "Standard" },
   { value: "long", label: "Long" },
@@ -200,16 +200,16 @@ export function GeneralTab() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <p className="m-0 text-text-secondary">Model settings for {modelName} on this PC</p>
-        <div role="group" aria-label="Settings view" className="inline-flex rounded-[10px] border border-stone-850 bg-stone-900 p-1">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="m-0 text-[13px] text-text-secondary">Model settings for {modelName} on this PC</p>
+        <div role="group" aria-label="Settings view" className="inline-flex gap-0.5 rounded-[9px] border border-stone-800 bg-stone-950 p-[3px]">
           {(["simple", "advanced"] as const).map((v) => (
             <button
               key={v}
               type="button"
               aria-pressed={view === v}
               onClick={() => setView(v)}
-              className={cx("min-h-10 cursor-pointer rounded-[7px] border-0 px-[18px] font-semibold", view === v ? "bg-ember-500 text-stone-950" : "bg-transparent text-stone-200")}
+              className={cx("min-h-7 cursor-pointer rounded-[7px] border-0 px-3 text-xs", view === v ? "bg-ember-500 font-semibold text-stone-950" : "bg-transparent text-stone-200 hover:bg-stone-850")}
             >
               {v === "simple" ? "Simple" : "Advanced"}
             </button>
@@ -217,24 +217,16 @@ export function GeneralTab() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-start gap-5">
-        <section className="min-w-0 flex-[999_1_480px] overflow-hidden rounded-xl border border-stone-850 bg-stone-900">
+      <div className="flex flex-col gap-3">
+        <section aria-label="Model settings" className="min-w-0 overflow-hidden rounded-xl border border-stone-800 bg-stone-900">
           {view === "simple" ? (
-            <div className="flex flex-col gap-6 p-6">
+            <div className="flex flex-col gap-3 px-4 py-3">
               {advice.data ? (
                 <Note tone="warn">{advice.data.message}</Note>
               ) : null}
-              <div className="flex flex-col gap-2">
-                <span className="font-semibold text-stone-50">Conversation length</span>
-                <span className="text-text-secondary">How much of a chat or document the AI can remember at once.</span>
-                <Choice label="Conversation length" value={shown.conversationLength} options={LENGTHS} onChange={(v) => setSimple({ conversationLength: v })} />
-              </div>
-              <div className="flex flex-col gap-2">
-                <span className="font-semibold text-stone-50">Thinking</span>
-                <span className="text-text-secondary">How hard the model thinks before it answers. Deeper is slower.</span>
-                <Choice label="Thinking" value={shown.thinking} options={THINKING} onChange={(v) => setSimple({ thinking: v })} />
-              </div>
-              <SwitchRow first title="Save memory" description="Stores the conversation more compactly. Helps on tighter PCs." checked={shown.saveMemory} onChange={(v) => setSimple({ saveMemory: v })} />
+              <SettingRow first title="Conversation length" description="How much of a chat or document the AI can remember at once." control={<Choice label="Conversation length" value={shown.conversationLength} options={LENGTHS} onChange={(v) => setSimple({ conversationLength: v })} />} />
+              <SettingRow title="Thinking" description="How hard the model thinks before it answers. Deeper is slower." control={<Choice label="Thinking" value={shown.thinking} options={THINKING} onChange={(v) => setSimple({ thinking: v })} />} />
+              <SwitchRow title="Save memory" description="Stores the conversation more compactly. Helps on tighter PCs." checked={shown.saveMemory} onChange={(v) => setSimple({ saveMemory: v })} />
             </div>
           ) : (
             <div>
@@ -316,47 +308,55 @@ export function GeneralTab() {
               ) : null}
             </div>
           )}
-        </section>
-
-        <aside className="flex min-w-0 flex-[1_1_280px] flex-col gap-3.5">
+          {/* The check, in one compact row: what it found, then the two buttons. */}
           {preview.error ? (
-            <ErrorState message={toShownError(preview.error).message} details={toShownError(preview.error).details} fixLabel="Check again" onFix={() => void preview.refetch()} />
+            <div className="border-t border-stone-850 p-3">
+              <ErrorState message={toShownError(preview.error).message} details={toShownError(preview.error).details} fixLabel="Check again" onFix={() => void preview.refetch()} />
+            </div>
           ) : rail && preview.data ? (
-            <Card className={cx("gap-2.5 border", GUARD_BORDER[rail.tone])} aria-label="Memory check">
-              <span className={cx("text-[13px] font-semibold", GUARD_TEXT[rail.tone])}>Checked against this PC</span>
-              <h2 className="m-0 text-xl font-semibold text-stone-50">{rail.title}</h2>
-              <p className="m-0 leading-relaxed">{preview.data.why}</p>
-              {view === "advanced" && preview.data.split ? <MemorySplitBar split={preview.data.split} /> : null}
-              {Object.keys(preview.data.largestContext).length > 0 ? (
-                <>
-                  <button type="button" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)} className="cursor-pointer self-start border-0 bg-transparent p-0 text-[13px] text-text-secondary underline">
-                    {showDetails ? "Hide details" : "Show details"}
-                  </button>
-                  {showDetails ? (
-                    <ul className="m-0 list-none p-0 text-xs text-text-secondary">
-                      {contextLines(preview.data.largestContext).map((l) => (
-                        <li key={l}>{l}</li>
-                      ))}
-                    </ul>
+            <div aria-label="Memory check" className="flex flex-col gap-2 border-t border-stone-850 px-4 py-3 text-[13px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <span aria-hidden="true" className={cx("size-2 shrink-0 rounded-full", GUARD_DOT[rail.tone])} />
+                <span className="min-w-0 flex-1 basis-60 text-stone-200">
+                  <span className="text-text-secondary">Checked against this PC: </span>
+                  <span className={cx("font-medium", GUARD_TEXT[rail.tone])}>{rail.title}</span>
+                  {Object.keys(preview.data.largestContext).length > 0 || preview.data.why ? (
+                    <>
+                      {" "}
+                      <button type="button" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-text-secondary underline">
+                        {showDetails ? "Hide details" : "Show details"}
+                      </button>
+                    </>
                   ) : null}
-                </>
+                </span>
+                <Button variant="ghost" size="sm" aria-label="Use recommended settings" onClick={() => update(applyPreset(current, BUILT_IN_PRESETS[0]))}>
+                  Use recommended
+                </Button>
+                <Button variant="primary" size="sm" aria-label={save.isPending ? "Saving…" : running ? "Save and restart the model" : "Save settings"} disabled={!dirty || save.isPending || !rail.canSave} onClick={() => save.mutate()}>
+                  {save.isPending ? "Saving…" : running ? "Save and restart" : "Save"}
+                </Button>
+              </div>
+              {showDetails ? (
+                <div className="flex flex-col gap-1 text-xs text-text-secondary">
+                  <p className="m-0 leading-relaxed">{preview.data.why}</p>
+                  <ul className="m-0 list-none p-0">
+                    {contextLines(preview.data.largestContext).map((l) => (
+                      <li key={l}>{l}</li>
+                    ))}
+                  </ul>
+                </div>
               ) : null}
-            </Card>
+              {view === "advanced" && preview.data.split ? <MemorySplitBar split={preview.data.split} /> : null}
+              {!rail.canSave ? <p className="m-0 text-error">Pick a shorter conversation length or turn on Save memory to continue.</p> : null}
+              {justSaved && !dirty ? <p role="status" className="m-0 text-ok">Saved.</p> : null}
+            </div>
           ) : (
-            <Card aria-busy="true">
-              <span className="text-text-secondary">Checking these settings against this PC…</span>
-            </Card>
+            <div aria-busy="true" className="border-t border-stone-850 px-4 py-3 text-[13px] text-text-secondary">
+              Checking these settings against this PC…
+            </div>
           )}
-          {error ? <ErrorState message={error.message} details={error.details} fixLabel="Try again" onFix={() => save.mutate()} /> : null}
-          <Button variant="primary" size="lg" disabled={!dirty || save.isPending || (rail !== null && !rail.canSave)} onClick={() => save.mutate()}>
-            {save.isPending ? "Saving…" : running ? "Save and restart the model" : "Save settings"}
-          </Button>
-          {rail && !rail.canSave ? <p className="m-0 text-[13px] text-error">Pick a shorter conversation length or turn on Save memory to continue.</p> : null}
-          {justSaved && !dirty ? <p role="status" className="m-0 text-[13px] text-ok">Saved.</p> : null}
-          <Button variant="ghost" size="lg" onClick={() => update(applyPreset(current, BUILT_IN_PRESETS[0]))}>
-            Use recommended settings
-          </Button>
-        </aside>
+        </section>
+        {error ? <ErrorState message={error.message} details={error.details} fixLabel="Try again" onFix={() => save.mutate()} /> : null}
       </div>
       <LinksCard />
       <UpdatesCard />

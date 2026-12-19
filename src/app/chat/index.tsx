@@ -588,7 +588,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             value={model}
             onChange={(ref) => void switchModel(ref)}
             disabled={generating}
-            placement={centeredNow ? "below" : "above"}
+            placement="above"
             loading={loadingModel ? { name: loadingModel, percent: server.data?.state === "starting" ? server.data.percent : null } : null}
           />
         }

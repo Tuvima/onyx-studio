@@ -64,6 +64,16 @@ describe("General: guard rail", () => {
     expect(screen.getByRole("radio", { name: "Long" }).getAttribute("aria-checked")).toBe("true");
   });
 
+  it("puts the check in one compact row inside the card with small Use recommended and Save buttons", async () => {
+    renderWithProviders(<SettingsPage />, "/settings?tab=general");
+    const row = within(await screen.findByLabelText("Memory check"));
+    expect(row.getByText("Will start, with RAM help")).toBeTruthy();
+    expect(row.getByRole("button", { name: "Use recommended settings" }).textContent).toBe("Use recommended");
+    expect(row.getByRole("button", { name: "Save settings" }).textContent).toBe("Save");
+    expect(row.getByRole("button", { name: "Show details" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Settings view" })).toBeTruthy();
+  });
+
   it("shows the cautious picks and the reason when little memory is free, until the person chooses by hand", async () => {
     api.setBrowserMemoryAdvice({ freeMib: 2000, applied: true, message: "Only about 2 GB of memory is free right now. So Onyx Studio picked a standard conversation length and Save memory for now." });
     try {
