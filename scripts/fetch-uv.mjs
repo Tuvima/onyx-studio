@@ -39,10 +39,22 @@ const outDir = join(root, "src-tauri", "binaries");
 const outFile = join(outDir, `uv-${triple}${isWindows ? ".exe" : ""}`);
 const work = mkdtempSync(join(tmpdir(), "uv-fetch-"));
 
-async function download(url) {
-  const res = await fetch(url, { redirect: "follow" });
-  if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
-  return Buffer.from(await res.arrayBuffer());
+// GitHub occasionally times out or answers 5xx for a moment; try a few times before giving up.
+// The SHA-256 check below still decides whether the bytes are accepted.
+async function download(url, tries = 4) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, { redirect: "follow" });
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+      if (res.status < 500 && res.status !== 429) throw Object.assign(new Error(`Download failed (${res.status}) for ${url}`), { final: true });
+      throw new Error(`Download failed (${res.status}) for ${url}`);
+    } catch (err) {
+      if (err.final || attempt >= tries) throw err;
+      const wait = 5000 * attempt;
+      console.log(`Download attempt ${attempt} failed (${err.message}); trying again in ${wait / 1000} s`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
 }
 
 // 1. Download the archive.
