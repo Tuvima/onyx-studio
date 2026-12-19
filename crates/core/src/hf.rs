@@ -216,6 +216,16 @@ fn cache_file(app_dir: &Path, repo: &str) -> PathBuf {
         .join(format!("{}.json", repo.replace('/', "__")))
 }
 
+/// Downloads and last change of a repository from the copy the model page saved (never asks the network).
+pub fn cached_stats(app_dir: &Path, repo: &str) -> Option<crate::catalog::RepoStats> {
+    let d: HfDetails = load_json::<Option<HfDetails>>(&cache_file(app_dir, repo)).ok()??;
+    let i = d.info?;
+    Some(crate::catalog::RepoStats {
+        downloads: i.downloads,
+        updated: i.last_modified,
+    })
+}
+
 /// Fetches and caches the details of Hugging Face repositories.
 pub struct HfService {
     pub app_dir: PathBuf,

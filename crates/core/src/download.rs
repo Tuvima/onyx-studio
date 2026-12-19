@@ -1065,8 +1065,8 @@ fn match_catalog(file_name: &str, catalog: &[CatalogModel]) -> Option<String> {
     let n = norm(file_name);
     catalog
         .iter()
-        .filter(|m| n.starts_with(&norm(&m.id)))
-        .max_by_key(|m| m.id.len())
+        .filter(|m| n.starts_with(&norm(crate::catalog::short_id(&m.id))))
+        .max_by_key(|m| crate::catalog::short_id(&m.id).len())
         .map(|m| m.id.clone())
 }
 

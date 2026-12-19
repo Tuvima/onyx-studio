@@ -594,9 +594,7 @@ pub async fn start_download(
 ) -> Result<DownloadItem, ApiError> {
     let loc = current_locations()?;
     let catalog = load_catalog(&loc).await?;
-    let model = catalog
-        .iter()
-        .find(|m| m.id == model_id)
+    let model = onyx_core::catalog::find_model(&catalog, &model_id)
         .ok_or_else(|| OnyxError::NotFound("That model isn't in the list any more.".into()))?;
     // P37: a community upload needs the one-time warning accepted first (the screen shows it before this call).
     onyx_core::modelcare::require_community_ack(&loc.app, model.source)?;
@@ -707,14 +705,12 @@ async fn hardware_now() -> Result<HardwareReport, ApiError> {
 pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
     let loc = current_locations()?;
     let catalog = load_catalog(&loc).await?;
-    let model = catalog
-        .iter()
-        .find(|m| m.id == model_id)
+    let model = onyx_core::catalog::find_model(&catalog, &model_id)
         .ok_or_else(|| OnyxError::NotFound("That model isn't in the list.".into()))?;
     let local = local_models(&loc)
         .await?
         .into_iter()
-        .find(|l| l.catalog_id.as_deref() == Some(model.id.as_str()));
+        .find(|l| l.catalog_id.as_deref().is_some_and(|c| onyx_core::catalog::id_matches(&catalog, c, &model.id)));
     let hw = hardware_now().await?;
     let simple = autoconfig::load_settings(&loc.app)?.simple;
     let install = runtime::get_install_status(&loc.basalt);
@@ -757,14 +753,14 @@ async fn resolve_model(loc: &Locations, model_id: Option<String>) -> Result<Conf
         .and_then(|w| {
             local
                 .iter()
-                .find(|l| l.id == w || l.catalog_id.as_deref() == Some(w))
+                .find(|l| l.id == w || l.catalog_id.as_deref().is_some_and(|c| onyx_core::catalog::id_matches(&catalog, c, w) || c == w))
         })
         .or_else(|| local.first())
         .ok_or_else(|| OnyxError::NotFound("Download a model first, then start your AI.".into()))?;
     let entry = found
         .catalog_id
         .as_deref()
-        .and_then(|id| catalog.iter().find(|m| m.id == id));
+        .and_then(|id| onyx_core::catalog::find_model(&catalog, id));
     Ok(ConfigModel::from_local(found, entry))
 }
 
@@ -2701,9 +2697,7 @@ impl recommend::PackPlanner for InstalledPlanner {
 pub async fn get_pack_fits(model_id: String) -> Result<Vec<recommend::PackFit>, ApiError> {
     let loc = current_locations()?;
     let catalog = load_catalog(&loc).await?;
-    let model = catalog
-        .iter()
-        .find(|m| m.id == model_id)
+    let model = onyx_core::catalog::find_model(&catalog, &model_id)
         .ok_or_else(|| OnyxError::NotFound("That model isn't in the list.".into()))?;
     let hw = hardware_now().await?;
     let simple = autoconfig::load_settings(&loc.app)?.simple;
@@ -3206,7 +3200,7 @@ async fn model_in_use(state: &AppState, loc: &Locations, model_id: &str) -> bool
         }
     }
     let alias = status.model.unwrap_or_default().to_lowercase();
-    alias.is_empty() || model_id.to_lowercase().starts_with(&alias)
+    alias.is_empty() || onyx_core::catalog::short_id(model_id).to_lowercase().starts_with(&alias)
 }
 
 #[cfg(not(client_only))]
@@ -3330,7 +3324,7 @@ async fn in_use_ids(state: &AppState, loc: &Locations, local: &[LocalModel]) -> 
         let by_alias = alias.is_empty()
             || l.catalog_id
                 .as_deref()
-                .is_some_and(|c| c.to_lowercase().starts_with(&alias))
+                .is_some_and(|c| onyx_core::catalog::short_id(c).to_lowercase().starts_with(&alias))
             || l.file.to_lowercase().starts_with(&alias);
         if by_alias {
             ids.push(l.id.clone());
@@ -3356,7 +3350,7 @@ pub async fn list_cleanup(
     let names = |m: &LocalModel| {
         m.catalog_id
             .as_deref()
-            .and_then(|c| catalog.iter().find(|x| x.id == c))
+            .and_then(|c| onyx_core::catalog::find_model(&catalog, c))
             .map(|x| x.name.clone())
             .or_else(|| m.name.clone())
             .unwrap_or_else(|| m.file.trim_end_matches(".basalt").to_string())
@@ -3409,7 +3403,7 @@ fn router_member(
     let entry = l
         .catalog_id
         .as_deref()
-        .and_then(|c| catalog.iter().find(|m| m.id == c));
+        .and_then(|c| onyx_core::catalog::find_model(catalog, c));
     let name = entry
         .map(|e| e.name.clone())
         .or_else(|| l.name.clone())
