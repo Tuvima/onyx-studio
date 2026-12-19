@@ -339,7 +339,24 @@ pub fn scan_existing(
             model_dirs.push(home.join(n));
         }
     }
-    // 3. folders the user pointed to
+    // 3. `<drive>/<folder>/bin/basalt` and `<drive>/<folder>/<folder>/bin/basalt` (E:\LocalAI\basalt, say)
+    'drives: for drive in &env.drives {
+        for d in sub_dirs(drive) {
+            if clock.over() {
+                break 'drives;
+            }
+            if let Some(c) = basalt_in(&d) {
+                push_candidate(&mut basalt, c, FoundVia::Home, env);
+                continue;
+            }
+            for e in sub_dirs(&d) {
+                if let Some(c) = basalt_in(&e) {
+                    push_candidate(&mut basalt, c, FoundVia::Home, env);
+                }
+            }
+        }
+    }
+    // 4. folders the user pointed to
     for d in &env.extra {
         if let Some(c) = basalt_in(d) {
             push_candidate(&mut basalt, c, FoundVia::Chosen, env);
@@ -359,6 +376,7 @@ pub fn scan_existing(
     // models
     let adopted = adopted_in_env(env);
     let mut seen: Vec<PathBuf> = Vec::new();
+    let mut files_seen: HashSet<PathBuf> = HashSet::new();
     let mut model_folders = Vec::new();
     for d in model_dirs {
         if clock.over() {
@@ -370,7 +388,13 @@ pub fn scan_existing(
         }
         seen.push(key);
         let mut models = find_models_in(&d, catalog, &mut clock);
-        models.retain(|m| !m.files.iter().any(|f| adopted.contains(&canon(f))));
+        // A Basalt folder and its `models` folder are both searched (one level deep): list each file once.
+        models.retain(|m| {
+            !m.files
+                .iter()
+                .any(|f| adopted.contains(&canon(f)) || files_seen.contains(&canon(f)))
+        });
+        files_seen.extend(models.iter().flat_map(|m| m.files.iter().map(|f| canon(f))));
         if !models.is_empty() {
             model_folders.push(ModelFolderFound { folder: d, models });
         }
@@ -1095,6 +1119,26 @@ mod tests {
         let q = all.iter().find(|m| m.name == "Qwen4 35B").unwrap();
         assert_eq!(q.catalog_id.as_deref(), Some("Qwen4"));
         assert!(all.iter().any(|m| m.name == "Other"));
+    }
+
+    #[test]
+    fn finds_a_basalt_two_folders_down_a_drive_with_its_models() {
+        let t = tempfile::tempdir().unwrap();
+        let drive = t.path().join("E");
+        put(&drive, "LocalAI/basalt/bin/basalt", b"#!");
+        put(&drive, "LocalAI/basalt/bin/basalt.exe", b"MZ");
+        put(&drive, "LocalAI/basalt/models/Qwen4.basalt", b"12345");
+        put(&drive, "Games/a/b/bin/basalt", b"#!");
+        let env = ScanEnv {
+            drives: vec![drive.clone()],
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let r = scan_existing(&env, &catalog_with("Qwen4.basalt", 5), &limits(&cancel));
+        assert_eq!(r.basalt.len(), 1, "{:?}", r.basalt);
+        assert!(r.basalt[0].dir.ends_with("LocalAI/basalt"));
+        let all: Vec<&FoundModel> = r.model_folders.iter().flat_map(|f| &f.models).collect();
+        assert_eq!(all.len(), 1);
     }
 
     #[test]

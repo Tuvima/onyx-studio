@@ -18,6 +18,12 @@ export async function finishSetup(outcome: SetupOutcome, extra: Record<string, u
   await saveSetupStateRaw({ ...(await read()), done: true, setup: outcome, ...extra });
 }
 
+/** True when setup was finished or skipped before, so this is "Run setup again" (a first launch only has `done`). */
+export async function setupDoneBefore(): Promise<boolean> {
+  const s = (await read()).setup;
+  return s === "done" || s === "skipped";
+}
+
 /** True when the person chose not to install the engine in setup (the engine bar then waits for them). */
 export async function engineLater(): Promise<boolean> {
   return (await read()).engineLater === true;
@@ -51,4 +57,13 @@ export function folderChoices(drives: DriveInfo[]): FolderChoice[] {
 export function childPath(folder: string, name: string): string {
   const sep = folder.includes("\\") ? "\\" : "/";
   return `${folder.replace(/[\\/]+$/, "")}${sep}${name}`;
+}
+
+/** The folder that holds `path` (the path itself when it has no parent). */
+export function parentPath(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const i = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  if (i <= 0) return trimmed;
+  const parent = trimmed.slice(0, i);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
 }
