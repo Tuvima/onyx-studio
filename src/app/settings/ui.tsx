@@ -5,10 +5,10 @@ import { cx } from "../../components";
 /** A title + help line on the left and a control on the right, with a rule above (as in the mockups). */
 export function SettingRow({ title, description, control, first }: { title: string; description?: ReactNode; control: ReactNode; first?: boolean }) {
   return (
-    <div className={cx("flex items-center gap-4", !first && "border-t border-stone-850 pt-3.5")}>
+    <div className={cx("flex items-center gap-4 text-[13px]", !first && "border-t border-stone-850 pt-3")}>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="font-semibold text-stone-50">{title}</span>
-        {description ? <span className="leading-snug text-text-secondary">{description}</span> : null}
+        <span className="font-medium text-stone-50">{title}</span>
+        {description ? <span className="text-xs leading-snug text-text-secondary">{description}</span> : null}
       </div>
       {control}
     </div>
@@ -22,7 +22,7 @@ export function SwitchRow({ title, description, checked, onChange, disabled, fir
 /** A row of choices where exactly one is on (Conversation length, Thinking). */
 export function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-2">
+    <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap gap-0.5 rounded-[9px] border border-stone-800 bg-stone-950 p-[3px]">
       {options.map((o) => (
         <button
           key={o.value}
@@ -31,8 +31,8 @@ export function Choice<T extends string>({ label, value, options, onChange }: { 
           aria-checked={o.value === value}
           onClick={() => onChange(o.value)}
           className={cx(
-            "min-h-10 cursor-pointer rounded-lg border px-4",
-            o.value === value ? "border-ember-500 bg-ember-500 font-semibold text-stone-950" : "border-stone-800 bg-transparent text-stone-200 hover:bg-stone-850",
+            "min-h-7 cursor-pointer rounded-[7px] border-0 px-3 text-xs",
+            o.value === value ? "bg-ember-500 font-semibold text-stone-950" : "bg-transparent text-stone-200 hover:bg-stone-850",
           )}
         >
           {o.label}

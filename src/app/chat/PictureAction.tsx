@@ -41,7 +41,7 @@ export function PictureAction({ description, busy, onMake }: { description: stri
 
   return (
     <>
-      <Button variant="secondary" disabled={busy || working} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <Button variant="secondary" size="sm" className="min-h-8 bg-transparent text-xs text-text-secondary hover:bg-stone-850 hover:text-stone-50" disabled={busy || working} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <ImageIcon size={16} aria-hidden="true" /> Make a picture
       </Button>
       {open ? (

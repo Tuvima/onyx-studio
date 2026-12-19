@@ -145,12 +145,14 @@ describe("export", () => {
     await screen.findByRole("log", { name: "Conversation" });
     expect(convo().getByText("Delta question")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Chat options" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Export as Markdown" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Markdown" }));
     expect(await screen.findByText("Downloaded as a Markdown file.")).toBeTruthy();
     // PDF: the preview browser cannot print into a frame here, so it falls back to a page file and says so.
     const print = vi.spyOn(window, "print").mockImplementation(() => {});
     await userEvent.click(screen.getByRole("button", { name: "Chat options" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Export as PDF" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export…" }));
+    await userEvent.click(screen.getByRole("button", { name: "PDF" }));
     // This test browser cannot print into a hidden page, so the honest fallback is what shows.
     expect(await screen.findByText(/saved as a web page/, undefined, { timeout: 5000 })).toBeTruthy();
     print.mockRestore();
@@ -165,10 +167,15 @@ describe("saved instructions in the chat header", () => {
     renderWithProviders(<App />, `/chat/${id}`);
     await screen.findByRole("log", { name: "Conversation" });
     expect(convo().getByText("Echo question")).toBeTruthy();
-    const picker = await screen.findByRole("button", { name: "Instructions: None" });
-    await userEvent.click(picker);
-    await userEvent.click(screen.getByRole("menuitem", { name: "Coding helper" }));
-    expect(await screen.findByRole("button", { name: "Instructions: Coding helper" })).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Chat options" }));
+    // The menu shows the current choice with a one-line explanation, and no separate Instructions button is in the top bar.
+    const item = screen.getByRole("menuitem", { name: /Instructions: None/ });
+    expect(item.textContent).toContain("Standing directions for this chat");
+    await userEvent.click(item);
+    await userEvent.click(screen.getByRole("radio", { name: "Coding helper" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Chat options" }));
+    expect(screen.getByRole("menuitem", { name: /Instructions: Coding helper/ })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
     await waitFor(async () => expect((await getChat(id)).instructionId).toBeTruthy());
     expect(await screen.findByRole("button", { name: /Thinking: Deep/ })).toBeTruthy();
   });
