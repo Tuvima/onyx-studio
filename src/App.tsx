@@ -12,14 +12,15 @@ import { ModelsPage } from "./app/models";
 import { DashboardPage } from "./app/dashboard";
 import { SettingsPage } from "./app/settings";
 import { ConnectRoute } from "./app/connect";
+import { SetupRoute } from "./app/setup";
 import { EngineBanner } from "./app/launch/EngineBanner";
 import { useFirstLaunch } from "./app/launch/firstLaunch";
 import "./styles/phone.css";
 
 /**
  * App shell: navigation beside (or above, on narrow screens) the current screen, the engine-install banner,
- * and the download toast. No setup wizard: the first launch checks this PC silently, then a host opens on
- * Models and a client on Connect.
+ * and the download toast. The first launch checks this PC silently, then a host gets the short skippable setup
+ * (once) and a client opens on Connect.
  * Needs a `QueryClientProvider` and a router around it (see `main.tsx`).
  */
 export default function App() {
@@ -44,6 +45,14 @@ export default function App() {
   }, [launch.data, navigate]);
 
   if (launch.isLoading) return <div className="h-dvh bg-stone-950" aria-busy="true" />;
+
+  if (pathname.startsWith("/setup") && !phone) {
+    return (
+      <Routes>
+        <Route path="/setup" element={<SetupRoute />} />
+      </Routes>
+    );
+  }
 
   if (pathname.startsWith("/connect")) {
     return (

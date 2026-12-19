@@ -30,12 +30,12 @@ function Where() {
   return <span data-testid="where">{useLocation().pathname}</span>;
 }
 
-describe("first launch without a wizard", () => {
-  it("a new host opens on the Models screen and is not asked again", async () => {
+describe("first launch", () => {
+  it("a new host gets the short setup once and is never asked again", async () => {
     renderWithProviders(<><Where /><App /></>, "/");
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/models"));
-    expect(await screen.findByRole("heading", { name: "Models" })).toBeTruthy();
-    expect(await decideLanding()).toBeNull(); // already handled
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/setup"));
+    expect(await screen.findByRole("heading", { name: "Where should Onyx keep things?" })).toBeTruthy();
+    expect(await decideLanding()).toBeNull(); // already handled, even if the window was closed mid-way
   });
 
   it("a new client is sent to Connect, and keeps being sent until it has connected", async () => {
