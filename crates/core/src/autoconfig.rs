@@ -612,6 +612,13 @@ pub(crate) fn build_entry(
     }
     let mk = model_keys();
     for (k, v) in &settings.effective_advanced(&model.id) {
+        // An Advanced memory format this model doesn't take (Basalt lists the ones it does) would stop its start.
+        if k == "kv"
+            && !plan.largest_context.is_empty()
+            && v.as_str().is_some_and(|f| !plan.largest_context.contains_key(f))
+        {
+            continue;
+        }
         if mk.contains(k) {
             entry.insert(k.clone(), v.clone());
         }
@@ -854,10 +861,12 @@ async fn plan_for_settings_with(
     if ctx == first_ctx || simple.conversation_length != ConversationLength::Longest {
         return Ok((first, ctx));
     }
+    // The format the first plan settled on (a model that refused the settings' one was planned with its own).
+    let kv = kv_planned(simple, &first).to_string();
     let second = run_plan_auto_with(
         req.basalt_dir,
         Path::new(&req.model.path),
-        kv,
+        &kv,
         ctx,
         gpu,
         user_mmap,
@@ -1009,6 +1018,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg["models"][0]["kv"], "fp8");
+        // An Advanced format the model doesn't take is left out too.
+        let mut adv = Settings::default();
+        adv.advanced.insert("kv".into(), json!("int8"));
+        let cfg = build_config(&qwen4(), &hw(DriveKind::Nvme, OsFamily::Windows), &p, &adv, &always(), &ServerContext::default())
+            .unwrap();
+        assert_eq!(cfg["models"][0]["kv"], "fp8");
+        // Save memory on a model that takes nvfp4 keeps it.
+        let mut save = Settings::default();
+        save.simple.save_memory = true;
+        let mut q = plan();
+        q.largest_context.insert("nvfp4".into(), limit);
+        let cfg = build_config(&qwen4(), &hw(DriveKind::Nvme, OsFamily::Windows), &q, &save, &always(), &ServerContext::default())
+            .unwrap();
+        assert_eq!(cfg["models"][0]["kv"], "nvfp4");
         // A plan that lists int8 keeps it.
         let cfg = build_config(
             &qwen4(),
