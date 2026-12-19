@@ -1546,6 +1546,36 @@ mod tests {
         assert!(names.iter().any(|n| n.contains("(other)")));
     }
 
+    /// INVESTIGATION (fails today): mirrors of one upload by several uploaders (identical files) each become a row,
+    /// and rows from different uploaders with the same repo name share one `id`.
+    #[test]
+    fn investigate_mirrors_and_shared_ids_show_as_repeats() {
+        let repos = [
+            "jesdga/DeepSeek-V4.1-Flash-1017-Basalt",
+            "J/DeepSeek-V4.1-Flash-1017-Basalt",
+            "mirror1/DeepSeek-V4.1-Flash-1017-Basalt",
+            "mirror2/DeepSeek-V4.1-Flash-1017-Basalt",
+        ];
+        let mut listings = HashMap::new();
+        for r in repos {
+            listings.insert(r.to_string(), basalt_files(&tree()));
+        }
+        let cat = build_catalog(&BuildInput {
+            listings,
+            community_repos: repos.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+        let mut ids: Vec<_> = cat.iter().map(|m| m.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), cat.len(), "ids must be unique (React key, download and file matching use id): {} rows, {} ids", cat.len(), ids.len());
+        // Same files (same size + hashes) under different uploaders should collapse to one row with "also at".
+        let mut sigs: Vec<_> = cat.iter().map(|m| m.packs.iter().map(|p| (p.total_size, p.parts.iter().map(|x| x.sha256.clone()).collect::<Vec<_>>())).collect::<Vec<_>>()).collect();
+        sigs.sort();
+        sigs.dedup();
+        assert_eq!(sigs.len(), cat.len(), "{} rows hold only {} distinct sets of files", cat.len(), sigs.len());
+    }
+
     #[test]
     fn community_and_added_models_are_labelled() {
         let mut listings = HashMap::new();

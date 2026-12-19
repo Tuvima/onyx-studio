@@ -88,3 +88,17 @@ describe("filters, search and sort", () => {
     expect(q([], true)).not.toContain("ERNIE-5.5-Flash");
   });
 });
+
+// INVESTIGATION (fails today): community uploads of one repo name by different uploaders share one catalog id,
+// so one download marks every copy "downloading" and the list reuses the same React key.
+describe("investigate: duplicate ids", () => {
+  it("gives each uploader's copy its own id and its own download state", () => {
+    const base = referenceCatalog.find((m) => m.id === "Gemma-4-12B")!;
+    const mk = (owner: string) => ({ ...base, id: "DeepSeek-V4.1-Flash-1017-Basalt", name: "DeepSeek V4.1 Flash", source: "community" as const, repo: `${owner}/DeepSeek-V4.1-Flash-1017-Basalt`, maker: owner });
+    const catalog = ["jesdga", "J", "mirror1"].map(mk);
+    const dl = { id: "d", modelId: "DeepSeek-V4.1-Flash-1017-Basalt", state: "downloading", doneBytes: 1, totalSize: 100, error: null } as DownloadItem;
+    const r = buildRows({ catalog, local: [], downloads: [dl], fits: {}, sources: allOn, status: undefined });
+    expect(new Set(r.map((x) => x.id)).size).toBe(r.length);
+    expect(r.filter((x) => x.state === "downloading")).toHaveLength(1);
+  });
+});
