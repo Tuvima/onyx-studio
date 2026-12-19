@@ -7,7 +7,7 @@ import { adoptBasalt, adoptModels, getCatalog, getHardwareReport, getInstallStat
 import type { CatalogModel, Recommendation } from "../../lib/api";
 import { Button, cx, formatBytes, formatSpeed, toShownError, useDownloads } from "../../components";
 import { chipAbilities, ABILITY_LABELS } from "../models/modelRows";
-import { childPath, finishSetup, folderChoices } from "./setupState";
+import { childPath, finishSetup, folderChoices, parentPath, setupDoneBefore } from "./setupState";
 import type { FolderChoice } from "./setupState";
 
 const STEPS = ["Folder", "First model", "Download"] as const;
@@ -76,12 +76,24 @@ export function SetupRoute() {
   const drives = useQuery({ queryKey: ["drives"], queryFn: listDrives, staleTime: 60_000 });
   const found = useQuery({ queryKey: ["scan-existing"], queryFn: () => scanExisting(), staleTime: Infinity, retry: false });
   const choices = useMemo(() => folderChoices(drives.data ?? []), [drives.data]);
-  const chosen: FolderChoice | null = custom ? { path: custom, drive: "Your folder", freeBytes: 0, usedPercent: 0, recommended: false } : (folder ?? choices[0] ?? null);
+  // Run again: start from where things are kept now, with the engine that is already installed.
+  const engine = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus });
+  const locs = useQuery({ queryKey: ["locations"], queryFn: getLocations });
+  const ranBefore = useQuery({ queryKey: ["setup-ran-before"], queryFn: setupDoneBefore, staleTime: Infinity });
+  const engineInstalled = ranBefore.data === true && engine.data?.installed === true;
+  const current: FolderChoice | null =
+    engineInstalled && locs.data ? { path: parentPath(locs.data.models), drive: "Where Onyx keeps them now", freeBytes: 0, usedPercent: 0, recommended: false } : null;
+  const chosen: FolderChoice | null = custom ? { path: custom, drive: "Your folder", freeBytes: 0, usedPercent: 0, recommended: false } : (folder ?? current ?? choices[0] ?? null);
+  const keepingCurrent = !custom && !folder && current !== null;
+  const [engineTouched, setEngineTouched] = useState(false);
+  useEffect(() => {
+    if (engineInstalled && !engineTouched) setInstallEngine(false);
+  }, [engineInstalled, engineTouched]);
 
   // Every way out (Skip, Skip for now, Browse all models, Close, Open Onyx Studio) remembers an unticked
   // "Install the Basalt engine here", so the engine bar waits for the person instead of installing anyway.
   const leave = async (outcome: "done" | "skipped", to = "/models") => {
-    await finishSetup(outcome, { engineLater: !installEngine && !usingFound });
+    await finishSetup(outcome, { engineLater: !installEngine && !usingFound && !engineInstalled });
     await qc.invalidateQueries({ queryKey: ["engine-later"] });
     await qc.invalidateQueries({ queryKey: ["launch-state"] });
     void navigate(to, { replace: true });
@@ -121,7 +133,8 @@ export function SetupRoute() {
     mutationFn: async () => {
       if (!usingFound && chosen) {
         const loc = await getLocations();
-        await setLocations(foundBasalt && !installEngine ? loc.basalt : childPath(chosen.path, "basalt"), childPath(chosen.path, "models"));
+        const keepEngine = !installEngine && (foundBasalt !== null || engineInstalled);
+        await setLocations(keepEngine ? loc.basalt : childPath(chosen.path, "basalt"), keepingCurrent ? loc.models : childPath(chosen.path, "models"));
         void qc.invalidateQueries({ queryKey: ["locations"] });
       }
     },
@@ -145,7 +158,7 @@ export function SetupRoute() {
               Back
             </Button>
             <span className="ml-auto text-[13px] text-text-secondary max-[640px]:hidden">Next: pick a first model</span>
-            <Button variant="primary" className="min-h-11 px-[22px]" disabled={saveFolder.isPending || (!chosen && !usingFound)} onClick={() => saveFolder.mutate()}>
+            <Button variant="primary" className="min-h-11 px-[22px]" disabled={saveFolder.isPending || (!chosen && !usingFound) || engine.isPending || ranBefore.isPending} onClick={() => saveFolder.mutate()}>
               Next
             </Button>
           </>
@@ -255,11 +268,15 @@ export function SetupRoute() {
             </div>
           ) : null}
           <label className="flex cursor-pointer items-start gap-3 border-t border-stone-850 pt-3">
-            <input type="checkbox" checked={installEngine} onChange={(e) => setInstallEngine(e.target.checked)} className="mt-0.5 size-[18px] accent-ember-500" />
+            <input type="checkbox" checked={installEngine} onChange={(e) => { setEngineTouched(true); setInstallEngine(e.target.checked); }} className="mt-0.5 size-[18px] accent-ember-500" />
             <span className="flex flex-col gap-0.5">
               <span className="text-stone-50">Install the Basalt engine here (about 400 MB)</span>
               <span className="text-[13px] text-text-secondary">
-                {usingFound && foundBasalt ? "Not needed: Onyx will use the Basalt engine it found. Tick to install a fresh copy instead." : "Basalt is the engine that runs models on your graphics card. No admin rights needed."}
+                {usingFound && foundBasalt
+                  ? "Not needed: Onyx will use the Basalt engine it found. Tick to install a fresh copy instead."
+                  : engineInstalled && !installEngine
+                    ? `Not needed: Basalt ${engine.data?.version ?? ""} is already installed. Tick to install a fresh copy here.`
+                    : "Basalt is the engine that runs models on your graphics card. No admin rights needed."}
               </span>
             </span>
           </label>

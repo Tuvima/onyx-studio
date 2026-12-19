@@ -135,6 +135,9 @@ pub struct Plan {
     /// Bytes of RAM available.
     pub host_available: u64,
     pub warning: String,
+    /// Graphics memory other programs held when Basalt checked (the desktop, browsers, games, overlays).
+    #[serde(default)]
+    pub others_on_card: u64,
     /// The memory split, when Basalt listed its graphics cards.
     #[serde(default)]
     pub split: Option<MemorySplit>,
@@ -199,6 +202,9 @@ struct RawCardKv {
 struct RawCard {
     #[serde(default)]
     total: u64,
+    /// Graphics memory free before the model, so what other programs hold is `total - free`.
+    #[serde(default)]
+    free: u64,
     #[serde(default)]
     weights: u64,
     #[serde(default)]
@@ -249,6 +255,12 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         &mem.cards,
         mem.experts.as_ref().map(|e| e.bytes).unwrap_or(0),
     );
+    let others_on_card = mem
+        .cards
+        .iter()
+        .filter(|c| c.total > 0)
+        .map(|c| c.total.saturating_sub(c.free))
+        .sum();
     let host = mem.host.unwrap_or(RawHost {
         total: 0,
         available: 0,
@@ -277,6 +289,7 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         split,
         mmap_experts: false,
         arch: raw.arch,
+        others_on_card,
     })
 }
 
@@ -307,11 +320,14 @@ pub fn fit_from_plan(plan: &Plan) -> Fit {
         Verdict::Ram => (FitBadge::RamHelp, "This model runs well, using some of your computer's RAM as well as your graphics card."),
         Verdict::No => (FitBadge::WontRun, "This model is too big for your PC with these settings."),
     };
-    let why = if plan.why.is_empty() {
+    let mut why = if plan.why.is_empty() {
         base.to_string()
     } else {
         format!("{base} {}", plan.why)
     };
+    if let Some(note) = others_note(plan) {
+        why = format!("{why} {note}");
+    }
     Fit {
         badge,
         estimate: false,
@@ -319,6 +335,21 @@ pub fn fit_from_plan(plan: &Plan) -> Fit {
         largest_context: plan.largest_context.clone(),
         split: plan.split.clone(),
     }
+}
+
+/// When a model won't start and other programs hold a good part of the graphics card, says so in plain words: that
+/// memory is often the difference (a desktop with several screens, a browser and Discord can hold 3 GB or more).
+pub fn others_note(plan: &Plan) -> Option<String> {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if plan.verdict != Verdict::No || plan.others_on_card < 1 << 30 {
+        return None;
+    }
+    Some(format!(
+        "Other programs, or a model that is already running, are using {:.1} GB of graphics memory right now (the \
+         desktop, browsers, Discord, games and overlays count too). Closing some of them, or turning off their \
+         hardware acceleration, can make room.",
+        plan.others_on_card as f64 / GIB
+    ))
 }
 
 /// Guesses the fit from the model's size before it is downloaded, assuming it may be read from an SSD.
@@ -543,6 +574,45 @@ pub async fn run_plan_auto_with(
         return Ok(first);
     }
     match run_plan_with(basalt_dir, model_path, kv, ctx, gpu, true, extra, env).await {
+        Ok(second) if second.verdict != Verdict::No => Ok(second),
+        _ => Ok(first),
+    }
+}
+
+/// The shortest conversation length worth offering (in tokens).
+pub const MIN_USEFUL_CONTEXT: u64 = 4096;
+
+/// When a plan says "won't run" only because the conversation length asked for is too long, the shorter length
+/// that does start (a power of two, Basalt's own largest start for this memory format), else None.
+pub fn shorter_context_that_starts(plan: &Plan, asked: u64) -> Option<u64> {
+    if plan.verdict != Verdict::No {
+        return None;
+    }
+    let starts = plan.largest_context.get(&plan.kv)?.starts;
+    if starts == 0 || starts >= asked {
+        return None;
+    }
+    // A power of two, as the config's own length is (autoconfig::resolve_context): 98k that start becomes 64k.
+    let c = 1u64 << (63 - starts.leading_zeros());
+    (c >= MIN_USEFUL_CONTEXT).then_some(c)
+}
+
+/// [`run_plan_auto`], and when the model only fails because the conversation length is too long for the memory left
+/// (a 12B model on a 16 GB card, say), the plan for the longest length that starts, which is what Onyx then uses.
+pub async fn run_plan_fitting(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    user_choice: Option<bool>,
+    env: &[(String, String)],
+) -> Result<Plan> {
+    let first = run_plan_auto(basalt_dir, model_path, kv, ctx, gpu, user_choice, env).await?;
+    let Some(shorter) = shorter_context_that_starts(&first, ctx) else {
+        return Ok(first);
+    };
+    match run_plan_auto(basalt_dir, model_path, &first.kv, shorter, gpu, user_choice, env).await {
         Ok(second) if second.verdict != Verdict::No => Ok(second),
         _ => Ok(first),
     }
@@ -821,6 +891,40 @@ pub fn suggest_max_running(paired_devices: usize, coding_app_connected: bool) ->
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_too_long_conversation_falls_back_to_the_longest_that_starts() {
+        use super::{parse_plan, shorter_context_that_starts, Verdict};
+        let mut p = parse_plan(FIXTURE).unwrap();
+        let kv = p.kv.clone();
+        p.verdict = Verdict::No;
+        p.largest_context.get_mut(&kv).unwrap().starts = 20_000;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), Some(16_384));
+        // Too short to be useful, or not shorter than asked, or the plan fits: no fallback.
+        p.largest_context.get_mut(&kv).unwrap().starts = 3_000;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+        p.largest_context.get_mut(&kv).unwrap().starts = 200_000;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+        // Weights that don't fit: nothing starts, so no fallback.
+        p.largest_context.get_mut(&kv).unwrap().starts = 0;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+        p.largest_context.get_mut(&kv).unwrap().starts = 20_000;
+        p.verdict = Verdict::Fits;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+    }
+
+    #[test]
+    fn a_refusal_says_how_much_other_programs_hold() {
+        use super::{fit_from_plan, parse_plan, Verdict};
+        let mut p = parse_plan(FIXTURE).unwrap();
+        // The fixture's card: 17,066,360,832 total, 13,824,024,576 free before the model.
+        assert_eq!(p.others_on_card, 17_066_360_832 - 13_824_024_576);
+        assert!(!fit_from_plan(&p).why.contains("Other programs"));
+        p.verdict = Verdict::No;
+        assert!(fit_from_plan(&p).why.contains("are using 3.0 GB of graphics memory"));
+        p.others_on_card = 200 << 20;
+        assert!(!fit_from_plan(&p).why.contains("Other programs"));
+    }
+
+    #[test]
     fn kv_refusals_pick_the_closest_accepted_format() {
         use super::kv_substitute;
         let gemma = "basalt gemma4: error: --kv int8: invalid value; accepted: fp16 (default), fp8";
@@ -891,6 +995,7 @@ mod tests {
         // Parts that are larger than the card are squeezed to fit it, so the bar never overflows.
         let cards = vec![RawCard {
             total: 1_000,
+            free: 0,
             weights: 5_000,
             kv: RawCardKv { bytes: 200 },
             workspace: 0,
