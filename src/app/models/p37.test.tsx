@@ -131,7 +131,7 @@ describe("P37: a new version of a downloaded model", () => {
     expect(within(notice).getByText("A new version of this model is out")).toBeTruthy();
     expect(within(notice).getByText(/Your current copy keeps working, and it is only replaced once the new one is checked and has started once/)).toBeTruthy();
     expect(screen.getByText(/A new version of 1 model is out\./)).toBeTruthy();
-    expect(within(await screen.findByRole("table", { name: "Models list" })).getByText(/Update/)).toBeTruthy();
+    expect(within(await screen.findByRole("table", { name: "Models list" })).getByText("· Update")).toBeTruthy();
     await userEvent.click(within(notice).getByRole("button", { name: "Update Qwen4 (35B)" }));
     await waitFor(() => expect(start).toHaveBeenCalledWith("Qwen4-35B-A3B"));
   });
