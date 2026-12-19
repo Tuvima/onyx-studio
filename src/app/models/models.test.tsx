@@ -1,27 +1,58 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test-utils";
 import { cancelDownload, listDownloads } from "../../lib/api";
 import { ModelsPage } from "./index";
+import { DEFAULT_FILTERS, useModelsView } from "./modelFilters";
+
+beforeEach(() => {
+  localStorage.clear();
+  useModelsView.setState({ filters: DEFAULT_FILTERS });
+});
 
 async function list() {
-  const l = await screen.findByRole("list", { name: "Models list" });
+  const l = await screen.findByRole("table", { name: "Models list" });
   await within(l).findByText("Gemma 4 (12B)");
   return l;
 }
 
 describe("Models screen (browser preview API)", () => {
-  it("lists models with size, a short fit label and Downloaded, beside the selected model's page", async () => {
+  it("lists models in a table with size, fit, tags and Running, beside the selected model's page", async () => {
     renderWithProviders(<ModelsPage />, "/models");
     const l = await list();
-    const qwen = within(l).getByText("Qwen4 (35B)").closest("li") as HTMLElement;
+    const qwen = within(l).getByText("Qwen4 (35B)").closest("tr") as HTMLElement;
     expect(within(qwen).getByText(/34\.4 GB/)).toBeTruthy();
-    expect(within(qwen).getByText("● Downloaded")).toBeTruthy();
+    expect(within(qwen).getByText(/Running|On this PC/)).toBeTruthy();
     expect(await within(qwen).findByText("RAM help")).toBeTruthy();
-    expect(within(l).getByText("Gemma 4 (12B)").closest("li")?.textContent).not.toContain("Downloaded");
-    // downloaded models come first
-    expect(within(within(l).getAllByRole("listitem")[0]).getByText("Qwen4 (35B)")).toBeTruthy();
+    expect(within(qwen).getByText("Vision")).toBeTruthy();
+    expect(within(l).getByText("Gemma 4 (12B)").closest("tr")?.textContent).not.toMatch(/Running|On this PC/);
+    for (const h of ["Name", "Size", "Fits", "Tags", "Downloads", "Updated"]) expect(within(l).getByRole("columnheader", { name: new RegExp(h) })).toBeTruthy();
+    // models on this PC come first
+    expect(within(within(l).getAllByRole("row")[1]).getByText("Qwen4 (35B)")).toBeTruthy();
+  });
+
+  it("sorts when a header is clicked, and the columns and the split can be resized from the keyboard", async () => {
+    renderWithProviders(<ModelsPage />, "/models");
+    const l = await list();
+    await userEvent.click(within(l).getByRole("button", { name: "Size" }));
+    expect(within(l).getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe("ascending");
+    await userEvent.click(within(l).getByRole("button", { name: "Size" }));
+    expect(within(l).getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe("descending");
+    const grip = within(l).getByRole("separator", { name: "Resize the Name column" });
+    const before = useModelsView.getState().widths.name;
+    grip.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(useModelsView.getState().widths.name).toBe(before + 16);
+    await userEvent.dblClick(grip);
+    expect(useModelsView.getState().widths.name).toBe(before);
+    const split = screen.getByRole("separator", { name: /Resize the list/ });
+    split.focus();
+    const s0 = useModelsView.getState().split;
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(useModelsView.getState().split).toBe(s0 - 24);
+    await userEvent.dblClick(split);
+    expect(useModelsView.getState().split).toBe(s0);
   });
 
   it("selects the best fit for this PC at first, with chips for this PC", async () => {
@@ -65,17 +96,22 @@ describe("Models screen (browser preview API)", () => {
     for (const d of await listDownloads()) await cancelDownload(d.id); // the preview keeps downloads between tests
   });
 
-  it("filters with the search box and the chips, and has an On this PC tab", async () => {
+  it("filters with the search box, Size, capabilities and Source, shows pills with ×, and has an On this PC tab", async () => {
     renderWithProviders(<ModelsPage />, "/models");
     const l = await list();
-    const chips = screen.getByRole("group", { name: "Filter by what a model can do" });
-    await userEvent.click(within(chips).getByRole("button", { name: "Video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Video" }));
     expect(within(l).queryByText("Gemma 4 (12B)")).toBeNull();
     expect(within(l).getByText("Qwen4 (35B)")).toBeTruthy();
-    await userEvent.click(within(chips).getByRole("button", { name: "Video" }));
-    await userEvent.click(within(chips).getByRole("button", { name: "Fits my PC" }));
-    expect(within(chips).getByRole("button", { name: "Fits my PC" }).getAttribute("aria-pressed")).toBe("true");
-    await userEvent.click(within(chips).getByRole("button", { name: "Fits my PC" }));
+    expect(screen.getByRole("status").textContent).toMatch(/of \d+ models/);
+    await userEvent.click(screen.getByRole("button", { name: "Remove filter Video" }));
+    expect(within(l).getByText("Gemma 4 (12B)")).toBeTruthy();
+    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Size" })).getByRole("radio", { name: "≤ 16 GB" }));
+    expect(within(l).queryByText("Qwen4 (35B)")).toBeNull();
+    expect(within(l).getByText("Gemma 4 (12B)")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Source" })).getByRole("radio", { name: "On this PC" }));
+    expect(within(l).queryByText("Gemma 4 (12B)")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Clear all" }));
     await userEvent.type(screen.getByRole("searchbox", { name: "Search models" }), "baidu");
     expect(within(l).queryByText("Gemma 4 (12B)")).toBeNull();
     expect(within(l).getByText("ERNIE 5.5 Flash")).toBeTruthy();

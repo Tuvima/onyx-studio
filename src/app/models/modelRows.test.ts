@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { referenceCatalog, referenceFits } from "../../lib/api";
-import type { Ability, DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
-import { FILTER_GROUPS, buildRows, countFor, matchesSearch, passesFilters, passesQuick, sortRows } from "./modelRows";
+import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
+import { buildRows } from "./modelRows";
+import { DEFAULT_FILTERS, activePills, clampCol, clampSplit, nextSort, passesFilters, removePill, sortBest, sortBy, useModelsView } from "./modelFilters";
+import type { Filters } from "./modelFilters";
 
 const allOn: Sources = { onyxPicks: true, basaltOfficial: true, community: true, addedByMe: true };
 const qwenFile: LocalModel = { id: "q/qwen.basalt", file: "qwen.basalt", path: "E:\\M\\q\\qwen.basalt", size: 34_384_266_513, catalogId: "Qwen4-35B-A3B" };
@@ -44,48 +46,94 @@ describe("buildRows", () => {
   });
 });
 
+const pass = (f: Partial<Filters>, q = "") => rows().filter((x) => passesFilters(x, { ...DEFAULT_FILTERS, ...f }, q)).map((x) => x.id);
+const withFits = rows({ fits: { ...referenceFits, "Gemma-4-12B": { ...referenceFits["Qwen4-35B-A3B"], badge: "fits-gpu" } } });
+
 describe("filters, search and sort", () => {
-  it("counts per option and filters like the mockup (every ticked option in a group is an OR)", () => {
-    const r = rows();
-    const onPc = FILTER_GROUPS[0].options[0];
-    expect(countFor(r, onPc)).toBe(1);
-    expect(r.filter((x) => passesFilters(x, {}))).toHaveLength(r.length);
-    expect(r.filter((x) => passesFilters(x, { "show:not-downloaded": true })).map((x) => x.id)).toEqual(["Qwen4-35B-A3B"]);
-    expect(r.filter((x) => passesFilters(x, { "fit:wont-run": true })).map((x) => x.id)).not.toContain("ERNIE-5.5-Flash");
-    expect(r.filter((x) => passesFilters(x, { "source:onyx-pick": true })).map((x) => x.id)).toEqual(["ERNIE-5.5-Flash"]);
-  });
-
   it("searches name, maker and repository", () => {
-    const [q] = rows();
-    expect(matchesSearch(q, "alibaba")).toBe(true);
-    expect(matchesSearch(q, "jesdga")).toBe(true);
-    expect(matchesSearch(q, "zzz")).toBe(false);
+    expect(pass({}, "alibaba")).toContain("Qwen4-35B-A3B");
+    expect(pass({}, "jesdga")).toContain("Qwen4-35B-A3B");
+    expect(pass({}, "zzz")).toEqual([]);
   });
 
-  it("sorts best-for-this-PC first: loaded, then easiest fit, with 'won't run' last", () => {
-    const ids = sortRows(rows(), "best").map((x) => x.id);
+  it("size filter: at most 8/16/32 GB, and Fits this PC hides what won't run", () => {
+    const all = rows();
+    expect(pass({ size: "s16" }).every((id) => (all.find((r) => r.id === id)?.bytes ?? 0) <= 16e9)).toBe(true);
+    expect(pass({ size: "s16" })).toContain("Gemma-4-12B");
+    expect(pass({ size: "s16" })).not.toContain("Qwen4-35B-A3B");
+    expect(pass({ size: "s8" })).not.toContain("Gemma-4-12B");
+    expect(pass({ size: "fits" })).not.toContain("ERNIE-5.5-Flash");
+  });
+
+  it("fit filter: full speed only, or anything that runs", () => {
+    const f = (fit: Filters["fit"]) => withFits.filter((x) => passesFilters(x, { ...DEFAULT_FILTERS, fit }, "")).map((x) => x.id);
+    expect(f("gpu")).toEqual(["Gemma-4-12B"]);
+    expect(f("run")).not.toContain("ERNIE-5.5-Flash");
+  });
+
+  it("capability filter needs every ticked ability", () => {
+    expect(pass({ caps: ["video"] })).toContain("Qwen4-35B-A3B");
+    expect(pass({ caps: ["video"] })).not.toContain("Gemma-4-12B");
+    expect(pass({ caps: ["video", "reasoning"] })).toEqual(["Qwen4-35B-A3B"]);
+  });
+
+  it("source filter: Onyx picks, community, on this PC; maker", () => {
+    expect(pass({ source: "local" })).toEqual(["Qwen4-35B-A3B"]);
+    expect(pass({ source: "community" })).toEqual([]);
+    expect(pass({ source: "picks" })).toContain("ERNIE-5.5-Flash");
+    expect(pass({ maker: "Google" })).toEqual(["Gemma-4-12B"]);
+  });
+
+  it("'Hide community copies' hides uploads that have copies, never one on this PC", () => {
+    const base = referenceCatalog[1];
+    const copy = { ...base, id: "a/Tiny-Basalt", source: "community" as const, repo: "a/Tiny-Basalt", uploads: [{ repo: "a/Tiny-Basalt", uploader: "a", downloads: 5, updated: null }, { repo: "b/Tiny-Basalt", uploader: "b", downloads: 1, updated: null }] };
+    const r = buildRows({ catalog: [...referenceCatalog, copy], local: [], downloads: [], fits: {}, sources: allOn, status: undefined });
+    const ids = (hide: boolean) => r.filter((x) => passesFilters(x, { ...DEFAULT_FILTERS, hideCopies: hide }, "")).map((x) => x.id);
+    expect(ids(false)).toContain("a/Tiny-Basalt");
+    expect(ids(true)).not.toContain("a/Tiny-Basalt");
+  });
+
+  it("pills describe what is on and each × removes only its own filter", () => {
+    const f: Filters = { ...DEFAULT_FILTERS, size: "s16", caps: ["pictures", "video"], maker: "Google" };
+    const pills = activePills(f, "gem");
+    expect(pills.map((p) => p.label)).toEqual(["Search: gem", "Size: ≤ 16 GB", "Maker: Google", "Vision", "Video"]);
+    expect(removePill(f, "cap:video").caps).toEqual(["pictures"]);
+    expect(removePill(f, "size").size).toBe("any");
+  });
+
+  it("sorts by a header, with rows that have no value last, and flips on a second click", () => {
+    const base = rows();
+    const r = base.map((x, i) => ({ ...x, downloads: i === 0 ? null : i * 10, updated: i === 1 ? "2026-12-01T00:00:00Z" : null }));
+    const s1 = nextSort(null, "downloads");
+    expect(s1).toEqual({ col: "downloads", dir: -1 });
+    expect(sortBy(r, s1).at(-1)?.downloads).toBeNull();
+    expect(sortBy(r, nextSort(s1, "downloads"))[0].downloads).toBe(10);
+    expect(sortBy(r, { col: "name", dir: 1 })[0].name <= sortBy(r, { col: "name", dir: 1 })[1].name).toBe(true);
+    expect(sortBy(r, { col: "updated", dir: -1 })[0].id).toBe(r[1].id);
+    expect(sortBy(rows(), { col: "size", dir: 1 })[0].bytes).toBeLessThanOrEqual(sortBy(rows(), { col: "size", dir: 1 })[1].bytes);
+  });
+
+  it("the default order puts the loaded model first and 'won't run' last", () => {
+    const ids = sortBest(rows()).map((x) => x.id);
     expect(ids[0]).toBe("Qwen4-35B-A3B");
     expect(ids[ids.length - 1]).toBe("ERNIE-5.5-Flash");
-    // downloaded models stay first, then the smallest
-    const bySize = sortRows(rows(), "size").map((x) => x.id);
-    expect(bySize[0]).toBe("Qwen4-35B-A3B");
-    expect(bySize[1]).toBe("Gemma-4-12B");
+    const best = sortBest(rows({ bestId: "Gemma-4-12B" })).map((x) => x.id);
+    expect(best.indexOf("Gemma-4-12B")).toBe(1);
   });
 
-  it("marks only the engine's pick as the best fit, and puts it first among models not yet downloaded", () => {
-    const r = rows({ bestId: "Gemma-4-12B" });
-    expect(r.filter((x) => x.best).map((x) => x.id)).toEqual(["Gemma-4-12B"]);
-    const ids = sortRows(r, "best").map((x) => x.id);
-    expect(ids.indexOf("Gemma-4-12B")).toBe(1);
-  });
-
-  it("quick filters: every ticked feature is required, and Fits my PC hides what won't run", () => {
-    const r = rows();
-    const q = (features: Ability[], fitsOnly = false) => r.filter((x) => passesQuick(x, { features, fitsOnly })).map((x) => x.id);
-    expect(q(["video"])).not.toContain("Gemma-4-12B");
-    expect(q(["video"])).toContain("Qwen4-35B-A3B");
-    expect(q(["pictures", "video"])).toEqual(q(["video"]).filter((id) => r.find((x) => x.id === id)?.abilities.includes("pictures")));
-    expect(q([], true)).not.toContain("ERNIE-5.5-Flash");
+  it("saves filters, column widths and the split per device, with limits", () => {
+    const v = useModelsView.getState();
+    v.setWidth("name", 10);
+    v.setWidth("size", 200);
+    v.setSplit(5000);
+    v.setFilters({ ...DEFAULT_FILTERS, size: "s8" });
+    const saved = JSON.parse(localStorage.getItem("onyx.models.view") ?? "{}").state;
+    expect(saved.widths.name).toBe(clampCol("name", 0));
+    expect(saved.widths.size).toBe(200);
+    expect(saved.split).toBe(clampSplit(5000));
+    expect(saved.filters.size).toBe("s8");
+    useModelsView.getState().resetWidths();
+    expect(useModelsView.getState().widths.size).toBe(84);
   });
 });
 
@@ -94,11 +142,17 @@ describe("filters, search and sort", () => {
 describe("investigate: duplicate ids", () => {
   it("gives each uploader's copy its own id and its own download state", () => {
     const base = referenceCatalog.find((m) => m.id === "Gemma-4-12B")!;
-    const mk = (owner: string) => ({ ...base, id: "DeepSeek-V4.1-Flash-1017-Basalt", name: "DeepSeek V4.1 Flash", source: "community" as const, repo: `${owner}/DeepSeek-V4.1-Flash-1017-Basalt`, maker: owner });
+    const mk = (owner: string) => ({ ...base, id: `${owner}/DeepSeek-V4.1-Flash-1017-Basalt`, name: "DeepSeek V4.1 Flash", source: "community" as const, repo: `${owner}/DeepSeek-V4.1-Flash-1017-Basalt`, maker: owner });
     const catalog = ["jesdga", "J", "mirror1"].map(mk);
-    const dl = { id: "d", modelId: "DeepSeek-V4.1-Flash-1017-Basalt", state: "downloading", doneBytes: 1, totalSize: 100, error: null } as DownloadItem;
+    const dl = { id: "d", modelId: "jesdga/DeepSeek-V4.1-Flash-1017-Basalt", state: "downloading", doneBytes: 1, totalSize: 100, error: null } as DownloadItem;
     const r = buildRows({ catalog, local: [], downloads: [dl], fits: {}, sources: allOn, status: undefined });
     expect(new Set(r.map((x) => x.id)).size).toBe(r.length);
     expect(r.filter((x) => x.state === "downloading")).toHaveLength(1);
+    // an old saved download (just the repository name) matches none of three repos that share the name, but one of one
+    const old = { ...dl, modelId: "DeepSeek-V4.1-Flash-1017-Basalt" } as DownloadItem;
+    const none = buildRows({ catalog, local: [], downloads: [old], fits: {}, sources: allOn, status: undefined });
+    expect(none.filter((x) => x.state === "downloading")).toHaveLength(0);
+    const single = buildRows({ catalog: [catalog[0]], local: [], downloads: [old], fits: {}, sources: allOn, status: undefined });
+    expect(single[0].state).toBe("downloading");
   });
 });
