@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { downloadUpdate, listDownloads, openReleasePage, restartToUpdate } from "../lib/api";
+import { downloadUpdate, listDownloads, onAppUpdateProgress, openReleasePage, restartToUpdate } from "../lib/api";
 import { anyDownloadRunning, restartBlock, restartQuestion, useUpdateCheck, useUpdateStore } from "../lib/updates";
 import { useStreamStore } from "../app/chat/streamStore";
 import { Button } from "./Button";
@@ -15,6 +15,19 @@ export function UpdateNotice() {
   const check = useUpdateCheck();
   const { phase, asking, restartWhenIdle, setPhase, setAsking, setRestartWhenIdle } = useUpdateStore();
   const [notesOpen, setNotesOpen] = useState(false);
+  const [percent, setPercent] = useState<number | null>(null);
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void onAppUpdateProgress((p) => setPercent(p.total ? Math.min(100, Math.floor((p.done / p.total) * 100)) : null)).then((f) => {
+      if (gone) f();
+      else off = f;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
   const update = check.data?.status === "available" ? check.data : null;
 
   const replyStreaming = useStreamStore((s) => Object.values(s.streams).some((x) => !x.done));
@@ -29,7 +42,10 @@ export function UpdateNotice() {
 
   const download = useMutation({
     mutationFn: downloadUpdate,
-    onMutate: () => setPhase("downloading"),
+    onMutate: () => {
+      setPercent(null);
+      setPhase("downloading");
+    },
     onSuccess: () => setPhase("ready"),
     onError: () => setPhase("failed"),
   });
@@ -64,7 +80,11 @@ export function UpdateNotice() {
       </>
     );
   } else if (phase === "downloading") {
-    body = <span className="text-xs text-text-secondary">Downloading {name} in the background…</span>;
+    body = (
+      <span className="text-xs text-text-secondary">
+        Downloading {name} in the background…{percent !== null ? ` ${percent}%` : ""}
+      </span>
+    );
   } else if (phase === "ready") {
     body = (
       <>
@@ -94,7 +114,7 @@ export function UpdateNotice() {
     body = (
       <>
         <span className="font-semibold text-stone-50">{name} is available</span>
-        {phase === "failed" ? <span className="text-xs text-error">Couldn't download the update. Try again.</span> : null}
+        {phase === "failed" ? <span className="text-xs text-error">{download.error ? toShownError(download.error).message : "Couldn't download the update. Try again."}</span> : null}
         <Button size="sm" variant="secondary" className="mt-1 self-start" onClick={() => download.mutate()}>
           {phase === "failed" ? "Try again" : "Update"}
         </Button>

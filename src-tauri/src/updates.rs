@@ -9,7 +9,7 @@ use onyx_core::ApiError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// Where people go for a manual download (the `.deb` build cannot update itself).
@@ -187,9 +187,14 @@ pub async fn check_for_update(
     }
 }
 
+/// The screen's progress event for an app update download: `{ done, total }` in bytes (`total` may be null).
+pub const UPDATE_PROGRESS_EVENT: &str = "onyx://app-update-progress";
+/// Seconds without a single byte after which an update download is given up.
+const STALL_SECS: u64 = 60;
+
 /// Downloads the update found by the last check, without installing it.
 #[tauri::command]
-pub async fn download_update(state: State<'_, UpdateState>) -> Result<(), ApiError> {
+pub async fn download_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), ApiError> {
     let update = {
         let pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         pending.update.clone()
@@ -200,10 +205,39 @@ pub async fn download_update(state: State<'_, UpdateState>) -> Result<(), ApiErr
     if !this_install_can_update() {
         return Err(update_error("This install can't update itself."));
     }
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|_| update_error("Couldn't download the update."))?;
+    // Progress goes to the screen ("Downloading … 45%"), and a download that receives nothing for a minute is
+    // given up with a message (one real PC's download stalled and showed "Downloading…" for good).
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    let started = std::time::Instant::now();
+    let last = Arc::new(AtomicU64::new(0));
+    let done = Arc::new(AtomicU64::new(0));
+    let shown = Arc::new(AtomicU64::new(u64::MAX));
+    let (l, d, a, sh) = (last.clone(), done.clone(), app.clone(), shown.clone());
+    let fetch = update.download(
+        move |chunk, total| {
+            let n = d.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
+            l.store(started.elapsed().as_secs(), Ordering::Relaxed);
+            // One event per whole percent (or per MB when the size isn't known), not per chunk.
+            let step = total.map_or(n >> 20, |t| n.saturating_mul(100) / t.max(1));
+            if sh.swap(step, Ordering::Relaxed) != step {
+                let _ = a.emit(UPDATE_PROGRESS_EVENT, serde_json::json!({ "done": n, "total": total }));
+            }
+        },
+        || {},
+    );
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            if started.elapsed().as_secs().saturating_sub(last.load(Ordering::Relaxed)) >= STALL_SECS {
+                break;
+            }
+        }
+    };
+    let bytes = tokio::select! {
+        r = fetch => r.map_err(|_| update_error("Couldn't download the update. Try again."))?,
+        _ = watchdog => return Err(update_error("The download stopped receiving anything from GitHub. Try again.")),
+    };
     state.inner.lock().unwrap_or_else(|e| e.into_inner()).bytes = Some(bytes);
     Ok(())
 }

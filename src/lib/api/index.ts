@@ -2304,6 +2304,12 @@ export async function downloadUpdate(): Promise<void> {
   return invoke<void>("download_update");
 }
 
+/** Progress of an app update download (`onyx://app-update-progress`): bytes done and the total when known. */
+export async function onAppUpdateProgress(handler: (p: { done: number; total: number | null }) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<{ done: number; total: number | null }>("onyx://app-update-progress", (e) => handler(e.payload));
+}
+
 /** Installs the downloaded update and restarts the app. Maps to `restart_to_update`. */
 export async function restartToUpdate(): Promise<void> {
   if (!isTauri()) return;
