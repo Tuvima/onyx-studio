@@ -135,6 +135,9 @@ pub struct Plan {
     /// Bytes of RAM available.
     pub host_available: u64,
     pub warning: String,
+    /// Graphics memory other programs held when Basalt checked (the desktop, browsers, games, overlays).
+    #[serde(default)]
+    pub others_on_card: u64,
     /// The memory split, when Basalt listed its graphics cards.
     #[serde(default)]
     pub split: Option<MemorySplit>,
@@ -199,6 +202,9 @@ struct RawCardKv {
 struct RawCard {
     #[serde(default)]
     total: u64,
+    /// Graphics memory free before the model, so what other programs hold is `total - free`.
+    #[serde(default)]
+    free: u64,
     #[serde(default)]
     weights: u64,
     #[serde(default)]
@@ -249,6 +255,12 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         &mem.cards,
         mem.experts.as_ref().map(|e| e.bytes).unwrap_or(0),
     );
+    let others_on_card = mem
+        .cards
+        .iter()
+        .filter(|c| c.free > 0)
+        .map(|c| c.total.saturating_sub(c.free))
+        .sum();
     let host = mem.host.unwrap_or(RawHost {
         total: 0,
         available: 0,
@@ -277,6 +289,7 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
         split,
         mmap_experts: false,
         arch: raw.arch,
+        others_on_card,
     })
 }
 
@@ -307,11 +320,14 @@ pub fn fit_from_plan(plan: &Plan) -> Fit {
         Verdict::Ram => (FitBadge::RamHelp, "This model runs well, using some of your computer's RAM as well as your graphics card."),
         Verdict::No => (FitBadge::WontRun, "This model is too big for your PC with these settings."),
     };
-    let why = if plan.why.is_empty() {
+    let mut why = if plan.why.is_empty() {
         base.to_string()
     } else {
         format!("{base} {}", plan.why)
     };
+    if let Some(note) = others_note(plan) {
+        why = format!("{why} {note}");
+    }
     Fit {
         badge,
         estimate: false,
@@ -319,6 +335,20 @@ pub fn fit_from_plan(plan: &Plan) -> Fit {
         largest_context: plan.largest_context.clone(),
         split: plan.split.clone(),
     }
+}
+
+/// When a model won't start and other programs hold a good part of the graphics card, says so in plain words: that
+/// memory is often the difference (a desktop with several screens, a browser and Discord can hold 3 GB or more).
+pub fn others_note(plan: &Plan) -> Option<String> {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if plan.verdict != Verdict::No || plan.others_on_card < 1 << 30 {
+        return None;
+    }
+    Some(format!(
+        "Other programs are using {:.1} GB of your graphics card right now (the desktop, browsers, Discord, games and \
+         overlays). Closing some of them, or turning off their hardware acceleration, can make room.",
+        plan.others_on_card as f64 / GIB
+    ))
 }
 
 /// Guesses the fit from the model's size before it is downloaded, assuming it may be read from an SSD.
@@ -877,6 +907,19 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_says_how_much_other_programs_hold() {
+        use super::{fit_from_plan, parse_plan, Verdict};
+        let mut p = parse_plan(FIXTURE).unwrap();
+        // The fixture's card: 17,066,360,832 total, 13,824,024,576 free before the model.
+        assert_eq!(p.others_on_card, 17_066_360_832 - 13_824_024_576);
+        assert!(!fit_from_plan(&p).why.contains("Other programs"));
+        p.verdict = Verdict::No;
+        assert!(fit_from_plan(&p).why.contains("Other programs are using 3.0 GB"));
+        p.others_on_card = 200 << 20;
+        assert!(!fit_from_plan(&p).why.contains("Other programs"));
+    }
+
+    #[test]
     fn kv_refusals_pick_the_closest_accepted_format() {
         use super::kv_substitute;
         let gemma = "basalt gemma4: error: --kv int8: invalid value; accepted: fp16 (default), fp8";
@@ -947,6 +990,7 @@ mod tests {
         // Parts that are larger than the card are squeezed to fit it, so the bar never overflows.
         let cards = vec![RawCard {
             total: 1_000,
+            free: 0,
             weights: 5_000,
             kv: RawCardKv { bytes: 200 },
             workspace: 0,
