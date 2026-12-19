@@ -138,7 +138,9 @@ export function ModelsTable({ rows, selectedId, onSelect, sort, onSort, widths, 
       </thead>
       <tbody>
         {rows.flatMap((head) => {
-          const vOpen = !!open[`versions:${head.id}`];
+          // A version opened from its model's page shows where it sits: its group opens.
+          const holdsSelected = !!head.versions?.some((v) => v.id === selectedId);
+          const vOpen = open[`versions:${head.id}`] ?? holdsSelected;
           const vs = head.versions ?? [];
           return [...rowFor(head, false, vs.length, vOpen), ...(vOpen ? vs.flatMap((v) => rowFor(v, true, 0, false)) : [])];
         })}

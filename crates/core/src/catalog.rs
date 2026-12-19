@@ -810,17 +810,36 @@ fn assign_families(
                 _ => break,
             }
         }
+        let by_name_in = |text: &str| {
+            let t = squash(text);
+            by_name.iter().find(|(n, _)| t.contains(n.as_str())).map(|(_, id)| id.clone())
+        };
         let official = chain
             .iter()
             .find_map(|b| by_repo.get(&b.to_ascii_lowercase()).cloned())
-            .or_else(|| {
-                let name = squash(&m.name);
-                by_name
-                    .iter()
-                    .find(|(n, _)| name.contains(n.as_str()))
-                    .map(|(_, id)| id.clone())
-            });
+            .or_else(|| by_name_in(&m.name))
+            .or_else(|| chain.iter().find_map(|b| by_name_in(short_id(b))));
         m.family = official.or_else(|| chain.last().map(|b| b.to_ascii_lowercase()));
+    }
+    // A version of a version whose middle step is itself in the list joins that step's model.
+    for _ in 0..5 {
+        let mut changed = false;
+        for i in 0..community.len() {
+            let Some(f) = community[i].family.clone() else { continue };
+            let next = community
+                .iter()
+                .find(|o| o.repo.eq_ignore_ascii_case(&f) && !o.repo.eq_ignore_ascii_case(&community[i].repo))
+                .and_then(|o| o.family.clone());
+            if let Some(n) = next {
+                if !n.eq_ignore_ascii_case(&f) {
+                    community[i].family = Some(n);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
     }
 }
 
@@ -1114,6 +1133,20 @@ fn remember_found_at(app_dir: &Path, repos: &[String], now: u64) -> Result<()> {
     save_json(&config_dir(app_dir).join("found-community.json"), &out)
 }
 
+fn bases_file(app_dir: &Path) -> PathBuf {
+    config_dir(app_dir).join("found-bases.json")
+}
+
+/// Remembers the original model of repositories found with "Search Hugging Face", so the list can fold them
+/// under it (best effort; at most a few hundred entries).
+fn remember_bases(app_dir: &Path, new: Vec<(String, String)>) {
+    let mut all: BTreeMap<String, String> = load_json(&bases_file(app_dir)).unwrap_or_default();
+    all.extend(new);
+    if all.len() <= 400 {
+        let _ = save_json(&bases_file(app_dir), &all);
+    }
+}
+
 /// Forgets a model added by link.
 pub fn remove_added(app_dir: &Path, repo: &str) -> Result<()> {
     let mut all = load_added(app_dir)?;
@@ -1231,7 +1264,11 @@ impl CatalogService {
         let cache_path = config_dir(&self.app_dir).join("hf-cache.json");
         let mut cache: HfCache = load_json(&cache_path).unwrap_or_default();
         let mut out = Vec::new();
+        let mut bases: Vec<(String, String)> = Vec::new();
         for hit in hits.into_iter().take(SEARCH_LOOKUPS) {
+            if let Some(b) = &hit.base_model {
+                bases.push((hit.repo.clone(), b.clone()));
+            }
             let Some(files) = self.listing_cached(&mut cache, &hit.repo).await else {
                 continue;
             };
@@ -1262,6 +1299,9 @@ impl CatalogService {
             .collect();
         if !found.is_empty() {
             remember_found(&self.app_dir, &found)?;
+        }
+        if !bases.is_empty() {
+            remember_bases(&self.app_dir, bases);
         }
         Ok(out)
     }
@@ -1416,6 +1456,13 @@ impl CatalogService {
                 if let Some(s) = crate::hf::cached_stats(&self.app_dir, repo) {
                     stats.insert(repo.clone(), s);
                 }
+            }
+        }
+        let found_bases: BTreeMap<String, String> = load_json(&bases_file(&self.app_dir)).unwrap_or_default();
+        for (repo, base) in found_bases {
+            let s = stats.entry(repo).or_default();
+            if s.base_model.is_none() {
+                s.base_model = Some(base);
             }
         }
 
@@ -1810,7 +1857,14 @@ mod tests {
             mk("d/Other2", "Other two", "d/Other2", None),
             mk("g/Lone", "Something else", "g/Lone", None),
         ];
+        // A version of "h/Mid", which isn't in stats but is in the list and matches by name.
+        stats.insert("i/Deep".to_string(), st(Some("h/Mid")));
+        community.push(mk("h/Mid", "Qwen4 35B A3B Mid", "h/Mid", None));
+        community.push(mk("i/Deep", "Deep", "i/Deep", None));
         assign_families(&[official, flash], &mut community, &stats);
+        assert_eq!(community[7].family.as_deref(), Some("Qwen4-35B-A3B"));
+        assert_eq!(community[8].family.as_deref(), Some("Qwen4-35B-A3B"));
+        community.truncate(7);
         let fam: Vec<Option<&str>> = community.iter().map(|m| m.family.as_deref()).collect();
         assert_eq!(
             fam,
