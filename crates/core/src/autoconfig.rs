@@ -444,6 +444,18 @@ pub fn kv_for(simple: &SimpleSettings) -> &'static str {
     }
 }
 
+/// The KV type the model really takes: the settings' choice when the plan lists it (Basalt lists the formats the
+/// model accepts), else the one Basalt planned with (a model that refused Onyx's choice was planned again with one
+/// it accepts, such as Gemma 4's fp8 in place of int8).
+pub fn kv_planned<'a>(simple: &SimpleSettings, plan: &'a Plan) -> &'a str {
+    let wanted = kv_for(simple);
+    if plan.kv.is_empty() || plan.largest_context.is_empty() || plan.largest_context.contains_key(wanted) {
+        wanted
+    } else {
+        &plan.kv
+    }
+}
+
 /// The context to ask Basalt to plan for, before its answer is known.
 pub fn requested_context(simple: &SimpleSettings, model_max: u64) -> u64 {
     match simple.conversation_length {
@@ -461,7 +473,7 @@ pub fn requested_context(simple: &SimpleSettings, model_max: u64) -> u64 {
 
 /// The context that goes into the config, given the plan: the choice, held to what the plan says starts.
 pub fn resolve_context(simple: &SimpleSettings, plan: &Plan, model_max: u64) -> u64 {
-    let kv = kv_for(simple);
+    let kv = kv_planned(simple, plan);
     let starts = plan
         .largest_context
         .get(kv)
@@ -555,7 +567,7 @@ pub(crate) fn build_entry(
     gpu: &str,
 ) -> Map<String, Value> {
     let simple = &settings.simple;
-    let kv = kv_for(simple);
+    let kv = kv_planned(simple, plan);
 
     let mut entry = Map::new();
     entry.insert("model".into(), json!(model.path));
@@ -979,6 +991,35 @@ mod tests {
 
     fn plan() -> Plan {
         parse_plan(PLAN).unwrap()
+    }
+
+    #[test]
+    fn a_model_that_refused_int8_gets_the_format_basalt_planned_with() {
+        let mut p = plan();
+        p.kv = "fp8".into();
+        let limit = *p.largest_context.values().next().unwrap();
+        p.largest_context = [("fp16".to_string(), limit), ("fp8".to_string(), limit)].into();
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &p,
+            &Settings::default(),
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(cfg["models"][0]["kv"], "fp8");
+        // A plan that lists int8 keeps it.
+        let cfg = build_config(
+            &qwen4(),
+            &hw(DriveKind::Nvme, OsFamily::Windows),
+            &plan(),
+            &Settings::default(),
+            &always(),
+            &ServerContext::default(),
+        )
+        .unwrap();
+        assert_eq!(cfg["models"][0]["kv"], "int8");
     }
 
     #[test]
