@@ -394,9 +394,36 @@ pub async fn run_plan_with(
     extra: &[String],
     env: &[(String, String)],
 ) -> Result<Plan> {
+    match run_plan_once(basalt_dir, model_path, kv, ctx, gpu, mmap_experts, extra, env).await {
+        // Each model family takes its own memory formats (Gemma 4: fp16 or fp8; Qwen: int8, nvfp4…). When Basalt
+        // refuses the one Onyx asked for, ask once more with the closest one it named.
+        Err(KvRefused(Some(other), _)) => {
+            run_plan_once(basalt_dir, model_path, &other, ctx, gpu, mmap_experts, extra, env)
+                .await
+                .map_err(|e| e.1)
+        }
+        r => r.map_err(|e| e.1),
+    }
+}
+
+/// A failed plan, with the accepted memory format to try instead when Basalt refused the one asked for.
+struct KvRefused(Option<String>, OnyxError);
+
+#[allow(clippy::too_many_arguments)]
+async fn run_plan_once(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    mmap_experts: bool,
+    extra: &[String],
+    env: &[(String, String)],
+) -> std::result::Result<Plan, KvRefused> {
+    let fail = |e: OnyxError| KvRefused(None, e);
     let exe = basalt_dir.join("bin").join(basalt_exe());
     if !exe.is_file() {
-        return Err(OnyxError::Tool("Basalt is not installed yet".into()));
+        return Err(fail(OnyxError::Tool("Basalt is not installed yet".into())));
     }
     let mut cmd = crate::proc::command(&exe);
     cmd.current_dir(basalt_dir)
@@ -426,22 +453,58 @@ pub async fn run_plan_with(
     no_window(&mut cmd);
     let out = tokio::time::timeout(Duration::from_secs(90), crate::proc::output(&mut cmd))
         .await
-        .map_err(|_| OnyxError::Tool("Basalt took too long to check this model.".into()))?
-        .map_err(|e| OnyxError::Tool(format!("Basalt could not start ({e})")))?;
+        .map_err(|_| fail(OnyxError::Tool("Basalt took too long to check this model.".into())))?
+        .map_err(|e| fail(OnyxError::Tool(format!("Basalt could not start ({e})"))))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let start = stdout.find('{').ok_or_else(|| {
+    let Some(start) = stdout.find('{') else {
         let err = String::from_utf8_lossy(&out.stderr);
-        OnyxError::Tool(format!(
-            "Basalt's memory check printed nothing. {}",
-            err.lines().last().unwrap_or("")
-        ))
-    })?;
-    let mut plan = parse_plan(&stdout[start..])?;
+        return Err(KvRefused(
+            kv_substitute(&err, kv),
+            OnyxError::Tool(format!(
+                "Basalt's memory check printed nothing. {}",
+                err.lines().last().unwrap_or("")
+            )),
+        ));
+    };
+    let mut plan = parse_plan(&stdout[start..]).map_err(fail)?;
     plan.mmap_experts = mmap_experts;
     if mmap_experts {
         plan.split = plan.split.take().map(MemorySplit::read_from_ssd);
     }
     Ok(plan)
+}
+
+/// When Basalt refuses `--kv <wanted>` for this model ("--kv int8: invalid value; accepted: fp16 (default), fp8"),
+/// the accepted format closest to what was wanted: the memory-saving ones first, then the model's default.
+/// None when the message is something else, or names nothing new to try.
+pub fn kv_substitute(stderr: &str, wanted: &str) -> Option<String> {
+    let line = stderr
+        .lines()
+        .find(|l| l.contains("--kv") && l.contains("invalid value") && l.contains("accepted:"))?;
+    let list = line.split("accepted:").nth(1)?;
+    let mut default = None;
+    let accepted: Vec<String> = list
+        .split(',')
+        .filter_map(|part| {
+            let name = part.split_whitespace().next()?.trim().to_string();
+            if part.contains("(default)") {
+                default = Some(name.clone());
+            }
+            (!name.is_empty()).then_some(name)
+        })
+        .collect();
+    let prefer: &[&str] = if wanted == "nvfp4" {
+        &["nvfp4", "fp8", "int8"]
+    } else {
+        &["int8", "fp8"]
+    };
+    prefer
+        .iter()
+        .map(|p| p.to_string())
+        .find(|p| accepted.contains(p))
+        .or(default)
+        .or_else(|| accepted.first().cloned())
+        .filter(|k| k != wanted)
 }
 
 /// Plans like Onyx Studio will start the model: if the model only fails because its experts don't fit in
@@ -757,6 +820,23 @@ pub fn suggest_max_running(paired_devices: usize, coding_app_connected: bool) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kv_refusals_pick_the_closest_accepted_format() {
+        use super::kv_substitute;
+        let gemma = "basalt gemma4: error: --kv int8: invalid value; accepted: fp16 (default), fp8";
+        assert_eq!(kv_substitute(gemma, "int8").as_deref(), Some("fp8"));
+        assert_eq!(kv_substitute(gemma, "nvfp4").as_deref(), Some("fp8"));
+        let deepseek = "error: --kv nvfp4: invalid value; accepted: fp8 (default), fp16";
+        assert_eq!(kv_substitute(deepseek, "nvfp4").as_deref(), Some("fp8"));
+        let hy = "error: --kv int8: invalid value; accepted: fp16 (default), fp8, f32";
+        assert_eq!(kv_substitute(hy, "int8").as_deref(), Some("fp8"));
+        let only = "error: --kv int8: invalid value; accepted: fp16 (default)";
+        assert_eq!(kv_substitute(only, "int8").as_deref(), Some("fp16"));
+        // Another error, or nothing new to try, is not retried.
+        assert_eq!(kv_substitute("error: model file not found", "int8"), None);
+        assert_eq!(kv_substitute("error: --kv fp8: invalid value; accepted: fp8 (default)", "fp8"), None);
+    }
+
     use super::*;
 
     const FIXTURE: &str = include_str!("../../../docs/reference/fixtures/basalt-plan.json");
