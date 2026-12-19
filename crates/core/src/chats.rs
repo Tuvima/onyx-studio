@@ -430,8 +430,19 @@ fn write_lock() -> std::sync::MutexGuard<'static, ()> {
     CHAT_WRITES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Chat files deleted while this app runs. A reply still finishing (stopped, but not yet saved) must not bring a
+/// deleted chat back by saving into it. Chat ids are random, so a deleted id is never used again.
+fn deleted_chats() -> std::sync::MutexGuard<'static, std::collections::HashSet<std::path::PathBuf>> {
+    static DELETED: std::sync::OnceLock<Mutex<std::collections::HashSet<std::path::PathBuf>>> = std::sync::OnceLock::new();
+    DELETED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Writes a chat exactly as given (every branch) and updates the search index. Hold [`write_lock`].
+/// A chat deleted earlier in this run is not written again.
 fn write_full(app: &Path, chat: &mut Chat) -> Result<()> {
+    if deleted_chats().contains(&chat_file(app, &chat.id)) {
+        return Ok(());
+    }
     for m in chat
         .messages
         .iter_mut()
@@ -741,6 +752,10 @@ fn sanitize_file_parts(chat: &mut Chat, stored: Option<&Chat>) -> Result<()> {
 /// Deletes a chat and the files sent in it.
 pub fn delete_chat(app: &Path, id: &str) -> Result<()> {
     check_id(id)?;
+    // Under the write lock, so a reply that is saving right now either finishes first (and is removed with the
+    // chat) or finds the chat deleted and writes nothing.
+    let _w = write_lock();
+    deleted_chats().insert(chat_file(app, id));
     match std::fs::remove_file(chat_file(app, id)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -2638,7 +2653,7 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn chat(model: ModelRef) -> Chat {
+    pub(super) fn chat(model: ModelRef) -> Chat {
         Chat {
             id: String::new(),
             title: String::new(),
@@ -4464,6 +4479,17 @@ mod tool_loop_tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_reply_saved_after_its_chat_was_deleted_does_not_bring_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = save_chat(dir.path(), super::tests::chat(ModelRef::local("q"))).unwrap();
+        delete_chat(dir.path(), &c.id).unwrap();
+        // The stopped reply's late save.
+        let _ = save_chat_exact(dir.path(), c.clone());
+        assert!(!chat_file(dir.path(), &c.id).exists());
+        assert!(list_chats(dir.path()).unwrap().iter().all(|x| x.id != c.id));
     }
 
     #[tokio::test]

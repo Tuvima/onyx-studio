@@ -730,6 +730,16 @@ pub struct StartParams<'a> {
 /// Ends Basalt processes that run with `config_path` (Onyx Studio's own config file) and that this run of Onyx
 /// Studio did not start: leftovers from an earlier run. Returns how many were ended. A Basalt the person started
 /// themselves uses another config (or none) and is never touched.
+/// Stops the Basalt this manager started (politely first), so a new start never attaches to it as if someone else
+/// had started it, nor ends it as a leftover. Does nothing for an attached external Basalt (no pid).
+async fn stop_own_first(mgr: &ServerManager) -> Result<()> {
+    let own = mgr.inner.pid.lock().unwrap().is_some();
+    if own {
+        mgr.stop_server().await?;
+    }
+    Ok(())
+}
+
 /// A process is a leftover when it is a Basalt using Onyx's config file and is neither this app nor the Basalt this
 /// run started itself.
 fn is_leftover(pid: u32, me: u32, own: Option<u32>, cmd: &[std::ffi::OsString], config_path: &Path) -> bool {
@@ -785,9 +795,7 @@ pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<Ser
     })?;
     // This run's own Basalt (switching models, for example) is stopped politely first: it is never a "leftover"
     // and never attached to as if someone else had started it.
-    if mgr.inner.pid.lock().unwrap().is_some() {
-        mgr.stop_server().await?;
-    }
+    stop_own_first(mgr).await?;
     let mut choice = pick_port(p.first_port).await?;
     if let (PortChoice::Basalt(port), true) = (choice, p.replace_leftovers) {
         // A Basalt that Onyx Studio itself started earlier (it runs with Onyx's own config file) and that outlived
@@ -996,6 +1004,24 @@ mod tests {
         assert!(!alive, "process {pid} should be gone");
         let seen = changes.lock().unwrap().clone();
         assert!(seen.contains(&ServerState::Starting) && seen.contains(&ServerState::Running));
+    }
+
+    #[tokio::test]
+    async fn a_new_start_stops_this_runs_own_basalt_first() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_basalt(&dir.path().join("basalt"), "exec sleep 60");
+        let health = health_server(HEALTH).await;
+        let mgr = ServerManager::new(|_| {}).unwrap().with_base_url(&health.uri());
+        mgr.start(launch(dir.path(), 18081)).await.unwrap();
+        wait_for(&mgr, ServerState::Running).await;
+        let pid = mgr.inner.pid.lock().unwrap().unwrap();
+        stop_own_first(&mgr).await.unwrap();
+        assert_eq!(mgr.status().state, ServerState::Stopped);
+        // SAFETY: probing whether the stopped process still exists.
+        assert!(unsafe { libc::kill(pid as i32, 0) } != 0, "process {pid} should be gone");
+        // Nothing of ours running: nothing to stop.
+        stop_own_first(&mgr).await.unwrap();
+        assert_eq!(mgr.status().state, ServerState::Stopped);
     }
 
     #[tokio::test]

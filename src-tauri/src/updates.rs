@@ -246,8 +246,9 @@ pub async fn download_update(app: AppHandle, state: State<'_, UpdateState>) -> R
 #[tauri::command]
 pub async fn restart_to_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), ApiError> {
     let (update, bytes) = {
-        let mut pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (pending.update.clone(), pending.bytes.take())
+        let pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // A copy: if installing fails, "Restart to update" can be pressed again without downloading again.
+        (pending.update.clone(), pending.bytes.clone())
     };
     let (Some(update), Some(bytes)) = (update, bytes) else {
         return Err(update_error("The update isn't downloaded yet."));
@@ -269,13 +270,26 @@ pub async fn restart_to_update(app: AppHandle, state: State<'_, UpdateState>) ->
     };
     if update.install(bytes).is_err() {
         #[cfg(not(client_only))]
-        if was_running {
+        let restarted = was_running && {
             use tauri::Manager;
-            if let Some(app_state) = app.try_state::<crate::state::AppState>() {
-                let _ = crate::commands::start_server_impl(&app_state, None, app_state.started_by_os).await;
+            match app.try_state::<crate::state::AppState>() {
+                Some(app_state) => crate::commands::start_server_impl(&app_state, None, app_state.started_by_os).await.is_ok(),
+                None => false,
             }
-        }
-        return Err(update_error("Couldn't install the update. Your AI was started again."));
+        };
+        #[cfg(client_only)]
+        let restarted = false;
+        #[cfg(not(client_only))]
+        let ai_off = was_running && !restarted;
+        #[cfg(client_only)]
+        let ai_off = false;
+        return Err(update_error(if restarted {
+            "Couldn't install the update. Your AI was started again."
+        } else if ai_off {
+            "Couldn't install the update, and your AI is off. Start it from the bottom-left corner."
+        } else {
+            "Couldn't install the update. Try again."
+        }));
     }
     // Installing closes the app on Windows; elsewhere, start the new version.
     app.restart()

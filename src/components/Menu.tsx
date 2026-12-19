@@ -49,6 +49,8 @@ export function Menu({ label, ariaLabel, items, align = "left", up, className, t
   const trigger = () => root.current?.querySelector<HTMLElement>("button[aria-haspopup]");
   function onListKey(e: React.KeyboardEvent) {
     if (e.key === "Tab") {
+      // Focus goes back to the button first, so Tab carries on from there instead of falling to the page.
+      trigger()?.focus();
       setOpen(false);
       return;
     }
