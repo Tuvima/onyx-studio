@@ -285,7 +285,7 @@ export function SetupRoute() {
           </label>
         </section>
         {error ? <p role="alert" className="m-0 text-error">{error}</p> : null}
-        <p className="m-0 text-[13px] text-text-secondary">You can move models or change this later in Settings › This computer.</p>
+        <p className="m-0 text-[13px] text-text-secondary">You can move models or change this later in Settings › Engine and folders.</p>
       </Frame>
     );
   }
