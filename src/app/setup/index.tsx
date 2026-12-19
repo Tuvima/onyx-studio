@@ -5,6 +5,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, FolderOpen, Package, Search } from "lucide-react";
 import { adoptBasalt, adoptModels, getCatalog, getHardwareReport, getInstallStatus, getLocations, listDrives, listLocalModels, pauseDownload, pickFolder, recommend, scanExisting, setLocations, startDownload } from "../../lib/api";
 import { idMatches } from "../../lib/catalogIds";
+import { localModel } from "../../lib/api";
+import { usePrefs } from "../chat/prefs";
 import type { CatalogModel, Recommendation } from "../../lib/api";
 import { Button, cx, formatBytes, formatSpeed, toShownError, useDownloads } from "../../components";
 import { chipAbilities, ABILITY_LABELS } from "../models/modelRows";
@@ -330,6 +332,12 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
   const onPc = (id: string) => (local.data ?? []).some((l) => idMatches(catalog.data ?? [], l.catalogId, id));
   const current = picks.find((p) => p.model.id === modelId) ?? picks[0] ?? null;
   const currentOnPc = current !== null && onPc(current.model.id);
+  const setLastModel = usePrefs((s) => s.setLastModel);
+  const chatWithCurrent = () => {
+    const file = current ? (local.data ?? []).find((l) => idMatches(catalog.data ?? [], l.catalogId, current.model.id)) : undefined;
+    if (file) setLastModel(localModel(file.catalogId ?? file.id));
+    void leave("done", "/chat");
+  };
   const start = useMutation({
     mutationFn: () => startDownload(current!.model.id, current!.rec.pack.file),
     onSuccess: () => {
@@ -360,7 +368,7 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
               Skip for now
             </button>
             {currentOnPc && current ? (
-              <Button variant="primary" className="min-h-11 px-[22px]" onClick={() => void leave("done", "/chat")}>
+              <Button variant="primary" className="min-h-11 px-[22px]" onClick={chatWithCurrent}>
                 Start chatting with {current.model.name}
               </Button>
             ) : (

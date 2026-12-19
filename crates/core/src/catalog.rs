@@ -1140,11 +1140,16 @@ fn bases_file(app_dir: &Path) -> PathBuf {
 /// Remembers the original model of repositories found with "Search Hugging Face", so the list can fold them
 /// under it (best effort; at most a few hundred entries).
 fn remember_bases(app_dir: &Path, new: Vec<(String, String)>) {
-    let mut all: BTreeMap<String, String> = load_json(&bases_file(app_dir)).unwrap_or_default();
-    all.extend(new);
-    if all.len() <= 400 {
-        let _ = save_json(&bases_file(app_dir), &all);
+    // Newest first; the oldest fall off past 400.
+    let old: Vec<(String, String)> = load_json(&bases_file(app_dir)).unwrap_or_default();
+    let mut all = new;
+    for (r, b) in old {
+        if !all.iter().any(|(x, _)| x.eq_ignore_ascii_case(&r)) {
+            all.push((r, b));
+        }
     }
+    all.truncate(400);
+    let _ = save_json(&bases_file(app_dir), &all);
 }
 
 /// Forgets a model added by link.
@@ -1458,9 +1463,11 @@ impl CatalogService {
                 }
             }
         }
-        let found_bases: BTreeMap<String, String> = load_json(&bases_file(&self.app_dir)).unwrap_or_default();
+        let found_bases: Vec<(String, String)> = load_json(&bases_file(&self.app_dir)).unwrap_or_default();
         for (repo, base) in found_bases {
-            let s = stats.entry(repo).or_default();
+            // The stats key as already spelled, when there is one (Hugging Face names ignore case).
+            let key = stats.keys().find(|k| k.eq_ignore_ascii_case(&repo)).cloned().unwrap_or(repo);
+            let s = stats.entry(key).or_default();
             if s.base_model.is_none() {
                 s.base_model = Some(base);
             }

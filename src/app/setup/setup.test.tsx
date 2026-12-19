@@ -59,6 +59,8 @@ describe("simplified setup", () => {
     await userEvent.click(await screen.findByRole("button", { name: /^Start chatting with/ }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chat"));
     expect(start).not.toHaveBeenCalled();
+    const { usePrefs } = await import("../chat/prefs");
+    expect(usePrefs.getState().lastModel).toEqual({ provider: "local", model: "Qwen4-35B-A3B" });
   });
 
   it("shows on a first launch only, and Skip is remembered", async () => {
