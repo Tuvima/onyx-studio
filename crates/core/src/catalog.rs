@@ -683,7 +683,8 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
         let known: Vec<String> = models.iter().map(|m| m.repo.to_ascii_lowercase()).collect();
         // (repo, packs) in order, then grouped by their files: copies of one upload by other people are one row.
         let mut seen: Vec<&String> = Vec::new();
-        let mut groups: Vec<(Option<String>, Vec<(&String, Vec<Pack>)>)> = Vec::new();
+        type Member<'a> = (&'a String, Vec<Pack>);
+        let mut groups: Vec<(Option<String>, Vec<Member>)> = Vec::new();
         for repo in &input.community_repos {
             if known.contains(&repo.to_ascii_lowercase())
                 || seen.iter().any(|r| r.eq_ignore_ascii_case(repo))

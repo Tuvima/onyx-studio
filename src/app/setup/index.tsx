@@ -90,7 +90,7 @@ export function SetupRoute() {
   const foundBytes = foundFolders.reduce((n, f) => n + f.models.reduce((m, x) => m + x.size, 0), 0);
   const foundWhere = foundBasalt?.dir ?? foundFolders[0]?.folder ?? "";
 
-  async function useFound() {
+  async function adoptFound() {
     setAdopting(true);
     setFoundNote(null);
     try {
@@ -160,7 +160,7 @@ export function SetupRoute() {
                 {foundCount > 0 ? `${foundCount} ${foundCount === 1 ? "model" : "models"} (${formatBytes(foundBytes)})` : ""}.
               </span>
             </div>
-            <Button variant="ghost" className="border border-ember-500" disabled={adopting} onClick={() => void useFound()}>
+            <Button variant="ghost" className="border border-ember-500" disabled={adopting} onClick={() => void adoptFound()}>
               {adopting ? "Checking…" : "Use them"}
             </Button>
           </div>
