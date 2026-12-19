@@ -980,6 +980,7 @@ mod tests {
             downloads: None,
             updated: None,
             uploads: Vec::new(),
+            family: None,
         }]
     }
 

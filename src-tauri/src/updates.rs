@@ -149,8 +149,14 @@ pub async fn check_for_update(
             message: Some("Updates aren't set up in this build.".into()),
         });
     }
+    // A check that hangs (a stalled connection to GitHub) would leave "Checking…" up for good: it gives up after
+    // five minutes (GitHub can be slow from some networks: three minutes on one real PC) and says it couldn't check.
+    // (The limit is around the check only: the updater's own request timeout would also cut the download short.)
     let checked = match app.updater() {
-        Ok(updater) => updater.check().await,
+        Ok(updater) => match tokio::time::timeout(std::time::Duration::from_secs(300), updater.check()).await {
+            Ok(r) => r,
+            Err(_) => return Ok(quiet("Couldn't reach GitHub to check for updates. Try again later.")),
+        },
         Err(e) => Err(e),
     };
     match checked {

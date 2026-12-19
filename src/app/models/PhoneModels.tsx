@@ -34,6 +34,7 @@ export function PhoneList({ rows, onSelect }: { rows: ModelRow[]; onSelect: (id:
                   <span className="truncate text-[13px] font-semibold text-stone-50">{r.name}</span>
                   {status ? <span className={cx("shrink-0 text-[11px]", status.tone)}>{phone && status.text === "On this PC" ? "On host" : status.text}</span> : null}
                   {r.uploads.length > 1 ? <span className="shrink-0 text-[11px] text-text-secondary">{r.uploads.length} uploads</span> : null}
+                  {r.versions?.length ? <span className="shrink-0 text-[11px] text-text-secondary">+{r.versions.length} versions</span> : null}
                 </span>
                 <span className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-xs text-text-secondary">
                   <span className="min-w-12 shrink truncate">{r.maker}</span>

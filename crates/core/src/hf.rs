@@ -106,14 +106,7 @@ pub fn parse_model_info(repo: &str, json: &[u8]) -> Result<HfInfo> {
             .find_map(|t| t.strip_prefix(prefix).map(String::from))
     };
     let license = card_str("license").or_else(|| tag_value("license:"));
-    let base_model = card_str("base_model").or_else(|| {
-        // "base_model:quantized:Qwen/X" and "base_model:Qwen/X" both appear on Hugging Face.
-        raw.tags.iter().find_map(|t| {
-            let rest = t.strip_prefix("base_model:")?;
-            let rest = rest.rsplit(':').next().unwrap_or(rest);
-            rest.contains('/').then(|| rest.to_string())
-        })
-    });
+    let base_model = card_str("base_model").or_else(|| base_from_tags(&raw.tags));
     let parameters = raw.safetensors["total"].as_u64();
     let task = raw.pipeline_tag.as_deref().map(task_words);
     Ok(HfInfo {
@@ -129,6 +122,16 @@ pub fn parse_model_info(repo: &str, json: &[u8]) -> Result<HfInfo> {
     })
 }
 
+/// The model a repository was made from, from Hugging Face's tags ("base_model:quantized:Qwen/X" and
+/// "base_model:Qwen/X" both appear).
+pub fn base_from_tags(tags: &[String]) -> Option<String> {
+    tags.iter().find_map(|t| {
+        let rest = t.strip_prefix("base_model:")?;
+        let rest = rest.rsplit(':').next().unwrap_or(rest);
+        rest.contains('/').then(|| rest.to_string())
+    })
+}
+
 /// P37: one repository in a Hugging Face search answer (`GET /api/models?search=…`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,6 +143,9 @@ pub struct HfSearchHit {
     pub downloads: Option<u64>,
     pub likes: Option<u64>,
     pub last_modified: Option<String>,
+    /// The model it was made from, when its tags say.
+    #[serde(default)]
+    pub base_model: Option<String>,
 }
 
 /// Parses the answer of a Hugging Face model search. Entries without a usable "owner/name" are dropped.
@@ -155,6 +161,7 @@ pub fn parse_search_results(json: &[u8]) -> Result<Vec<HfSearchHit>> {
         last_modified: Option<String>,
         private: bool,
         gated: serde_json::Value,
+        tags: Vec<String>,
     }
     let raw: Vec<Raw> = serde_json::from_slice(json)
         .map_err(|_| OnyxError::Invalid("Hugging Face sent something we couldn't read.".into()))?;
@@ -178,6 +185,7 @@ pub fn parse_search_results(json: &[u8]) -> Result<Vec<HfSearchHit>> {
                 downloads: r.downloads,
                 likes: r.likes,
                 last_modified: r.last_modified,
+                base_model: base_from_tags(&r.tags),
             })
         })
         .collect())
@@ -223,6 +231,7 @@ pub fn cached_stats(app_dir: &Path, repo: &str) -> Option<crate::catalog::RepoSt
     Some(crate::catalog::RepoStats {
         downloads: i.downloads,
         updated: i.last_modified,
+        base_model: i.base_model,
     })
 }
 

@@ -132,6 +132,42 @@ export interface DetailProps {
   /** P37: the download of this model's newer version, when one is running. */
   updateDownload?: DownloadItem | null;
   onUpdate?: () => void;
+  /** 0.8.3: community versions of this model (changed or repackaged by other people), and how to open one. */
+  versions?: ModelRow[];
+  onSelectVersion?: (id: string) => void;
+}
+
+/** 0.8.3: the versions folded under a model in the list, most downloaded first, each opening its own page. */
+function VersionsSection({ versions, onSelect }: { versions: ModelRow[]; onSelect: (id: string) => void }) {
+  const [all, setAll] = useState(false);
+  const sorted = [...versions].sort((a, b) => (b.downloads ?? 0) - (a.downloads ?? 0));
+  const shown = all ? sorted : sorted.slice(0, 8);
+  return (
+    <section aria-label="Community versions" className="flex flex-col gap-2">
+      <h3 className="m-0 text-base font-semibold text-stone-50">Community versions ({versions.length})</h3>
+      <p className="m-0 text-[13px] text-text-secondary">
+        Other people's changed or repackaged copies of this model, for example with refusals removed or packed smaller. Onyx Studio can't vouch for them.
+      </p>
+      <ul className="m-0 flex list-none flex-col p-0">
+        {shown.map((v) => (
+          <li key={v.id} className="border-b border-stone-850 last:border-b-0">
+            <button type="button" onClick={() => onSelect(v.id)} className="flex min-h-11 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-1 text-left text-inherit hover:bg-stone-900">
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-[13px] font-semibold text-stone-50">{v.name}</span>
+                <span className="truncate text-xs text-text-secondary">{v.maker}</span>
+              </span>
+              <span className="shrink-0 text-xs tabular-nums text-stone-200">{v.bytes > 0 ? formatBytes(v.bytes) : "–"}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {sorted.length > 8 ? (
+        <Button variant="ghost" className="self-start" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${sorted.length}`}
+        </Button>
+      ) : null}
+    </section>
+  );
 }
 
 /** P37: "A new version of this model is out · Update", and what the update is doing. */
@@ -168,7 +204,7 @@ export function UpdateNotice({ name, update, download, busy, onUpdate }: { name:
 }
 
 /** The right-hand pane: this PC, the model, the download card, what it can do, technical details. */
-export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate }: DetailProps) {
+export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate, versions = [], onSelectVersion }: DetailProps) {
   const [tech, setTech] = useState(false);
   const { openLink, dialog: linkDialog } = useLinkPrompt();
   const repo = r.catalog?.repo ?? "";
@@ -343,6 +379,8 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
           </div>
         )}
       </section>
+
+      {versions.length > 0 && onSelectVersion ? <VersionsSection versions={versions} onSelect={onSelectVersion} /> : null}
 
       {repo ? (
         <section aria-label="Model card section" className="flex flex-col gap-3">

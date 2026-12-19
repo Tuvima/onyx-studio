@@ -44,6 +44,25 @@ describe("simplified setup", () => {
     await waitFor(() => expect(set).toHaveBeenCalledWith("E:\\Mine\\basalt", "E:\\Mine\\my-models"));
   });
 
+  it("a pick that is already on this PC is used, not downloaded again", async () => {
+    vi.spyOn(api, "listLocalModels").mockResolvedValue([{ id: "q", file: "Qwen4-35B-A3B-NVFP4.basalt", path: "E:\\LocalAI\\basalt\\models\\Qwen4-35B-A3B-NVFP4.basalt", size: 34_384_266_513, catalogId: "Qwen4-35B-A3B" }]);
+    const start = vi.spyOn(api, "startDownload");
+    renderWithProviders(<><Where /><App /></>, "/");
+    await screen.findByRole("heading", { name: "Where should Onyx keep things?" });
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("heading", { name: "Pick your first model" });
+    const group = await screen.findByRole("radiogroup", { name: "First model" });
+    await waitFor(() => expect(within(group).getAllByRole("radio").length).toBeGreaterThan(0));
+    const qwen = within(group).getAllByRole("radio").find((r) => r.textContent?.includes("Qwen4"));
+    expect(qwen?.textContent).toContain("On this PC");
+    await userEvent.click(qwen as HTMLElement);
+    await userEvent.click(await screen.findByRole("button", { name: /^Start chatting with/ }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chat"));
+    expect(start).not.toHaveBeenCalled();
+    const { usePrefs } = await import("../chat/prefs");
+    expect(usePrefs.getState().lastModel).toEqual({ provider: "local", model: "Qwen4-35B-A3B" });
+  });
+
   it("shows on a first launch only, and Skip is remembered", async () => {
     renderWithProviders(<><Where /><App /></>, "/");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/setup"));
@@ -80,6 +99,7 @@ describe("simplified setup", () => {
   it("walks the three steps: folder, first model, download in the background", async () => {
     const start = vi.spyOn(api, "startDownload").mockResolvedValue({} as never);
     vi.spyOn(api, "listDrives").mockResolvedValue([drive("D:\\", 1.6e12)]);
+    vi.spyOn(api, "listLocalModels").mockResolvedValue([]);
     renderWithProviders(<><Where /><App /></>, "/");
     await screen.findByRole("heading", { name: "Where should Onyx keep things?" });
     expect(await screen.findByText("D:\\Onyx")).toBeTruthy();

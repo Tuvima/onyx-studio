@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { referenceCatalog, referenceFits } from "../../lib/api";
 import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
-import { buildRows } from "./modelRows";
+import { buildRows, groupFamilies } from "./modelRows";
+import type { ModelRow } from "./modelRows";
 import { DEFAULT_FILTERS, DEFAULT_WIDTHS, SPLIT_DEFAULT, activePills, clampCol, clampSplit, nextSort, passesFilters, removePill, sanitizeView, sortBest, sortBy, useModelsView } from "./modelFilters";
 import type { Filters } from "./modelFilters";
 
@@ -178,5 +179,39 @@ describe("investigate: duplicate ids", () => {
     expect(none.filter((x) => x.state === "downloading")).toHaveLength(0);
     const single = buildRows({ catalog: [catalog[0]], local: [], downloads: [old], fits: {}, sources: allOn, status: undefined });
     expect(single[0].state).toBe("downloading");
+  });
+});
+
+describe("0.8.3: one row per model, community versions folded under it", () => {
+  const base = rows({ local: [], status: undefined });
+  const official = base.find((x) => x.id === "Qwen4-35B-A3B") as ModelRow;
+  const version = (id: string, family: string | null, extra: Partial<ModelRow> = {}): ModelRow => ({
+    ...official,
+    id,
+    name: id,
+    source: "community",
+    local: null,
+    state: "new",
+    catalog: { ...(official.catalog as NonNullable<ModelRow["catalog"]>), id, family },
+    ...extra,
+  });
+
+  it("folds versions under their model, keeps the list order and leaves other models alone", () => {
+    const other = base.find((x) => x.id === "Gemma-4-12B") as ModelRow;
+    const a = version("a/Abl", "Qwen4-35B-A3B");
+    const b = version("b/Heretic", "qwen4-35b-a3b");
+    const out = groupFamilies([a, other, official, b]);
+    expect(out.map((r) => r.id)).toEqual(["Qwen4-35B-A3B", "Gemma-4-12B"]);
+    expect(out[0].versions?.map((r) => r.id)).toEqual(["a/Abl", "b/Heretic"]);
+  });
+
+  it("versions of a model that isn't shown fold under the first of them; a downloaded version stays its own row", () => {
+    const a = version("a/X", "someone/mystery-7b");
+    const b = version("b/Y", "someone/mystery-7b");
+    const mine = version("c/Z", "someone/mystery-7b", { state: "downloaded", local: { id: "z", file: "z.basalt", path: "z", size: 1, catalogId: "c/Z" } });
+    const lone = version("d/Lone", null);
+    const out = groupFamilies([a, mine, b, lone]);
+    expect(out.map((r) => r.id)).toEqual(["a/X", "c/Z", "d/Lone"]);
+    expect(out[0].versions?.map((r) => r.id)).toEqual(["b/Y"]);
   });
 });

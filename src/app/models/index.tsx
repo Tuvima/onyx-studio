@@ -30,7 +30,7 @@ import {
 } from "../../lib/api";
 import { Button, Dialog, EmptyState, ErrorState, cx, formatBytes, toShownError, useDownloads } from "../../components";
 import type { ShownError } from "../../components";
-import { buildRows, updateDownloadId } from "./modelRows";
+import { buildRows, groupFamilies, updateDownloadId } from "./modelRows";
 import type { ModelRow } from "./modelRows";
 import { DEFAULT_FILTERS, makersOf, nextSort, passesFilters, sortBest, sortBy, useModelsView } from "./modelFilters";
 import type { Filters, SortCol } from "./modelFilters";
@@ -144,9 +144,11 @@ export function ModelsPage() {
   const mine = (r: ModelRow) => r.local !== null || r.state === "downloading" || r.state === "paused";
   const shown = useMemo(() => {
     const kept = allRows.filter((r) => (tab === "mine" ? mine(r) : true) && passesFilters(r, filters, query));
-    return sort ? sortBy(kept, sort) : sortBest(kept);
+    return groupFamilies(sort ? sortBy(kept, sort) : sortBest(kept));
   }, [allRows, tab, filters, query, sort]);
   const makers = useMemo(() => makersOf(allRows), [allRows]);
+  // Counts every model that matches, folded versions included.
+  const shownCount = shown.reduce((n, r) => n + 1 + (r.versions?.length ?? 0), 0);
   const clearFilters = () => {
     setQuery("");
     setFilters(DEFAULT_FILTERS);
@@ -255,6 +257,8 @@ export function ModelsPage() {
         }
       }}
       onBack={() => setDetailOpen(false)}
+      versions={shown.find((h) => h.id === selected.id)?.versions ?? []}
+      onSelectVersion={(id) => setPicked(id)}
     />
   ) : (
     <EmptyState title="Pick a model" description="Choose one from the list to see what it can do and how well it runs on this PC." />
@@ -372,10 +376,10 @@ export function ModelsPage() {
           )}
         </header>
         {wide ? (
-          <FilterBar filters={filters} onFilters={(f: Filters) => setFilters(f)} query={query} onQuery={setQuery} makers={makers} shown={shown.length} total={allRows.length} onClear={clearFilters} hasCopies={hasCopies} />
+          <FilterBar filters={filters} onFilters={(f: Filters) => setFilters(f)} query={query} onQuery={setQuery} makers={makers} shown={shownCount} total={allRows.length} onClear={clearFilters} hasCopies={hasCopies} />
         ) : (
           <div className="border-b border-stone-850 px-4 pb-2.5">
-            <PhoneFilterRow query={query} onQuery={setQuery} filters={filters} onFilters={setFilters} count={shown.length} onOpenSheet={() => setSheet(true)} onClear={clearFilters} />
+            <PhoneFilterRow query={query} onQuery={setQuery} filters={filters} onFilters={setFilters} count={shownCount} onOpenSheet={() => setSheet(true)} onClear={clearFilters} />
           </div>
         )}
         {extras}
@@ -397,7 +401,7 @@ export function ModelsPage() {
         filters={filters}
         onFilters={setFilters}
         makers={makers}
-        count={shown.length}
+        count={shownCount}
         sort={sort?.col ?? "best"}
         onSort={(v) => setSort(v === "best" ? null : { col: v, dir: v === "name" || v === "size" ? 1 : -1 })}
         onReset={() => {

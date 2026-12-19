@@ -54,6 +54,15 @@ fn machine(hw: &HardwareReport) -> (u64, u64, String) {
     (vram, hw.ram.available_bytes, name)
 }
 
+/// Graphics memory to estimate with: the card less what other programs hold right now (the desktop with several
+/// screens, browsers and overlays held 3.6 GB on one 16 GB PC, enough to stop a 14 GB model fitting). At most 4 GiB
+/// is taken off, so a model that is already loaded doesn't make every other one look too big.
+fn estimate_vram(hw: &HardwareReport) -> u64 {
+    let gpu = hw.gpus.iter().max_by_key(|g| g.vram_mib);
+    gpu.map(|g| g.vram_mib.saturating_sub(g.used_mib.min(4096)) * MIB)
+        .unwrap_or(0)
+}
+
 /// Whether the models drive (the fastest one the report found) can be read from directly.
 fn has_fast_drive(hw: &HardwareReport) -> bool {
     use crate::hardware::DriveSpeed;
@@ -118,7 +127,8 @@ pub async fn get_fit(
             return Ok(fit_from_plan(&plan));
         }
     }
-    let (vram, ram, _) = machine(hardware);
+    let (_, ram, _) = machine(hardware);
+    let vram = estimate_vram(hardware);
     let mmap_ok = has_fast_drive(hardware);
     if let Some((_, fit)) = best_pack(model, vram, ram, mmap_ok) {
         return Ok(fit);
@@ -141,10 +151,11 @@ pub fn recommend(
     hw: &HardwareReport,
     catalog: &[CatalogModel],
 ) -> Vec<Recommendation> {
-    let (vram, ram, gpu_name) = machine(hw);
+    let (card, ram, gpu_name) = machine(hw);
+    let vram = estimate_vram(hw);
     let mmap_ok = has_fast_drive(hw);
     let needed: Vec<Ability> = goals.iter().map(|g| g.ability()).collect();
-    let tier = tier_for(vram, catalog);
+    let tier = tier_for(card, catalog);
 
     let mut rows: Vec<(u8, u8, u64, Recommendation)> = Vec::new();
     for m in catalog {
@@ -254,7 +265,8 @@ pub async fn pack_fits(
     cache: &FitCache,
     settings_key: &str,
 ) -> Vec<PackFit> {
-    let (vram, ram, _) = machine(hardware);
+    let (_, ram, _) = machine(hardware);
+    let vram = estimate_vram(hardware);
     let mmap_ok = has_fast_drive(hardware);
     let best = best_pack(model, vram, ram, mmap_ok).map(|(p, _)| p.file);
     let mut rows = Vec::new();
@@ -408,7 +420,10 @@ mod tests {
 
     #[test]
     fn sixteen_gb_picks_qwen4_first() {
-        let recs = recommend(&[Goal::Chat], &reference_hw(), &catalog());
+        // A quiet desktop (nothing else on the card) for the estimates.
+        let mut hw = reference_hw();
+        hw.gpus[0].used_mib = 0;
+        let recs = recommend(&[Goal::Chat], &hw, &catalog());
         assert_eq!(recs[0].model_id, "Qwen4-35B-A3B");
         assert_eq!(recs[0].fit.badge, FitBadge::RamHelp);
         assert_eq!(
@@ -421,6 +436,11 @@ mod tests {
         assert!(recs[1].reason.contains("fits entirely"));
         // Far too big: dropped.
         assert!(recs.iter().all(|r| r.model_id != "ERNIE-5.5-Flash"));
+        // The real PC: 3.6 GB held by the desktop and apps, and the 14.4 GB Gemma no longer "fits entirely".
+        hw.gpus[0].used_mib = 3_700;
+        let busy = recommend(&[Goal::Chat], &hw, &catalog());
+        let g = busy.iter().find(|r| r.model_id == "Gemma-4-12B");
+        assert!(g.is_none_or(|g| g.fit.badge != FitBadge::FitsGpu), "{g:?}");
     }
 
     #[test]
@@ -478,8 +498,10 @@ mod tests {
             .unwrap();
         assert_eq!((fit.badge, fit.estimate), (FitBadge::RamHelp, true));
         let g = cat.iter().find(|m| m.id == "Gemma-4-12B").unwrap();
+        let mut quiet = reference_hw();
+        quiet.gpus[0].used_mib = 0;
         assert_eq!(
-            get_fit(g, None, &reference_hw(), None, &SimpleSettings::default())
+            get_fit(g, None, &quiet, None, &SimpleSettings::default())
                 .await
                 .unwrap()
                 .badge,

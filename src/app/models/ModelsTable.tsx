@@ -137,7 +137,18 @@ export function ModelsTable({ rows, selectedId, onSelect, sort, onSort, widths, 
         </tr>
       </thead>
       <tbody>
-        {rows.flatMap((r) => {
+        {rows.flatMap((head) => {
+          // A version opened from its model's page shows where it sits: its group opens.
+          const holdsSelected = !!head.versions?.some((v) => v.id === selectedId);
+          const vOpen = open[`versions:${head.id}`] ?? holdsSelected;
+          const vs = head.versions ?? [];
+          return [...rowFor(head, false, vs.length, vOpen), ...(vOpen ? vs.flatMap((v) => rowFor(v, true, 0, false)) : [])];
+        })}
+      </tbody>
+    </table>
+  );
+
+  function rowFor(r: ModelRow, nested: boolean, versionCount: number, versionsOpen: boolean) {
           const sel = r.id === selectedId;
           const fit = r.fit ? { dot: FIT_DOT[r.fit], words: FIT_SHORT[r.fit] } : null;
           const status = statusOf(r);
@@ -146,7 +157,7 @@ export function ModelsTable({ rows, selectedId, onSelect, sort, onSort, widths, 
           const cell = cx("h-12 overflow-hidden border-b border-stone-850 px-2", sel ? "bg-stone-850" : "hover:bg-stone-900");
           const main = (
             <tr key={r.id} aria-selected={sel} onClick={() => onSelect(r.id)} className="cursor-pointer">
-              <td className={cx(cell, "pl-3.5", sel && "shadow-[inset_3px_0_0_var(--color-ember-500)]")}>
+              <td className={cx(cell, nested ? "pl-7" : "pl-3.5", sel && "shadow-[inset_3px_0_0_var(--color-ember-500)]")}>
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <button
                     type="button"
@@ -177,6 +188,19 @@ export function ModelsTable({ rows, selectedId, onSelect, sort, onSort, widths, 
                         className="h-[18px] shrink-0 cursor-pointer rounded-[5px] border border-stone-700 bg-stone-900 px-1.5 text-[11px] text-stone-200"
                       >
                         {r.uploads.length} uploads {expanded ? "▴" : "▾"}
+                      </button>
+                    ) : null}
+                    {versionCount > 0 ? (
+                      <button
+                        type="button"
+                        aria-expanded={versionsOpen}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpen({ ...open, [`versions:${r.id}`]: !versionsOpen });
+                        }}
+                        className="h-[18px] shrink-0 cursor-pointer rounded-[5px] border border-stone-700 bg-stone-900 px-1.5 text-[11px] text-stone-200"
+                      >
+                        {versionCount} community {versionCount === 1 ? "version" : "versions"} {versionsOpen ? "▴" : "▾"}
                       </button>
                     ) : null}
                   </span>
@@ -221,8 +245,5 @@ export function ModelsTable({ rows, selectedId, onSelect, sort, onSort, widths, 
                 ))
               : [];
           return [main, ...extra];
-        })}
-      </tbody>
-    </table>
-  );
+  }
 }
