@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Link2 } from "lucide-react";
+import { ArrowUpDown, Download, Link2, Search } from "lucide-react";
 import {
   acceptCommunityWarning,
   cancelDownload,
@@ -14,13 +14,12 @@ import {
   updateModel,
   getCatalog,
   getFit,
-  getHardwareReport,
   getLocations,
+  getPackFits,
   getPairedHost,
   isMobile,
   getServerStatus,
   getSources,
-  listDrives,
   listLocalModels,
   openFolder,
   pauseDownload,
@@ -28,22 +27,20 @@ import {
   startDownload,
   startServer,
 } from "../../lib/api";
-import { Button, Dialog, EmptyState, ErrorState, cx, formatBytes, toShownError, useDownloads } from "../../components";
+import { Button, Dialog, EmptyState, ErrorState, Menu, cx, formatBytes, toShownError, useDownloads } from "../../components";
 import type { ShownError } from "../../components";
 import { buildRows, groupFamilies, updateDownloadId } from "./modelRows";
 import type { ModelRow } from "./modelRows";
-import { DEFAULT_FILTERS, makersOf, nextSort, passesFilters, sortBest, sortBy, useModelsView } from "./modelFilters";
-import type { Filters, SortCol } from "./modelFilters";
+import { DEFAULT_FILTERS, SORT_OPTIONS, activePills, makersOf, passesFilters, sortBest, sortBy, sortChoice, sortFromChoice, useModelsView } from "./modelFilters";
 import { ModelDetail } from "./ModelDetail";
-import { ModelsTable } from "./ModelsTable";
-import { FilterBar } from "./FilterBar";
-import { FilterSheet, PhoneFilterRow, PhoneList } from "./PhoneModels";
-import { SplitHandle } from "./SplitHandle";
+import { ModelsList } from "./ModelsList";
+import { FiltersButton, Pills } from "./FilterBar";
+import { FilterSheet } from "./PhoneModels";
 import { parentFolder } from "./openFolder";
 import { FoundModels } from "./FoundModels";
 import { COMMUNITY_LABEL, HfSearch } from "./HfSearch";
 
-/** True from 900 px wide (the table and the page side by side). */
+/** True from 900 px wide (the list and the page side by side). */
 function useWide(): boolean {
   const phone = isMobile();
   const q = phone ? null : typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 900px)") : null;
@@ -72,8 +69,6 @@ export function ModelsPage() {
   const sources = useQuery({ queryKey: ["sources"], queryFn: getSources });
   const status = useQuery({ queryKey: ["server-status"], queryFn: getServerStatus });
   const locations = useQuery({ queryKey: ["locations"], queryFn: getLocations });
-  const drives = useQuery({ queryKey: ["drives"], queryFn: listDrives, staleTime: 60_000 });
-  const report = useQuery({ queryKey: ["hardware-report"], queryFn: () => getHardwareReport(), staleTime: 60_000 });
   const downloads = useDownloads();
   // P37: newer versions of downloaded models (checked once a day, and on "Check for new versions").
   const updates = useQuery({ queryKey: ["model-updates"], queryFn: getModelUpdates, staleTime: 60_000 });
@@ -126,7 +121,9 @@ export function ModelsPage() {
 
   const [tab, setTab] = useState<Tab>("discover");
   const [query, setQuery] = useState("");
-  const { filters, setFilters, widths, setWidth, split, setSplit, sort, setSort } = useModelsView();
+  const { filters, setFilters, sort, setSort } = useModelsView();
+  // Which models have their versions open in the list.
+  const [open, setOpen] = useState<Record<string, boolean>>({});
   const [sheet, setSheet] = useState(false);
   const wide = useWide();
   const [picked, setPicked] = useState<string | null>(null);
@@ -158,15 +155,19 @@ export function ModelsPage() {
   // Nothing picked yet: the best fit for this PC (or the first model).
   const selected = allRows.find((r) => r.id === picked) ?? allRows.find((r) => r.best) ?? shown[0] ?? null;
 
-  // The downloads indicator opens "#downloads": show the model that is downloading.
+  // The downloads indicator opens "#downloads": show the model that is downloading, once, then drop the hash so
+  // that later progress updates (or picking another model) don't pull the choice back.
+  const { pathname, search } = useLocation();
+  const ready = !catalog.isLoading && !local.isLoading;
   useEffect(() => {
-    if (hash !== "#downloads") return;
+    if (hash !== "#downloads" || !ready) return;
     const active = allRows.find((r) => r.state === "downloading" || r.state === "paused");
     if (active) {
       setPicked(active.id);
       setDetailOpen(true);
     }
-  }, [hash, allRows]);
+    void navigate({ pathname, search }, { replace: true });
+  }, [hash, ready, allRows, navigate, pathname, search]);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["downloads"] });
@@ -175,7 +176,10 @@ export function ModelsPage() {
   };
   const fail = (e: unknown) => setError(toShownError(e));
 
-  const packFor = (r: ModelRow) => packs[r.id] ?? best.data?.find((b) => b.modelId === r.id)?.pack.file ?? r.packFile ?? "";
+  // The version a model starts on: the person's pick, else the one recommended for this PC, else its first.
+  const selectedFits = useQuery({ queryKey: ["pack-fits", selected?.id], queryFn: () => getPackFits(selected?.id ?? ""), enabled: !!selected?.catalog, staleTime: 60_000 });
+  const packFor = (r: ModelRow) =>
+    packs[r.id] ?? (r.id === selected?.id ? selectedFits.data?.find((f) => f.recommended && r.catalog?.packs.some((p) => p.file === f.file))?.file : undefined) ?? best.data?.find((b) => b.modelId === r.id)?.pack.file ?? r.packFile ?? "";
   const download = useMutation({ mutationFn: (r: ModelRow) => startDownload(r.id, packFor(r)), onSuccess: refresh, onError: fail });
   const askOrDownload = (r: ModelRow) => (r.source === "community" && warning.data === false ? setAskCommunity(r) : download.mutate(r));
   const accept = useMutation({
@@ -227,7 +231,6 @@ export function ModelsPage() {
   });
 
   const modelsFolder = locations.data?.models ?? "";
-  const drive = (drives.data ?? []).filter((d) => modelsFolder.toLowerCase().startsWith(d.mount.toLowerCase())).sort((a, b) => b.mount.length - a.mount.length)[0];
   const loading = catalog.isLoading || local.isLoading;
   const loadError = catalog.error ?? local.error;
   const busy = download.isPending || pause.isPending || startChat.isPending;
@@ -236,8 +239,7 @@ export function ModelsPage() {
   const detail = selected ? (
     <ModelDetail
       row={selected}
-      report={report.data}
-      drive={drive}
+      folder={modelsFolder}
       packFile={packFor(selected)}
       onPack={(file) => setPacks({ ...packs, [selected.id]: file })}
       busy={busy}
@@ -258,7 +260,11 @@ export function ModelsPage() {
       }}
       onBack={() => setDetailOpen(false)}
       versions={shown.find((h) => h.id === selected.id)?.versions ?? []}
-      onSelectVersion={(id) => setPicked(id)}
+      onShowVersions={() => {
+        setOpen({ ...open, [selected.id]: true });
+        setDetailOpen(false);
+        requestAnimationFrame(() => document.querySelector(`[aria-current="true"]`)?.scrollIntoView?.({ block: "nearest" }));
+      }}
     />
   ) : (
     <EmptyState title="Pick a model" description="Choose one from the list to see what it can do and how well it runs on this PC." />
@@ -282,7 +288,7 @@ export function ModelsPage() {
   }
 
   const tabs = (
-    <div role="tablist" aria-label="Models" className="flex rounded-lg border border-stone-850 bg-stone-900 p-0.5">
+    <div role="tablist" aria-label="Models" className="flex rounded-lg bg-stone-850 p-0.5">
       {(["discover", "mine"] as const).map((t) => (
         <button
           key={t}
@@ -290,7 +296,7 @@ export function ModelsPage() {
           role="tab"
           aria-selected={tab === t}
           onClick={() => setTab(t)}
-          className={cx("min-h-8 cursor-pointer rounded-md border-0 px-3 text-[13px]", tab === t ? "bg-stone-800 font-semibold text-stone-50" : "bg-transparent text-text-secondary hover:text-stone-50")}
+          className={cx("min-h-7 cursor-pointer rounded-md border-0 px-2.5 text-xs", tab === t ? "bg-stone-700 font-semibold text-stone-50" : "bg-transparent text-text-secondary hover:text-stone-50")}
         >
           {t === "discover" ? "Discover" : phone ? "On host" : `On this PC (${allRows.filter(mine).length})`}
         </button>
@@ -355,46 +361,77 @@ export function ModelsPage() {
         </Button>
       }
     />
-  ) : wide ? (
-    <ModelsTable rows={shown} selectedId={selected?.id ?? null} onSelect={(id) => setPicked(id)} sort={sort} onSort={(c: SortCol) => setSort(nextSort(sort, c))} widths={widths} onWidth={setWidth} />
   ) : (
-    <PhoneList rows={shown} onSelect={(id) => { setPicked(id); setDetailOpen(true); }} />
+    <ModelsList
+      rows={shown}
+      selectedId={selected?.id ?? null}
+      onSelect={(id) => {
+        setPicked(id);
+        setDetailOpen(true);
+      }}
+      open={open}
+      onToggle={(id, v) => setOpen({ ...open, [id]: v })}
+    />
   );
+  const pills = activePills(filters, query);
+  const sortLabel = SORT_OPTIONS.find((o) => o.id === sortChoice(sort))?.label ?? "";
 
   return (
     <section className="flex h-full min-h-0 flex-col min-[900px]:flex-row">
       {/* The list (always on wide screens; the first view on narrow ones) */}
-      <div style={wide ? { width: split, maxWidth: "calc(100% - 392px)" } : undefined} className={cx("flex min-h-0 w-full flex-col min-[900px]:shrink-0", detailOpen && "max-[899px]:hidden")}>
-        <header className="flex flex-wrap items-center gap-3 px-5 pb-2.5 pt-3.5 max-[899px]:px-4">
-          <h1 className="m-0 text-xl font-semibold leading-tight text-stone-50">Models</h1>
-          <div className={wide ? "" : "ml-auto"}>{tabs}</div>
-          {phone ? null : (
-            <Link to="/settings?tab=sources" className={cx("inline-flex min-h-9 items-center gap-1.5 text-[13px] text-text-secondary no-underline hover:text-stone-50", wide && "ml-auto")}>
-              <Link2 size={14} aria-hidden="true" />
-              Add from a link
-            </Link>
-          )}
-        </header>
-        {wide ? (
-          <FilterBar filters={filters} onFilters={(f: Filters) => setFilters(f)} query={query} onQuery={setQuery} makers={makers} shown={shownCount} total={allRows.length} onClear={clearFilters} hasCopies={hasCopies} />
-        ) : (
-          <div className="border-b border-stone-850 px-4 pb-2.5">
-            <PhoneFilterRow query={query} onQuery={setQuery} filters={filters} onFilters={setFilters} count={shownCount} onOpenSheet={() => setSheet(true)} onClear={clearFilters} />
+      <div className={cx("flex min-h-0 w-full min-w-0 flex-col min-[900px]:w-[400px] min-[900px]:max-w-[45%] min-[900px]:shrink-0 min-[900px]:border-r min-[900px]:border-stone-850", detailOpen && "max-[899px]:hidden")}>
+        <header className="flex flex-col gap-2.5 px-3.5 pb-2 pt-3.5">
+          <h1 className="sr-only">Models</h1>
+          <div className={cx("flex items-center gap-2 rounded-[9px] border border-stone-700 bg-stone-900 px-2.5", wide ? "h-[34px]" : "h-11")}>
+            <Search size={13} aria-hidden="true" className="shrink-0 text-text-secondary" />
+            <label htmlFor="model-search" className="sr-only">
+              Search models
+            </label>
+            <input id="model-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search models and Hugging Face" className={cx("min-w-0 flex-1 border-0 bg-transparent text-stone-50 outline-none", wide ? "text-[13px]" : "text-base")} />
           </div>
-        )}
+          <div className="flex items-center gap-1.5">
+            {tabs}
+            <span className="flex-1" />
+            {wide ? (
+              <FiltersButton filters={filters} onFilters={setFilters} makers={makers} hasCopies={hasCopies} onClear={clearFilters} />
+            ) : (
+              <button type="button" aria-haspopup="dialog" aria-label={`Filters, ${activePills(filters, "").length} on`} onClick={() => setSheet(true)} className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[7px] border border-stone-700 bg-transparent px-2.5 text-xs text-stone-200">
+                Filters{activePills(filters, "").length > 0 ? ` · ${activePills(filters, "").length}` : ""}
+              </button>
+            )}
+            <Menu
+              label={<ArrowUpDown size={13} aria-hidden="true" />}
+              ariaLabel={`Sort: ${sortLabel}`}
+              align="right"
+              triggerClassName={cx("w-[30px] rounded-[7px] [border-width:1px] border-stone-700 bg-transparent !px-0 text-stone-200 hover:bg-stone-850", wide ? "min-h-7" : "min-h-9")}
+              items={SORT_OPTIONS.map((o) => ({ id: o.id, label: o.label, checked: sortChoice(sort) === o.id, onSelect: () => setSort(sortFromChoice(o.id)) }))}
+            />
+          </div>
+          {pills.length > 0 ? (
+            <div aria-label="Active filters" className="flex flex-wrap items-center gap-1.5">
+              <Pills filters={filters} query={query} onFilters={setFilters} onQuery={setQuery} onClear={clearFilters} />
+              <span role="status" className="ml-auto text-xs text-text-secondary">
+                <strong className="font-semibold text-stone-50">{shownCount}</strong> of {allRows.length} models
+              </span>
+            </div>
+          ) : null}
+        </header>
         {extras}
-        <div className={cx("min-h-0 flex-1", wide ? "overflow-auto" : "flex flex-col overflow-y-auto")}>
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           {listBody}
           {/* Ways to find more models sit under the list, out of the way of the rows. */}
           {hostHere ? (
             <div className="flex flex-none flex-wrap items-start gap-y-1 border-t border-stone-850 pt-3 max-[899px]:pb-3">
               {tab === "discover" ? <HfSearch query={query} onOpen={(id) => { setPicked(id); setDetailOpen(true); }} /> : null}
               <FoundModels part="chooser" />
+              <Link to="/settings?tab=sources" className="inline-flex min-h-9 items-center gap-1.5 px-4 text-[13px] text-text-secondary no-underline hover:text-stone-50">
+                <Link2 size={14} aria-hidden="true" />
+                Add from a link
+              </Link>
             </div>
           ) : null}
         </div>
       </div>
-      {wide ? <SplitHandle value={split} onChange={setSplit} /> : null}
       <FilterSheet
         open={sheet}
         onClose={() => setSheet(false)}
@@ -402,8 +439,8 @@ export function ModelsPage() {
         onFilters={setFilters}
         makers={makers}
         count={shownCount}
-        sort={sort?.col ?? "best"}
-        onSort={(v) => setSort(v === "best" ? null : { col: v, dir: v === "name" || v === "size" ? 1 : -1 })}
+        sort={sortChoice(sort)}
+        onSort={(v) => setSort(sortFromChoice(v))}
         onReset={() => {
           setFilters(DEFAULT_FILTERS);
           setSort(null);

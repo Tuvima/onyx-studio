@@ -1,4 +1,4 @@
-// Filtering, sorting and the saved view (filters, column widths, list/detail split) of the Models screen.
+// Filtering, sorting and the saved view (filters and sort order) of the Models screen.
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Ability } from "../../lib/api";
@@ -155,36 +155,29 @@ export function sortBest(rows: ModelRow[]): ModelRow[] {
   );
 }
 
-// ---- the saved view ----
+// ---- the sort menu ----
 
-export type ColId = "name" | "size" | "fit" | "tags" | "downloads" | "updated";
-export const COLUMNS: { id: ColId; label: string; min: number; def: number; align: "left" | "right"; sort?: SortCol }[] = [
-  { id: "name", label: "Name", min: 160, def: 262, align: "left", sort: "name" },
-  { id: "size", label: "Size", min: 64, def: 76, align: "right", sort: "size" },
-  { id: "fit", label: "Fits", min: 72, def: 96, align: "left", sort: "fit" },
-  { id: "tags", label: "Tags", min: 80, def: 128, align: "left" },
-  { id: "downloads", label: "Downloads", min: 80, def: 92, align: "right", sort: "downloads" },
-  { id: "updated", label: "Updated", min: 72, def: 82, align: "right", sort: "updated" },
+export type SortChoice = "best" | SortCol;
+export const SORT_OPTIONS: { id: SortChoice; label: string }[] = [
+  { id: "best", label: "Best for this PC" },
+  { id: "downloads", label: "Most downloaded" },
+  { id: "updated", label: "Recently updated" },
+  { id: "size", label: "Size" },
+  { id: "name", label: "Name" },
 ];
-export const DEFAULT_WIDTHS: Record<ColId, number> = Object.fromEntries(COLUMNS.map((c) => [c.id, c.def])) as Record<ColId, number>;
-export const SPLIT_MIN = 460;
-export const SPLIT_MAX = 940;
-export const SPLIT_DEFAULT = 740;
 
-export function clampSplit(w: number): number {
-  return Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, Math.round(w)));
-}
-export function clampCol(id: ColId, w: number): number {
-  const c = COLUMNS.find((x) => x.id === id);
-  if (!Number.isFinite(w)) return c?.def ?? 96;
-  return Math.max(c?.min ?? 48, Math.min(1200, Math.round(w)));
-}
+/** The menu choice a sort stands for (null is the default order). */
+export const sortChoice = (s: Sort | null): SortChoice => s?.col ?? "best";
+/** The sort a menu choice stands for: words and sizes go up, popularity and dates go newest/most first. */
+export const sortFromChoice = (c: SortChoice): Sort | null => (c === "best" ? null : { col: c, dir: firstDir(c) });
+
+// ---- the saved view ----
 
 const oneOf = <T extends string>(v: unknown, list: readonly { id: T }[], fallback: T): T => (list.some((o) => o.id === v) ? (v as T) : fallback);
 const SORT_COLS: readonly { id: SortCol }[] = [{ id: "name" }, { id: "size" }, { id: "fit" }, { id: "downloads" }, { id: "updated" }];
 
 /** What was saved on this device, checked field by field: anything missing or not understood falls back to the default. */
-export function sanitizeView(saved: unknown): { filters: Filters; widths: Record<ColId, number>; split: number; sort: Sort | null } {
+export function sanitizeView(saved: unknown): { filters: Filters; sort: Sort | null } {
   const s = (saved && typeof saved === "object" ? saved : {}) as Record<string, unknown>;
   const f = (s.filters && typeof s.filters === "object" ? s.filters : {}) as Record<string, unknown>;
   const filters: Filters = {
@@ -195,44 +188,31 @@ export function sanitizeView(saved: unknown): { filters: Filters; widths: Record
     caps: Array.isArray(f.caps) ? [...new Set(f.caps.filter((c): c is Ability => CAPABILITIES.includes(c as Ability)))] : [],
     hideCopies: f.hideCopies === true,
   };
-  const w = (s.widths && typeof s.widths === "object" ? s.widths : {}) as Record<string, unknown>;
-  const widths = Object.fromEntries(COLUMNS.map((c) => [c.id, typeof w[c.id] === "number" ? clampCol(c.id, w[c.id] as number) : c.def])) as Record<ColId, number>;
-  const split = typeof s.split === "number" && Number.isFinite(s.split) ? clampSplit(s.split) : SPLIT_DEFAULT;
   const so = (s.sort && typeof s.sort === "object" ? s.sort : null) as Record<string, unknown> | null;
   const sort: Sort | null = so && SORT_COLS.some((c) => c.id === so.col) && (so.dir === 1 || so.dir === -1) ? { col: so.col as SortCol, dir: so.dir } : null;
-  return { filters, widths, split, sort };
+  return { filters, sort };
 }
 
 interface View {
   filters: Filters;
   setFilters: (f: Filters) => void;
-  widths: Record<ColId, number>;
-  setWidth: (id: ColId, w: number) => void;
-  resetWidths: () => void;
-  split: number;
-  setSplit: (w: number) => void;
   /** null: the default order (best for this PC first). */
   sort: Sort | null;
   setSort: (s: Sort | null) => void;
 }
 
-/** Filters, column widths and the list/detail split are kept per device. */
+/** Filters and the sort order are kept per device. */
 export const useModelsView = create<View>()(
   persist(
     (set) => ({
       filters: DEFAULT_FILTERS,
       setFilters: (filters) => set({ filters }),
-      widths: DEFAULT_WIDTHS,
-      setWidth: (id, w) => set((s) => ({ widths: { ...s.widths, [id]: clampCol(id, w) } })),
-      resetWidths: () => set({ widths: DEFAULT_WIDTHS }),
-      split: SPLIT_DEFAULT,
-      setSplit: (w) => set({ split: clampSplit(w) }),
       sort: null,
       setSort: (sort) => set({ sort }),
     }),
     {
       name: "onyx.models.view",
-      partialize: (s) => ({ filters: s.filters, widths: s.widths, split: s.split, sort: s.sort }),
+      partialize: (s) => ({ filters: s.filters, sort: s.sort }),
       // Stored values are never trusted as they are (an older version, or a hand-edited file, can't break the screen).
       merge: (saved, cur) => ({ ...cur, ...sanitizeView(saved) }),
     },
