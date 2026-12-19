@@ -96,6 +96,21 @@ describe("simplified setup", () => {
     expect((screen.getByRole("checkbox", { name: /Install the Basalt engine here/ }) as HTMLInputElement).checked).toBe(false);
   });
 
+  it("while it checks what is already on this PC, the main button waits instead of saying Download", async () => {
+    let release: (v: never[]) => void = () => {};
+    vi.spyOn(api, "listLocalModels").mockImplementation(() => new Promise((r) => { release = r as never; }));
+    vi.spyOn(api, "startDownload");
+    renderWithProviders(<><Where /><App /></>, "/");
+    await screen.findByRole("heading", { name: "Where should Onyx keep things?" });
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("heading", { name: "Pick your first model" });
+    const wait = await screen.findByRole("button", { name: "Checking…" });
+    expect((wait as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Download / })).toBeNull();
+    release([]);
+    expect(await screen.findByRole("button", { name: /^Download / })).toBeTruthy();
+  });
+
   it("walks the three steps: folder, first model, download in the background", async () => {
     const start = vi.spyOn(api, "startDownload").mockResolvedValue({} as never);
     vi.spyOn(api, "listDrives").mockResolvedValue([drive("D:\\", 1.6e12)]);

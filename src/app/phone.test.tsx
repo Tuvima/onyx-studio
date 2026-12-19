@@ -166,8 +166,9 @@ describe("phone touch controls", () => {
     renderWithProviders(
       <Composer attachments={[]} onAttach={onAttach} onRemoveAttachment={() => {}} thinking="quick" onThinking={() => {}} generating={false} blocked={false} onSend={() => {}} onStop={() => {}} />,
     );
-    expect(screen.getByRole("button", { name: "Take a photo" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Attach a photo or file" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Add files or tools" }));
+    expect(screen.getByRole("menuitem", { name: "Take a photo" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Attach a photo or file" })).toBeTruthy();
     const camera = screen.getByTestId("camera-input") as HTMLInputElement;
     expect(camera.getAttribute("capture")).toBe("environment");
     expect(camera.accept).toBe("image/*");
@@ -175,12 +176,13 @@ describe("phone touch controls", () => {
     expect(onAttach).toHaveBeenCalledTimes(1);
   });
 
-  it("on a computer the message box has no camera button", () => {
+  it("on a computer the message box has no camera button", async () => {
     setMobilePlatformForTests(null);
     renderWithProviders(
       <Composer attachments={[]} onAttach={() => {}} onRemoveAttachment={() => {}} thinking="quick" onThinking={() => {}} generating={false} blocked={false} onSend={() => {}} onStop={() => {}} />,
     );
-    expect(screen.queryByRole("button", { name: "Take a photo" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Attach a file" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Add files or tools" }));
+    expect(screen.queryByRole("menuitem", { name: "Take a photo" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Attach a file" })).toBeTruthy();
   });
 });

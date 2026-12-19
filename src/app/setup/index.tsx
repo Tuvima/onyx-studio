@@ -367,7 +367,12 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
             <button type="button" className="ml-auto min-h-11 cursor-pointer border-0 bg-transparent px-3 text-sm text-stone-200 hover:text-stone-50" onClick={() => void leave("done", "/models")}>
               Skip for now
             </button>
-            {currentOnPc && current ? (
+            {local.isPending ? (
+              // Until we know what is already on this PC, don't offer a download that may not be needed.
+              <Button variant="secondary" className="min-h-11 px-[22px]" disabled aria-busy="true">
+                Checking…
+              </Button>
+            ) : currentOnPc && current ? (
               <Button variant="primary" className="min-h-11 px-[22px]" onClick={chatWithCurrent}>
                 Start chatting with {current.model.name}
               </Button>

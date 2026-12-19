@@ -133,8 +133,9 @@ export function VoiceButton({ onText }: { onText: (text: string) => void }) {
   return (
     <>
       <Button
-        variant={recording ? "primary" : "secondary"}
+        variant={recording ? "primary" : "ghost"}
         iconOnly
+        className={recording ? "size-8 min-h-0 rounded-full max-md:size-10" : "size-8 min-h-0 rounded-full max-md:size-10"}
         aria-label={recording ? "Stop and turn what you said into text" : "Speak instead of typing"}
         aria-pressed={recording}
         title={MIC_PROMISE}
@@ -155,7 +156,7 @@ export function VoiceButton({ onText }: { onText: (text: string) => void }) {
           }
         }}
       >
-        {phase === "working" ? <Loader2 size={18} aria-hidden="true" className="animate-spin" /> : recording ? <Square size={16} aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}
+        {phase === "working" ? <Loader2 size={18} aria-hidden="true" className="animate-spin" /> : recording ? <Square size={16} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
       </Button>
       {recording ? (
         <span role="status" className="flex items-center gap-2 text-ember-400">
