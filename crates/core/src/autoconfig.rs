@@ -489,7 +489,7 @@ pub fn resolve_context(simple: &SimpleSettings, plan: &Plan, model_max: u64) -> 
                 131_072
             };
             let capped = starts.map_or(want, |s| want.min(s));
-            pow2_floor(cap_model(capped)).max(1024)
+            pow2_floor(cap_model(capped)).max(crate::plan::MIN_USEFUL_CONTEXT)
         }
     }
 }

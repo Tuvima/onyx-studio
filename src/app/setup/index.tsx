@@ -93,7 +93,7 @@ export function SetupRoute() {
   // Every way out (Skip, Skip for now, Browse all models, Close, Open Onyx Studio) remembers an unticked
   // "Install the Basalt engine here", so the engine bar waits for the person instead of installing anyway.
   const leave = async (outcome: "done" | "skipped", to = "/models") => {
-    await finishSetup(outcome, { engineLater: !installEngine && !usingFound });
+    await finishSetup(outcome, { engineLater: !installEngine && !usingFound && !engineInstalled });
     await qc.invalidateQueries({ queryKey: ["engine-later"] });
     await qc.invalidateQueries({ queryKey: ["launch-state"] });
     void navigate(to, { replace: true });
@@ -158,7 +158,7 @@ export function SetupRoute() {
               Back
             </Button>
             <span className="ml-auto text-[13px] text-text-secondary max-[640px]:hidden">Next: pick a first model</span>
-            <Button variant="primary" className="min-h-11 px-[22px]" disabled={saveFolder.isPending || (!chosen && !usingFound)} onClick={() => saveFolder.mutate()}>
+            <Button variant="primary" className="min-h-11 px-[22px]" disabled={saveFolder.isPending || (!chosen && !usingFound) || engine.isPending || ranBefore.isPending} onClick={() => saveFolder.mutate()}>
               Next
             </Button>
           </>

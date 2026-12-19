@@ -258,7 +258,7 @@ pub fn parse_plan(json: &str) -> Result<Plan> {
     let others_on_card = mem
         .cards
         .iter()
-        .filter(|c| c.free > 0)
+        .filter(|c| c.total > 0)
         .map(|c| c.total.saturating_sub(c.free))
         .sum();
     let host = mem.host.unwrap_or(RawHost {
@@ -345,8 +345,9 @@ pub fn others_note(plan: &Plan) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Other programs are using {:.1} GB of your graphics card right now (the desktop, browsers, Discord, games and \
-         overlays). Closing some of them, or turning off their hardware acceleration, can make room.",
+        "Other programs, or a model that is already running, are using {:.1} GB of graphics memory right now (the \
+         desktop, browsers, Discord, games and overlays count too). Closing some of them, or turning off their \
+         hardware acceleration, can make room.",
         plan.others_on_card as f64 / GIB
     ))
 }
@@ -591,6 +592,7 @@ pub fn shorter_context_that_starts(plan: &Plan, asked: u64) -> Option<u64> {
     if starts == 0 || starts >= asked {
         return None;
     }
+    // A power of two, as the config's own length is (autoconfig::resolve_context): 98k that start becomes 64k.
     let c = 1u64 << (63 - starts.leading_zeros());
     (c >= MIN_USEFUL_CONTEXT).then_some(c)
 }
@@ -901,6 +903,9 @@ mod tests {
         assert_eq!(shorter_context_that_starts(&p, 131_072), None);
         p.largest_context.get_mut(&kv).unwrap().starts = 200_000;
         assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+        // Weights that don't fit: nothing starts, so no fallback.
+        p.largest_context.get_mut(&kv).unwrap().starts = 0;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
         p.largest_context.get_mut(&kv).unwrap().starts = 20_000;
         p.verdict = Verdict::Fits;
         assert_eq!(shorter_context_that_starts(&p, 131_072), None);
@@ -914,7 +919,7 @@ mod tests {
         assert_eq!(p.others_on_card, 17_066_360_832 - 13_824_024_576);
         assert!(!fit_from_plan(&p).why.contains("Other programs"));
         p.verdict = Verdict::No;
-        assert!(fit_from_plan(&p).why.contains("Other programs are using 3.0 GB"));
+        assert!(fit_from_plan(&p).why.contains("are using 3.0 GB of graphics memory"));
         p.others_on_card = 200 << 20;
         assert!(!fit_from_plan(&p).why.contains("Other programs"));
     }

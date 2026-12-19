@@ -340,9 +340,12 @@ pub fn scan_existing(
         }
     }
     // 3. `<drive>/<folder>/bin/basalt` and `<drive>/<folder>/<folder>/bin/basalt` (E:\LocalAI\basalt, say)
+    // This pass gets at most half of what is left, so a slow or crowded drive never leaves no time for the models.
+    let drives_end = Instant::now() + clock.end.saturating_duration_since(Instant::now()) / 2;
+    let drives_over = |clock: &mut Clock<'_>| clock.over() || Instant::now() >= drives_end;
     'drives: for drive in &env.drives {
         for d in sub_dirs(drive) {
-            if clock.over() {
+            if drives_over(&mut clock) {
                 break 'drives;
             }
             if let Some(c) = basalt_in(&d) {
@@ -350,6 +353,9 @@ pub fn scan_existing(
                 continue;
             }
             for e in sub_dirs(&d) {
+                if drives_over(&mut clock) {
+                    break 'drives;
+                }
                 if let Some(c) = basalt_in(&e) {
                     push_candidate(&mut basalt, c, FoundVia::Home, env);
                 }
