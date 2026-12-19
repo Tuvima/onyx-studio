@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getCatalog, getRouter, getServerStatus, listLocalModels, saveRouter, startServer, stopServer } from "../../lib/api";
 import type { LocalModel } from "../../lib/api";
 import { Button, ErrorState, Switch, toShownError, cx } from "../../components";
+import { findModel } from "../../lib/catalogIds";
 
 /**
  * Settings › Advanced › "Keep more than one model ready" (Basalt's router). Pick the models; the memory planner says
@@ -35,7 +36,7 @@ export function KeepReady() {
   });
   const r = router.data;
   const models = local.data ?? [];
-  const nameOf = (m: LocalModel) => catalog.data?.find((c) => c.id === m.catalogId)?.name ?? m.name ?? m.file.replace(/\.basalt$/i, "");
+  const nameOf = (m: LocalModel) => (m.catalogId ? findModel(catalog.data ?? [], m.catalogId)?.name : undefined) ?? m.name ?? m.file.replace(/\.basalt$/i, "");
   const chosen = r?.models ?? [];
   const toggle = (id: string) => {
     const next = chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id];

@@ -279,7 +279,7 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
             <Badge tone={FIT_TONE[r.fit]} icon={r.fit === "wont-run" ? <span aria-hidden="true">✕</span> : <Check size={12} aria-hidden="true" />}>
               {FIT_LABELS[r.fit]}
             </Badge>
-            {r.fitWhy ? <span className="min-w-0 flex-1 text-[13px] text-text-secondary">{r.fitWhy}</span> : null}
+            {r.fitWhy ? <span className="min-w-[220px] flex-1 basis-[220px] text-[13px] text-text-secondary">{r.fitWhy}</span> : null}
           </div>
         ) : (
           <span className="text-[13px] text-text-secondary">Checking how it runs on this PC…</span>

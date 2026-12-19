@@ -133,6 +133,24 @@ describe("phone model pickers", () => {
     const sheet = await screen.findByRole("dialog");
     expect(within(sheet).getByRole("button", { name: /^Show \d+ models?/ })).toBeTruthy();
   });
+
+  it("the filters sheet takes focus, keeps Tab inside, closes on Esc and gives focus back; its targets are 44 px", async () => {
+    await pairWithQr(PAIRING, "Phone");
+    renderWithProviders(<ModelsPage />, "/models");
+    const opener = await screen.findByRole("button", { name: /^Filters/ });
+    await userEvent.click(opener);
+    const sheet = await screen.findByRole("dialog", { name: "Filters" });
+    expect(document.activeElement).toBe(within(sheet).getByRole("button", { name: "Done" }));
+    for (let i = 0; i < 30; i++) await userEvent.tab();
+    expect(sheet.contains(document.activeElement)).toBe(true);
+    for (const r of within(sheet).getAllByRole("radio")) expect(r.className).toContain("h-11");
+    for (const c of within(within(sheet).getByRole("group", { name: "Can do" })).getAllByRole("button")) expect(c.className).toContain("h-11");
+    expect(within(sheet).getByLabelText("Maker")).toBeTruthy();
+    expect(within(sheet).getByLabelText("Sort by")).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
 });
 
 describe("phone touch controls", () => {

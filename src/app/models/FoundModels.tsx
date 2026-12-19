@@ -8,7 +8,7 @@ import { Button, formatBytes, toShownError } from "../../components";
  * P29: "Found 2 models in E:\Onyx Models · Add them". The packs stay where they are (no copying, no moving).
  * Also lets the person point at a folder of their own.
  */
-export function FoundModels() {
+export function FoundModels({ part }: { part?: "found" | "chooser" } = {}) {
   const qc = useQueryClient();
   const found = useQuery({ queryKey: ["scan-existing"], queryFn: () => scanExisting(), staleTime: Infinity, retry: false });
   const [extra, setExtra] = useState<ModelFolderFound[]>([]);
@@ -16,7 +16,9 @@ export function FoundModels() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const folders = [...(found.data?.modelFolders ?? []), ...extra].filter((f) => !added.includes(f.folder));
+  // "found": only what the scan found (top of the list); "chooser": only "Use models from another folder" and what it found.
+  const folders = [...(part === "chooser" ? [] : (found.data?.modelFolders ?? [])), ...extra].filter((f) => !added.includes(f.folder));
+  if (part === "found" && folders.length === 0) return null;
 
   async function add(f: ModelFolderFound) {
     setBusy(true);
@@ -69,11 +71,13 @@ export function FoundModels() {
           </div>
         </div>
       ))}
-      <div>
-        <Button size="sm" variant="ghost" onClick={() => void choose()}>
-          Use models from another folder
-        </Button>
-      </div>
+      {part === "found" ? null : (
+        <div>
+          <Button size="sm" variant="ghost" onClick={() => void choose()}>
+            Use models from another folder
+          </Button>
+        </div>
+      )}
       {error ? <p role="alert" className="m-0 text-error">{error}</p> : null}
     </div>
   );

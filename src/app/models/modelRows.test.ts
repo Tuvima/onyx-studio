@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { referenceCatalog, referenceFits } from "../../lib/api";
 import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
 import { buildRows } from "./modelRows";
-import { DEFAULT_FILTERS, activePills, clampCol, clampSplit, nextSort, passesFilters, removePill, sortBest, sortBy, useModelsView } from "./modelFilters";
+import { DEFAULT_FILTERS, DEFAULT_WIDTHS, SPLIT_DEFAULT, activePills, clampCol, clampSplit, nextSort, passesFilters, removePill, sanitizeView, sortBest, sortBy, useModelsView } from "./modelFilters";
 import type { Filters } from "./modelFilters";
 
 const allOn: Sources = { onyxPicks: true, basaltOfficial: true, community: true, addedByMe: true };
@@ -132,8 +132,32 @@ describe("filters, search and sort", () => {
     expect(saved.widths.size).toBe(200);
     expect(saved.split).toBe(clampSplit(5000));
     expect(saved.filters.size).toBe("s8");
+    v.setSort({ col: "downloads", dir: -1 });
+    expect(JSON.parse(localStorage.getItem("onyx.models.view") ?? "{}").state.sort).toEqual({ col: "downloads", dir: -1 });
     useModelsView.getState().resetWidths();
-    expect(useModelsView.getState().widths.size).toBe(84);
+    expect(useModelsView.getState().widths.size).toBe(DEFAULT_WIDTHS.size);
+    useModelsView.getState().setSort(null);
+  });
+
+  it("a saved view that is broken or from another version falls back field by field", () => {
+    const bad = sanitizeView({
+      filters: { size: "huge", fit: 3, source: "community", maker: 7, caps: "vision", hideCopies: "yes" },
+      widths: { name: "wide", size: -5, fit: Infinity, tags: 99999 },
+      split: "740",
+      sort: { col: "colour", dir: 2 },
+    });
+    expect(bad.filters).toEqual({ ...DEFAULT_FILTERS, source: "community" });
+    expect(bad.widths.name).toBe(DEFAULT_WIDTHS.name);
+    expect(bad.widths.size).toBe(clampCol("size", 0));
+    expect(bad.widths.fit).toBe(DEFAULT_WIDTHS.fit);
+    expect(bad.widths.tags).toBe(1200);
+    expect(bad.widths.updated).toBe(DEFAULT_WIDTHS.updated);
+    expect(bad.split).toBe(SPLIT_DEFAULT);
+    expect(bad.sort).toBeNull();
+    expect(sanitizeView(null).filters).toEqual(DEFAULT_FILTERS);
+    expect(sanitizeView({ filters: { caps: ["pictures", "nope", "pictures"] } }).filters.caps).toEqual(["pictures"]);
+    // the screen still filters with what came back
+    expect(() => passesFilters(rows({})[0], bad.filters, "")).not.toThrow();
   });
 });
 

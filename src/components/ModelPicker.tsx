@@ -27,6 +27,7 @@ import { formatBytes } from "./format";
 import { providerName, useModelDirectory } from "./useModelDirectory";
 import { routerStatusOf } from "./routerModels";
 import { toShownError } from "./toError";
+import { findModel, shortId } from "../lib/catalogIds";
 
 type Tab = "pc" | "get" | "cloud";
 
@@ -216,9 +217,9 @@ function OnThisPc({ value, onPick, unavailable }: { value: ModelRef | null; onPi
       <div role="listbox" aria-label="Models on this PC" className="flex flex-col gap-0.5">
         {models.length === 0 ? <p className="m-0 px-2.5 py-3 text-text-secondary">No models on this PC yet. Open “Get models” to download one.</p> : null}
         {models.map((m) => {
-          const entry = catalog.find((c) => c.id === m.catalogId);
+          const entry = m.catalogId ? findModel(catalog, m.catalogId) : undefined;
           const name = entry?.name ?? m.file;
-          const loaded = alias !== "" && !!entry && entry.id.toLowerCase().startsWith(alias);
+          const loaded = alias !== "" && !!entry && shortId(entry.id).toLowerCase().startsWith(alias);
           // P39: with several models kept ready, picking one switches at once (no restart): Basalt's router answers
           // for the model by name and wakes it if it sleeps.
           const kept = routerStatusOf(router.data, m, server.data?.state === "running" || server.data?.state === "asleep");
@@ -288,7 +289,7 @@ function GetModels() {
   }, [queryClient]);
 
   const navigate = useNavigate();
-  const have = new Set((local.data ?? []).map((m) => m.catalogId).filter(Boolean));
+  const have = new Set((local.data ?? []).map((m) => (m.catalogId ? (findModel(catalog, m.catalogId)?.id ?? m.catalogId) : null)).filter(Boolean));
   const q = search.trim().toLowerCase();
   const isLink = HF_LINK.test(search.trim());
   const shown = catalog.filter((m) => !have.has(m.id) && (isLink || q === "" || `${m.name} ${m.maker} ${m.id}`.toLowerCase().includes(q)));

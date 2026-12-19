@@ -83,6 +83,18 @@ describe("simplified setup", () => {
     expect(await decideLanding()).toBeNull();
   });
 
+  it("an unticked engine install is remembered on every way out, so the engine bar waits", async () => {
+    vi.spyOn(api, "listDrives").mockResolvedValue([drive("D:\\", 1.6e12)]);
+    renderWithProviders(<><Where /><App /></>, "/");
+    await screen.findByRole("heading", { name: "Where should Onyx keep things?" });
+    await userEvent.click(screen.getByRole("checkbox", { name: /Install the Basalt engine here/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("heading", { name: "Pick your first model" });
+    await userEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/models"));
+    expect(await api.getSetupStateRaw()).toMatchObject({ done: true, engineLater: true });
+  });
+
   it("Settings › This computer can run setup again", async () => {
     await api.saveSetupStateRaw({ done: true });
     vi.spyOn(api, "getRole").mockResolvedValue("host");

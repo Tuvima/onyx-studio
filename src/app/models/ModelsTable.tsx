@@ -101,7 +101,7 @@ export function ModelsTable({ rows, selectedId, onSelect, sort, onSort, widths, 
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const total = COLUMNS.reduce((n, c) => n + clampCol(c.id, widths[c.id]), 0);
   return (
-    <table aria-label="Models list" style={{ width: total, tableLayout: "fixed" }} className="border-separate border-spacing-0 text-[13px]">
+    <table aria-label="Models list" style={{ width: total, minWidth: "100%", tableLayout: "fixed" }} className="border-separate border-spacing-0 text-[13px]">
       <colgroup>
         {COLUMNS.map((c) => (
           <col key={c.id} style={{ width: clampCol(c.id, widths[c.id]) }} />
@@ -207,9 +207,9 @@ export function ModelsTable({ rows, selectedId, onSelect, sort, onSort, widths, 
                     <td className="h-[34px] overflow-hidden border-b border-stone-850 pl-7 pr-2">
                       <span className="flex items-center gap-1.5 whitespace-nowrap">
                         <span aria-hidden="true" className="text-stone-600">└</span>
-                        <span className="truncate text-stone-50">{u.uploader}</span>
-                        <span className="truncate text-text-secondary">· {u.repo.slice(u.repo.indexOf("/") + 1)}</span>
-                        {i === 0 ? <span className="rounded bg-ember-500 px-1.5 text-[11px] font-semibold text-stone-950">Shown</span> : null}
+                        <span title={u.repo} className="max-w-[60%] shrink-0 truncate text-stone-50">{u.uploader}</span>
+                        <span title={u.repo} className="min-w-0 truncate text-text-secondary">· {u.repo.slice(u.repo.indexOf("/") + 1)}</span>
+                        {i === 0 ? <span className="shrink-0 rounded bg-ember-500 px-1.5 text-[11px] font-semibold text-stone-950">Shown</span> : null}
                       </span>
                     </td>
                     <td className="border-b border-stone-850 px-2 text-right tabular-nums text-stone-200">{r.bytes > 0 ? formatBytes(r.bytes) : "–"}</td>

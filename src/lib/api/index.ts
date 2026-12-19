@@ -534,6 +534,8 @@ function pack(file: string, totalSize: number, quant: string): Pack {
 export const referenceCatalog: CatalogModel[] = [
   {
     id: "Qwen4-35B-A3B",
+    downloads: 186000,
+    updated: "2026-12-07T10:00:00Z",
     name: "Qwen4 (35B)",
     maker: "Alibaba Qwen",
     description: "Our pick for a 16 GB card: smart, fast, reads pictures and videos, and remembers very long chats.",
@@ -550,6 +552,8 @@ export const referenceCatalog: CatalogModel[] = [
   },
   {
     id: "Gemma-4-12B",
+    downloads: 1200000,
+    updated: "2026-07-20T10:00:00Z",
     name: "Gemma 4 (12B)",
     maker: "Google",
     description: "A quick, friendly all-rounder that fits comfortably on a 12 GB card. Great for everyday chat and writing.",
@@ -564,6 +568,8 @@ export const referenceCatalog: CatalogModel[] = [
   },
   {
     id: "Qwen3.8-27B",
+    downloads: 9400000,
+    updated: "2026-08-15T10:00:00Z",
     name: "Qwen3.8 (27B)",
     maker: "Alibaba Qwen",
     description: "A thoughtful, high-quality model for 24 GB cards. Reads pictures and videos too.",
@@ -578,6 +584,8 @@ export const referenceCatalog: CatalogModel[] = [
   },
   {
     id: "ERNIE-5.5-Flash",
+    downloads: 42000,
+    updated: "2026-11-30T10:00:00Z",
     name: "ERNIE 5.5 Flash",
     maker: "Baidu",
     description: "",
@@ -592,10 +600,36 @@ export const referenceCatalog: CatalogModel[] = [
   },
 ];
 
+/** The browser preview (not the tests) also shows a community upload made by three people, to show grouping. */
+const previewCommunity: CatalogModel[] = [
+  {
+    // A community upload that three people uploaded with exactly the same files: one row, "3 uploads".
+    id: "basalt-community/Inkling-2-Mini-Basalt",
+    name: "Inkling 2 Mini",
+    maker: "basalt-community",
+    description: "Made for very long documents and research.",
+    source: "community",
+    repo: "basalt-community/Inkling-2-Mini-Basalt",
+    abilities: ["text", "long-documents"],
+    maxContext: 1_048_576,
+    kind: "moe",
+    packs: [pack("Inkling-2-Mini-NVFP4.basalt", 19_600_000_000, "NVFP4")],
+    recommendedForVramGib: null,
+    guideUrl: null,
+    downloads: 640000,
+    updated: "2026-11-08T10:00:00Z",
+    uploads: [
+      { repo: "basalt-community/Inkling-2-Mini-Basalt", uploader: "basalt-community", downloads: 640000, updated: "2026-11-08T10:00:00Z" },
+      { repo: "unsloth/Inkling-2-Mini-Basalt", uploader: "unsloth", downloads: 210000, updated: "2026-12-09T10:00:00Z" },
+      { repo: "nvfp4-lab/Inkling-2-Mini-Basalt", uploader: "nvfp4-lab", downloads: 88000, updated: "2026-08-20T10:00:00Z" },
+    ],
+  },
+];
+
 /** Reads the model library. Maps to `get_catalog`. */
 export async function getCatalog(): Promise<CatalogModel[]> {
   if (!isTauri()) {
-    return referenceCatalog;
+    return import.meta.env.MODE === "test" ? referenceCatalog : [...referenceCatalog, ...previewCommunity];
   }
   return invoke<CatalogModel[]>("get_catalog");
 }
@@ -881,6 +915,15 @@ let browserServer: ServerStatus = {
 /** Starts the AI with a downloaded model (the last one used when empty). Maps to `start_server`. */
 export async function startServer(modelId?: string): Promise<ServerStatus> {
   if (!isTauri()) {
+    // The browser preview (not the tests) takes a few seconds to "load" a chosen model, so the loading bar shows.
+    if (modelId && import.meta.env.MODE !== "test") {
+      const mine = ++browserLoad;
+      for (let p = 0; p <= 100; p += 10) {
+        if (mine !== browserLoad) throw new Error("Loading was cancelled.");
+        browserServer = { ...browserServer, state: "starting", percent: p };
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    }
     browserServer = {
       state: "running",
       percent: null,
@@ -894,9 +937,12 @@ export async function startServer(modelId?: string): Promise<ServerStatus> {
   return invoke<ServerStatus>("start_server", { modelId: modelId ?? null });
 }
 
+let browserLoad = 0;
+
 /** Stops the AI. Maps to `stop_server`. */
 export async function stopServer(): Promise<void> {
   if (!isTauri()) {
+    browserLoad += 1;
     browserServer = { ...browserServer, state: "stopped", model: null, port: null };
     return;
   }

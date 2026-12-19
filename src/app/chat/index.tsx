@@ -13,6 +13,7 @@ import { ErrorState } from "../../components/ErrorState";
 import { Menu } from "../../components/Menu";
 import { ModelPicker } from "../../components/ModelPicker";
 import { ComposerModel } from "./ComposerModel";
+import { isLoaded } from "../models/modelRows";
 import { bothReadyOnSeparateCards, COMPARE_LOCAL_REFUSAL, routerAliases } from "../../components/routerModels";
 import { toShownError, type ShownError } from "../../components/toError";
 import { useModelDirectory } from "../../components/useModelDirectory";
@@ -111,6 +112,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const [attachError, setAttachError] = useState<ShownError | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loadingModel, setLoadingModel] = useState<string | null>(null);
+  // Each load gets a number; Cancel bumps it so a load that finishes later is ignored.
+  const loadToken = useRef(0);
+  const previousLoad = useRef<string | null>(null);
   const [switchError, setSwitchError] = useState<ShownError | null>(null);
   const [startError, setStartError] = useState<ShownError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -451,16 +455,22 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
     // P39: a model the PC keeps ready answers by its name, so switching to it needs no restart.
     const keptAlias = ref.provider === "local" && routerAliases(router.data).includes(ref.model);
     if (ref.provider === "local" && ref.model !== "" && !keptAlias) {
+      const token = ++loadToken.current;
+      // What was running before, so Cancel can go back to it.
+      const was = server.data;
+      const prevFile = was && (was.state === "running" || was.state === "asleep") ? (localModels.data ?? []).find((m) => isLoaded(was, m.catalogId ?? m.file, m.file)) : undefined;
+      previousLoad.current = prevFile ? prevFile.id : null;
       setLoadingModel(directory.describe(ref).name);
       try {
         const status = await startServer(ref.model);
+        if (token !== loadToken.current) return; // cancelled meanwhile
         qc.setQueryData(["server-status"], status);
         next = localModel(status.model ?? "");
       } catch (e) {
-        setSwitchError(toShownError(e));
+        if (token === loadToken.current) setSwitchError(toShownError(e));
         return;
       } finally {
-        setLoadingModel(null);
+        if (token === loadToken.current) setLoadingModel(null);
       }
     }
     setLastModel(next);
@@ -470,6 +480,20 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       void qc.invalidateQueries({ queryKey: ["chats"] });
     } else {
       setDraftModel(next);
+    }
+  }
+
+  /** Cancel on the loading bar: stops the load and starts the model that was running before (if one was). The chat keeps its model. */
+  async function cancelLoad() {
+    loadToken.current += 1;
+    setLoadingModel(null);
+    const previous = previousLoad.current;
+    previousLoad.current = null;
+    try {
+      await stopServer();
+      qc.setQueryData(["server-status"], previous ? await startServer(previous) : await getServerStatus());
+    } catch (e) {
+      setSwitchError(toShownError(e));
     }
   }
 
@@ -547,6 +571,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           />
         }
         loading={loadingModel ? { name: loadingModel, percent: server.data?.state === "starting" ? server.data.percent : null } : null}
+        onCancelLoad={() => void cancelLoad()}
         centered={centeredNow}
         tools={toolsAvailable ? { on: toolsOn, onChange: (on) => setToolsOn(chatId ?? "new", on) } : undefined}
       />

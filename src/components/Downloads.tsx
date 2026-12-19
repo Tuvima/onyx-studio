@@ -6,6 +6,7 @@ import { getCatalog, listDownloads, listLocalModels, onDownload, startServer } f
 import type { DownloadItem } from "../lib/api";
 import { Button } from "./Button";
 import { cx } from "./cx";
+import { shortId } from "../lib/catalogIds";
 
 /** Downloads that are still going (anything not finished, paused, failed or cancelled). */
 export function activeDownloads(items: DownloadItem[]): DownloadItem[] {
@@ -109,7 +110,7 @@ export function DownloadToasts() {
   async function chat(t: Ready) {
     close(t.key);
     try {
-      const local = (await listLocalModels()).find((m) => m.catalogId === t.modelId);
+      const local = (await listLocalModels()).find((m) => !!m.catalogId && (m.catalogId === t.modelId || (!m.catalogId.includes("/") && shortId(t.modelId) === m.catalogId)));
       await startServer(local?.id);
     } catch {
       // The chat screen shows a plain message if the AI can't start.

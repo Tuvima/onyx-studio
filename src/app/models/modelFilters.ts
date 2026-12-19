@@ -71,12 +71,13 @@ export interface Pill {
 }
 
 /** The "active filter" pills, in the order they are shown; each can be removed with its ×. */
-export function activePills(f: Filters, query: string): Pill[] {
+export function activePills(f: Filters, query: string, phone = false): Pill[] {
   const out: Pill[] = [];
   if (query.trim()) out.push({ id: "q", label: `Search: ${query.trim()}` });
-  if (f.size !== "any") out.push({ id: "size", label: `Size: ${SIZE_OPTIONS.find((o) => o.id === f.size)?.label}` });
+  // A phone's pills are short ("Fits host"), so the count still fits beside them.
+  if (f.size !== "any") out.push({ id: "size", label: phone ? (f.size === "fits" ? "Fits host" : (SIZE_OPTIONS.find((o) => o.id === f.size)?.label ?? "")) : `Size: ${SIZE_OPTIONS.find((o) => o.id === f.size)?.label}` });
   if (f.fit !== "any") out.push({ id: "fit", label: FIT_OPTIONS.find((o) => o.id === f.fit)?.label ?? "" });
-  if (f.source !== "all") out.push({ id: "source", label: SOURCE_OPTIONS.find((o) => o.id === f.source)?.label ?? "" });
+  if (f.source !== "all") out.push({ id: "source", label: phone && f.source === "local" ? "On host" : (SOURCE_OPTIONS.find((o) => o.id === f.source)?.label ?? "") });
   if (f.maker !== "any") out.push({ id: "maker", label: `Maker: ${f.maker}` });
   for (const c of f.caps) out.push({ id: `cap:${c}`, label: ABILITY_LABELS[c] });
   if (f.hideCopies) out.push({ id: "copies", label: "Community copies hidden" });
@@ -158,12 +159,12 @@ export function sortBest(rows: ModelRow[]): ModelRow[] {
 
 export type ColId = "name" | "size" | "fit" | "tags" | "downloads" | "updated";
 export const COLUMNS: { id: ColId; label: string; min: number; def: number; align: "left" | "right"; sort?: SortCol }[] = [
-  { id: "name", label: "Name", min: 160, def: 280, align: "left", sort: "name" },
-  { id: "size", label: "Size", min: 64, def: 84, align: "right", sort: "size" },
-  { id: "fit", label: "Fits", min: 72, def: 104, align: "left", sort: "fit" },
-  { id: "tags", label: "Tags", min: 80, def: 150, align: "left" },
-  { id: "downloads", label: "Downloads", min: 80, def: 96, align: "right", sort: "downloads" },
-  { id: "updated", label: "Updated", min: 72, def: 88, align: "right", sort: "updated" },
+  { id: "name", label: "Name", min: 160, def: 262, align: "left", sort: "name" },
+  { id: "size", label: "Size", min: 64, def: 76, align: "right", sort: "size" },
+  { id: "fit", label: "Fits", min: 72, def: 96, align: "left", sort: "fit" },
+  { id: "tags", label: "Tags", min: 80, def: 128, align: "left" },
+  { id: "downloads", label: "Downloads", min: 80, def: 92, align: "right", sort: "downloads" },
+  { id: "updated", label: "Updated", min: 72, def: 82, align: "right", sort: "updated" },
 ];
 export const DEFAULT_WIDTHS: Record<ColId, number> = Object.fromEntries(COLUMNS.map((c) => [c.id, c.def])) as Record<ColId, number>;
 export const SPLIT_MIN = 460;
@@ -175,7 +176,31 @@ export function clampSplit(w: number): number {
 }
 export function clampCol(id: ColId, w: number): number {
   const c = COLUMNS.find((x) => x.id === id);
-  return Math.max(c?.min ?? 48, Math.round(w));
+  if (!Number.isFinite(w)) return c?.def ?? 96;
+  return Math.max(c?.min ?? 48, Math.min(1200, Math.round(w)));
+}
+
+const oneOf = <T extends string>(v: unknown, list: readonly { id: T }[], fallback: T): T => (list.some((o) => o.id === v) ? (v as T) : fallback);
+const SORT_COLS: readonly { id: SortCol }[] = [{ id: "name" }, { id: "size" }, { id: "fit" }, { id: "downloads" }, { id: "updated" }];
+
+/** What was saved on this device, checked field by field: anything missing or not understood falls back to the default. */
+export function sanitizeView(saved: unknown): { filters: Filters; widths: Record<ColId, number>; split: number; sort: Sort | null } {
+  const s = (saved && typeof saved === "object" ? saved : {}) as Record<string, unknown>;
+  const f = (s.filters && typeof s.filters === "object" ? s.filters : {}) as Record<string, unknown>;
+  const filters: Filters = {
+    size: oneOf(f.size, SIZE_OPTIONS, "any"),
+    fit: oneOf(f.fit, FIT_OPTIONS, "any"),
+    source: oneOf(f.source, SOURCE_OPTIONS, "all"),
+    maker: typeof f.maker === "string" && f.maker !== "" ? f.maker : "any",
+    caps: Array.isArray(f.caps) ? [...new Set(f.caps.filter((c): c is Ability => CAPABILITIES.includes(c as Ability)))] : [],
+    hideCopies: f.hideCopies === true,
+  };
+  const w = (s.widths && typeof s.widths === "object" ? s.widths : {}) as Record<string, unknown>;
+  const widths = Object.fromEntries(COLUMNS.map((c) => [c.id, typeof w[c.id] === "number" ? clampCol(c.id, w[c.id] as number) : c.def])) as Record<ColId, number>;
+  const split = typeof s.split === "number" && Number.isFinite(s.split) ? clampSplit(s.split) : SPLIT_DEFAULT;
+  const so = (s.sort && typeof s.sort === "object" ? s.sort : null) as Record<string, unknown> | null;
+  const sort: Sort | null = so && SORT_COLS.some((c) => c.id === so.col) && (so.dir === 1 || so.dir === -1) ? { col: so.col as SortCol, dir: so.dir } : null;
+  return { filters, widths, split, sort };
 }
 
 interface View {
@@ -186,6 +211,9 @@ interface View {
   resetWidths: () => void;
   split: number;
   setSplit: (w: number) => void;
+  /** null: the default order (best for this PC first). */
+  sort: Sort | null;
+  setSort: (s: Sort | null) => void;
 }
 
 /** Filters, column widths and the list/detail split are kept per device. */
@@ -199,7 +227,14 @@ export const useModelsView = create<View>()(
       resetWidths: () => set({ widths: DEFAULT_WIDTHS }),
       split: SPLIT_DEFAULT,
       setSplit: (w) => set({ split: clampSplit(w) }),
+      sort: null,
+      setSort: (sort) => set({ sort }),
     }),
-    { name: "onyx.models.view", merge: (saved, cur) => ({ ...cur, ...(saved as object), filters: { ...DEFAULT_FILTERS, ...((saved as Partial<View>)?.filters ?? {}) }, widths: { ...DEFAULT_WIDTHS, ...((saved as Partial<View>)?.widths ?? {}) } }) },
+    {
+      name: "onyx.models.view",
+      partialize: (s) => ({ filters: s.filters, widths: s.widths, split: s.split, sort: s.sort }),
+      // Stored values are never trusted as they are (an older version, or a hand-edited file, can't break the screen).
+      merge: (saved, cur) => ({ ...cur, ...sanitizeView(saved) }),
+    },
   ),
 );

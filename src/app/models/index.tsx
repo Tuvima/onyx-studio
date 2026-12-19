@@ -33,7 +33,7 @@ import type { ShownError } from "../../components";
 import { buildRows, updateDownloadId } from "./modelRows";
 import type { ModelRow } from "./modelRows";
 import { DEFAULT_FILTERS, makersOf, nextSort, passesFilters, sortBest, sortBy, useModelsView } from "./modelFilters";
-import type { Filters, Sort, SortCol } from "./modelFilters";
+import type { Filters, SortCol } from "./modelFilters";
 import { ModelDetail } from "./ModelDetail";
 import { ModelsTable } from "./ModelsTable";
 import { FilterBar } from "./FilterBar";
@@ -126,8 +126,7 @@ export function ModelsPage() {
 
   const [tab, setTab] = useState<Tab>("discover");
   const [query, setQuery] = useState("");
-  const { filters, setFilters, widths, setWidth, split, setSplit } = useModelsView();
-  const [sort, setSort] = useState<Sort | null>(null);
+  const { filters, setFilters, widths, setWidth, split, setSplit, sort, setSort } = useModelsView();
   const [sheet, setSheet] = useState(false);
   const wide = useWide();
   const [picked, setPicked] = useState<string | null>(null);
@@ -289,7 +288,7 @@ export function ModelsPage() {
           onClick={() => setTab(t)}
           className={cx("min-h-8 cursor-pointer rounded-md border-0 px-3 text-[13px]", tab === t ? "bg-stone-800 font-semibold text-stone-50" : "bg-transparent text-text-secondary hover:text-stone-50")}
         >
-          {t === "discover" ? "Discover" : phone ? "On host" : `On this PC · ${allRows.filter(mine).length}`}
+          {t === "discover" ? "Discover" : phone ? "On host" : `On this PC (${allRows.filter(mine).length})`}
         </button>
       ))}
     </div>
@@ -302,8 +301,7 @@ export function ModelsPage() {
           <ErrorState message={error.message} details={error.details} fixLabel={error.fix ?? "OK"} onFix={() => setError(null)} />
         </div>
       ) : null}
-      <FoundModels />
-      {hostHere && tab === "discover" ? <HfSearch query={query} onOpen={(id) => { setPicked(id); setDetailOpen(true); }} /> : null}
+      {hostHere ? <FoundModels part="found" /> : null}
       {hostHere && tab === "mine" ? (
         <div className="flex items-center gap-3 px-4 pb-2">
           <Button size="sm" variant="ghost" disabled={recheck.isPending} onClick={() => recheck.mutate()}>
@@ -362,16 +360,16 @@ export function ModelsPage() {
   return (
     <section className="flex h-full min-h-0 flex-col min-[900px]:flex-row">
       {/* The list (always on wide screens; the first view on narrow ones) */}
-      <div style={wide ? { width: split } : undefined} className={cx("flex min-h-0 w-full flex-col min-[900px]:shrink-0", detailOpen && "max-[899px]:hidden")}>
+      <div style={wide ? { width: split, maxWidth: "calc(100% - 392px)" } : undefined} className={cx("flex min-h-0 w-full flex-col min-[900px]:shrink-0", detailOpen && "max-[899px]:hidden")}>
         <header className="flex flex-wrap items-center gap-3 px-5 pb-2.5 pt-3.5 max-[899px]:px-4">
           <h1 className="m-0 text-xl font-semibold leading-tight text-stone-50">Models</h1>
+          <div className={wide ? "" : "ml-auto"}>{tabs}</div>
           {phone ? null : (
-            <Link to="/settings?tab=sources" className="ml-auto inline-flex min-h-9 items-center gap-1.5 text-[13px] text-text-secondary no-underline hover:text-stone-50">
+            <Link to="/settings?tab=sources" className={cx("inline-flex min-h-9 items-center gap-1.5 text-[13px] text-text-secondary no-underline hover:text-stone-50", wide && "ml-auto")}>
               <Link2 size={14} aria-hidden="true" />
               Add from a link
             </Link>
           )}
-          <div className={wide ? "order-first" : "ml-auto"}>{tabs}</div>
         </header>
         {wide ? (
           <FilterBar filters={filters} onFilters={(f: Filters) => setFilters(f)} query={query} onQuery={setQuery} makers={makers} shown={shown.length} total={allRows.length} onClear={clearFilters} hasCopies={hasCopies} />
@@ -381,7 +379,16 @@ export function ModelsPage() {
           </div>
         )}
         {extras}
-        <div className={cx("min-h-0 flex-1", wide ? "overflow-auto" : "flex flex-col overflow-hidden")}>{listBody}</div>
+        <div className={cx("min-h-0 flex-1", wide ? "overflow-auto" : "flex flex-col overflow-y-auto")}>
+          {listBody}
+          {/* Ways to find more models sit under the list, out of the way of the rows. */}
+          {hostHere ? (
+            <div className="flex flex-none flex-wrap items-start gap-y-1 border-t border-stone-850 pt-3 max-[899px]:pb-3">
+              {tab === "discover" ? <HfSearch query={query} onOpen={(id) => { setPicked(id); setDetailOpen(true); }} /> : null}
+              <FoundModels part="chooser" />
+            </div>
+          ) : null}
+        </div>
       </div>
       {wide ? <SplitHandle value={split} onChange={setSplit} /> : null}
       <FilterSheet

@@ -1443,6 +1443,15 @@ impl CatalogService {
 }
 
 #[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    /// A community model for tests in other modules.
+    pub fn community(repo: &str) -> CatalogModel {
+        simple_model(repo, Vec::new(), Source::Community, None)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::secrets::MemoryStore;

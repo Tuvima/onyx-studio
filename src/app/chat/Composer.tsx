@@ -32,6 +32,8 @@ export interface ComposerProps {
   modelSlot?: React.ReactNode;
   /** A model is loading: a slim bar above the text, while the box stays usable. */
   loading?: { name: string; percent: number | null } | null;
+  /** Cancel on the loading bar: stops the load and goes back to the model that was running before. */
+  onCancelLoad?: () => void;
   /** The box sits in the middle of an empty new chat instead of at the bottom. */
   centered?: boolean;
 }
@@ -43,7 +45,7 @@ const THINKING: Array<{ id: Thinking; label: string }> = [
 ];
 
 /** The message box: attach, Thinking picker, and Send (which becomes Stop while an answer is written). */
-export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools, onMakePicture, makingPicture, modelSlot, loading, centered }: ComposerProps) {
+export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools, onMakePicture, makingPicture, modelSlot, loading, onCancelLoad, centered }: ComposerProps) {
   const [text, setText] = useState(initialText ?? "");
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -73,6 +75,11 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
             <span>Loading {loading.name}… you can type meanwhile</span>
             <Progress className="h-[3px] flex-1" label={`Loading ${loading.name}`} value={loading.percent} />
             {loading.percent != null ? <span className="tabular-nums text-ember-300">{loading.percent}%</span> : null}
+            {onCancelLoad ? (
+              <button type="button" onClick={onCancelLoad} aria-label={`Cancel loading ${loading.name}`} className="-my-1 inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border border-stone-700 bg-transparent px-2 text-xs text-stone-200 hover:bg-stone-850">
+                Cancel
+              </button>
+            ) : null}
           </div>
         ) : null}
         {attachments.length > 0 ? (

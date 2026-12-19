@@ -8,7 +8,7 @@ import { DEFAULT_FILTERS, useModelsView } from "./modelFilters";
 
 beforeEach(() => {
   localStorage.clear();
-  useModelsView.setState({ filters: DEFAULT_FILTERS });
+  useModelsView.setState({ filters: DEFAULT_FILTERS, sort: null });
 });
 
 async function list() {

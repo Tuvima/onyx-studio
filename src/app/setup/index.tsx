@@ -14,7 +14,7 @@ const STEPS = ["Folder", "First model", "Download"] as const;
 
 function Stepper({ step }: { step: number }) {
   return (
-    <ol aria-label="Setup progress" className="m-0 mx-auto flex list-none items-center gap-2.5 p-0 text-[13px] max-[640px]:hidden">
+    <ol aria-label="Setup progress" className="absolute left-1/2 m-0 flex -translate-x-1/2 list-none items-center gap-2.5 p-0 text-[13px] max-[900px]:hidden">
       {STEPS.map((label, i) => (
         <li key={label} aria-current={i === step ? "step" : undefined} className={cx("flex items-center gap-2", i === step ? "font-semibold text-stone-50" : i < step ? "text-stone-200" : "text-text-secondary")}>
           {i > 0 ? <span aria-hidden="true" className="mr-1 h-px w-8 bg-stone-700" /> : null}
@@ -29,7 +29,7 @@ function Stepper({ step }: { step: number }) {
 function Frame({ step, onSkip, skipLabel = "Skip setup", footer, children, wide }: { step: number; onSkip: () => void; skipLabel?: string; footer: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
     <div className="flex h-dvh flex-col bg-stone-950 text-stone-200">
-      <header className="flex flex-none items-center gap-4 border-b border-stone-850 px-7 py-[18px] max-[640px]:px-4">
+      <header className="relative flex flex-none items-center gap-4 border-b border-stone-850 px-7 py-[18px] max-[640px]:px-4">
         <img src="/brand/onyx-studio-wordmark-on-dark.svg" alt="Onyx Studio" className="h-[22px] w-auto" />
         <Stepper step={step} />
         <button type="button" onClick={onSkip} className="ml-auto inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-stone-700 bg-transparent px-3 text-[13px] text-stone-200 hover:bg-stone-900">
@@ -78,8 +78,11 @@ export function SetupRoute() {
   const choices = useMemo(() => folderChoices(drives.data ?? []), [drives.data]);
   const chosen: FolderChoice | null = custom ? { path: custom, drive: "Your folder", freeBytes: 0, usedPercent: 0, recommended: false } : (folder ?? choices[0] ?? null);
 
-  const leave = async (outcome: "done" | "skipped", to = "/models", extra: Record<string, unknown> = {}) => {
-    await finishSetup(outcome, extra);
+  // Every way out (Skip, Skip for now, Browse all models, Close, Open Onyx Studio) remembers an unticked
+  // "Install the Basalt engine here", so the engine bar waits for the person instead of installing anyway.
+  const leave = async (outcome: "done" | "skipped", to = "/models") => {
+    await finishSetup(outcome, { engineLater: !installEngine && !usingFound });
+    await qc.invalidateQueries({ queryKey: ["engine-later"] });
     await qc.invalidateQueries({ queryKey: ["launch-state"] });
     void navigate(to, { replace: true });
   };
@@ -129,7 +132,7 @@ export function SetupRoute() {
     onError: (e) => setError(toShownError(e).message),
   });
 
-  const skip = () => void leave("skipped", "/models", { engineLater: !installEngine && !usingFound });
+  const skip = () => void leave("skipped", "/models");
 
   if (step === 0) {
     return (
@@ -138,7 +141,7 @@ export function SetupRoute() {
         onSkip={skip}
         footer={
           <>
-            <Button variant="ghost" disabled>
+            <Button variant="ghost" className="border border-stone-700" disabled>
               Back
             </Button>
             <span className="ml-auto text-[13px] text-text-secondary max-[640px]:hidden">Next: pick a first model</span>
@@ -199,6 +202,11 @@ export function SetupRoute() {
                     </>
                   ) : null}
                 </span>
+                {chosen.freeBytes > 0 ? (
+                  <span role="img" aria-label={`Drive ${chosen.usedPercent}% full`} className="mt-1 block h-1.5 w-full max-w-80 overflow-hidden rounded-full bg-stone-800">
+                    <span className="block h-full bg-stone-500" style={{ width: `${chosen.usedPercent}%` }} />
+                  </span>
+                ) : null}
               </div>
               <Button variant="secondary" aria-expanded={changing} onClick={() => setChanging(!changing)}>
                 Change…
@@ -326,9 +334,9 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
             <Button variant="ghost" className="border border-stone-700" onClick={() => setStep(0)}>
               Back
             </Button>
-            <Button variant="ghost" className="ml-auto" onClick={() => void leave("done", "/models")}>
+            <button type="button" className="ml-auto min-h-11 cursor-pointer border-0 bg-transparent px-3 text-sm text-stone-200 hover:text-stone-50" onClick={() => void leave("done", "/models")}>
               Skip for now
-            </Button>
+            </button>
             <Button variant="primary" className="min-h-11 px-[22px]" disabled={!current || start.isPending} onClick={() => start.mutate()}>
               {current ? `Download ${current.model.name} (${formatBytes(current.rec.pack.totalSize)})` : "Download"}
             </Button>
@@ -341,6 +349,7 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
           </div>
           <div aria-label="This PC" className="flex flex-wrap gap-2">
             {gpu ? <Chip>{gpu.name.replace(/^NVIDIA\s+(GeForce\s+)?/i, "")} <b>{Math.round(gpu.vramMib / 1024)} GB</b></Chip> : null}
+            {report.data && report.data.ram.totalBytes > 0 ? <Chip>RAM <b>{Math.round(report.data.ram.totalBytes / 1024 ** 3)} GB</b></Chip> : null}
             {drive && drive.freeBytes > 0 ? <Chip>{drive.path.slice(0, 2)} <b>{formatBytes(drive.freeBytes)} free</b></Chip> : null}
           </div>
         </div>
@@ -386,7 +395,7 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
         <div className="flex flex-wrap items-center gap-[18px] text-[13px] text-text-secondary">
           <span><span className="text-ok">●</span> Fits on your graphics card: fastest</span>
           <span><span className="text-ember-300">●</span> Runs with RAM help: a bit slower</span>
-          <button type="button" onClick={() => void leave("done", "/models")} className="ml-auto cursor-pointer border-0 bg-transparent text-sm text-ember-400">
+          <button type="button" onClick={() => void leave("done", "/models")} className="ml-auto min-h-11 cursor-pointer border-0 bg-transparent text-sm text-ember-400 underline underline-offset-2">
             Browse all models
           </button>
         </div>

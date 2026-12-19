@@ -4,7 +4,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { ChevronDown, ChevronUp, Cloud, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { getFit, getRouter, getServerStatus, getSettings, isMobile, listCloudModels, listLocalModels, listProviders, localModel, saveSettings } from "../../lib/api";
 import type { ConversationLength, ModelRef, Settings, Thinking } from "../../lib/api";
-import { cx, formatBytes, providerName, useModelDirectory } from "../../components";
+import { cx, formatBytes, providerName, useModalFocus, useModelDirectory } from "../../components";
 import { routerStatusOf } from "../../components/routerModels";
 import { findModel, shortId } from "../../lib/catalogIds";
 import { Seg } from "../models/FilterBar";
@@ -69,6 +69,17 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
     .filter((i) => !q || i.name.toLowerCase().includes(q));
   const cloud = connected.flatMap((p, i) => (cloudLists[i]?.data ?? []).map((m) => ({ p, m }))).filter(({ m }) => !q || m.name.toLowerCase().includes(q));
 
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  // Phone sheet: focus moves in, stays in, Esc closes, and focus returns to the pill.
+  // (Done gets focus, not the search box, so the phone keyboard doesn't cover the list.)
+  const doneRef = useRef<HTMLButtonElement>(null);
+  useModalFocus(sheetRef, open && sheet, () => setOpen(false), doneRef);
+  // Desktop list: typing goes straight to the search box.
+  useEffect(() => {
+    if (open && !sheet) searchRef.current?.focus();
+  }, [open, sheet]);
+
   useEffect(() => {
     if (!open || sheet) return;
     const onDown = (e: MouseEvent) => {
@@ -88,12 +99,31 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
     setOpen(false);
   }
 
-  const state = loading ? `Loading${loading.percent != null ? ` ${loading.percent}%` : ""}` : server.data?.state === "asleep" ? "Asleep" : current.cloud ? "Cloud" : serverUp ? "Ready" : "Stopped";
+  // A chat remembers its model; if that model was deleted since, say so instead of pretending it is there.
+  const key = value.provider === "local" ? value.model.toLowerCase() : "";
+  const missing =
+    key !== "" &&
+    local.isSuccess &&
+    key !== alias &&
+    !items.some(
+      (i) =>
+        i.m.id.toLowerCase() === key ||
+        i.m.catalogId?.toLowerCase() === key ||
+        i.kept?.alias.toLowerCase() === key ||
+        (!!i.entry && (findModel(directory.catalog, value.model)?.id === i.entry.id || shortId(i.entry.id).toLowerCase().startsWith(key))) ||
+        i.m.file.toLowerCase().startsWith(key),
+    );
+  const state = missing ? "Not on this PC" : loading ? `Loading${loading.percent != null ? ` ${loading.percent}%` : ""}` : server.data?.state === "asleep" ? "Asleep" : current.cloud ? "Cloud" : serverUp ? "Ready" : "Stopped";
   const dot = loading ? "bg-ember-300" : state === "Ready" || state === "Cloud" ? "bg-ember-500" : "bg-stone-500";
 
   const list = (
     <>
       <div role="listbox" aria-label="Models on this PC" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-1.5">
+        {missing ? (
+          <p role="status" className="m-0 mx-1 mb-1 mt-1.5 rounded-lg bg-stone-850 px-2.5 py-2 text-[13px] text-stone-50">
+            {current.name} isn&apos;t on this PC any more. Pick another model for this chat.
+          </p>
+        ) : null}
         <span className="px-2.5 pb-1.5 pt-2 text-xs font-semibold text-text-secondary">On this PC</span>
         {local.isLoading ? <p className="m-0 px-2.5 py-3 text-text-secondary">Looking for your models…</p> : null}
         {!local.isLoading && rows.length === 0 ? <p className="m-0 px-2.5 py-3 text-text-secondary">{q ? "No model here matches that." : "No models on this PC yet. Use “Get more models” below."}</p> : null}
@@ -152,10 +182,12 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
         Search your models
       </label>
       <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-[22px] text-text-secondary" />
-      <input id={`${panelId}-q`} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search your models" className="h-10 w-full rounded-lg border-0 bg-[#232630] pl-9 pr-3 text-sm text-stone-50" />
+      <input ref={searchRef} id={`${panelId}-q`} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search your models" className="h-10 w-full rounded-lg border-0 bg-[#232630] pl-9 pr-3 text-sm text-stone-50" />
     </div>
   );
 
+  // While a model loads, the pill already names it (the chat switches to it once it is ready).
+  const shownName = loading ? loading.name : current.name;
   const Chev = placement === "above" ? ChevronUp : ChevronDown;
   return (
     <div ref={root} className="relative">
@@ -164,13 +196,13 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
         aria-haspopup={sheet ? "dialog" : "listbox"}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={`Model: ${current.name}, ${state}. Change model`}
+        aria-label={`Model: ${shownName}, ${state}. Change model`}
         disabled={disabled}
         onClick={() => setOpen(!open)}
         className={cx("inline-flex h-9 max-w-[220px] cursor-pointer items-center gap-2 rounded-full border py-0 pl-3 pr-2.5 text-[13px] font-semibold text-stone-50 disabled:cursor-not-allowed disabled:opacity-50", open ? "border-ember-500 bg-stone-800" : "border-stone-700 bg-stone-850")}
       >
         <span aria-hidden="true" className={cx("size-2 shrink-0 rounded-full", dot)} />
-        <span className="truncate">{current.name}</span>
+        <span className="truncate">{shownName}</span>
         <Chev size={12} aria-hidden="true" className="shrink-0 text-text-secondary" />
       </button>
       {open && !sheet ? (
@@ -186,13 +218,13 @@ export function ComposerModel({ value, onChange, disabled, placement, loading }:
       ) : null}
       {open && sheet ? (
         <div className="fixed inset-0 z-40 flex flex-col justify-end bg-[rgba(8,9,11,0.66)]" onClick={() => setOpen(false)}>
-          <div id={panelId} role="dialog" aria-modal="true" aria-labelledby={`${panelId}-h`} onClick={(e) => e.stopPropagation()} className="flex max-h-[88%] flex-col rounded-t-[20px] bg-stone-900 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_0_var(--color-stone-700),0_-12px_32px_rgba(0,0,0,0.4)]">
+          <div ref={sheetRef} id={panelId} role="dialog" aria-modal="true" aria-labelledby={`${panelId}-h`} onClick={(e) => e.stopPropagation()} className="flex max-h-[88%] flex-col rounded-t-[20px] bg-stone-900 pb-[env(safe-area-inset-bottom)] motion-safe:animate-[sheet-up_180ms_ease-out] shadow-[0_-1px_0_var(--color-stone-700),0_-12px_32px_rgba(0,0,0,0.4)]">
             <div className="flex flex-none flex-col items-center px-2 pt-2">
               <span aria-hidden="true" className="h-[5px] w-9 rounded-full bg-stone-600" />
               <div className="grid h-12 grid-cols-[64px_minmax(0,1fr)_64px] items-center self-stretch">
                 <span />
                 <h2 id={`${panelId}-h`} className="m-0 text-center text-[17px] font-semibold text-stone-50">Choose a model</h2>
-                <button type="button" onClick={() => setOpen(false)} className="h-11 cursor-pointer justify-self-end border-0 bg-transparent px-2 text-[15px] font-semibold text-ember-400">
+                <button ref={doneRef} type="button" onClick={() => setOpen(false)} className="h-11 cursor-pointer justify-self-end border-0 bg-transparent px-2 text-[15px] font-semibold text-ember-400">
                   Done
                 </button>
               </div>
