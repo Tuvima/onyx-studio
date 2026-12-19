@@ -743,18 +743,37 @@ fn last_model_file(loc: &Locations) -> PathBuf {
 async fn resolve_model(loc: &Locations, model_id: Option<String>) -> Result<ConfigModel, ApiError> {
     let local = local_models(loc).await?;
     let catalog = load_catalog(loc).await.unwrap_or_default();
-    let wanted = model_id.or_else(|| {
+    let last: Option<String> = {
         let v: serde_json::Value =
             onyx_core::store::load_json(&last_model_file(loc)).unwrap_or_default();
         v["id"].as_str().map(String::from)
-    });
-    let found = wanted
+    };
+    let exact = |w: &str| {
+        local.iter().find(|l| {
+            l.id == w
+                || l.catalog_id.as_deref().is_some_and(|c| onyx_core::catalog::id_matches(&catalog, c, w) || c == w)
+        })
+    };
+    let found = model_id
         .as_deref()
         .and_then(|w| {
-            local
-                .iter()
-                .find(|l| l.id == w || l.catalog_id.as_deref().is_some_and(|c| onyx_core::catalog::id_matches(&catalog, c, w) || c == w))
+            exact(w).or_else(|| {
+                // A chat remembers the running model by its short name ("qwen4"), as Basalt reports it. Two
+                // downloads can share one (Qwen4 35B and a smaller Qwen4): the last one used wins, else the first.
+                let same: Vec<&LocalModel> = local
+                    .iter()
+                    .filter(|l| {
+                        let id = l.catalog_id.as_deref().unwrap_or(&l.id);
+                        autoconfig::short_alias(id).eq_ignore_ascii_case(w)
+                    })
+                    .collect();
+                last.as_deref()
+                    .and_then(|lw| same.iter().copied().find(|l| exact(lw).is_some_and(|e| e.id == l.id)))
+                    .or_else(|| same.first().copied())
+            })
         })
+        // Nothing named, or a name that matches nothing any more: the last model used, then the first on disk.
+        .or_else(|| last.as_deref().and_then(exact))
         .or_else(|| local.first())
         .ok_or_else(|| OnyxError::NotFound("Download a model first, then start your AI.".into()))?;
     let entry = found
@@ -809,10 +828,7 @@ pub(crate) async fn start_server_impl(
             .unwrap_or_else(|_| path.clone());
         onyx_core::modelcare::note_used(&loc.app, &id);
     }
-    let _ = onyx_core::store::save_json(
-        &last_model_file(&loc),
-        &serde_json::json!({ "id": model.id }),
-    );
+    let last_id = model.id.clone();
     // Sharing needs Basalt to be started with the key kept in the secure store.
     let sharing = remote::get_sharing(&loc.app)?;
     let api_key = if sharing {
@@ -836,8 +852,43 @@ pub(crate) async fn start_server_impl(
         model_name,
     };
     let status = server::start_server(&state.server, params).await?;
+    // Remembered only once the start went ahead: a model that won't run never becomes "the last model", which
+    // a later plain "start" (the sidebar, a first message) would otherwise try again and again.
+    let _ = onyx_core::store::save_json(&last_model_file(&loc), &serde_json::json!({ "id": last_id }));
     watch_first_start(state, &loc.app);
     Ok(status)
+}
+
+#[cfg(not(client_only))]
+/// Before a message goes to this PC's AI: starts it with the chat's model when it is stopped (or crashed), then
+/// waits until it has loaded (up to 5 minutes), so the message never meets a closed door.
+pub(crate) async fn ensure_local_ready(app: &AppHandle, model: String) -> onyx_core::Result<()> {
+    use onyx_core::server::ServerState::*;
+    let state = app.state::<AppState>();
+    match state.server.status().state {
+        Running | Asleep | External => return Ok(()),
+        Starting => {}
+        Stopped | Crashed => {
+            let wanted = (!model.is_empty()).then_some(model);
+            start_server_impl(&state, wanted, state.started_by_os)
+                .await
+                .map_err(|e| OnyxError::Server(e.message))?;
+        }
+    }
+    for _ in 0..300 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let s = state.server.status();
+        match s.state {
+            Running | Asleep | External => return Ok(()),
+            Starting => {}
+            Stopped | Crashed => {
+                return Err(OnyxError::Server(s.message.unwrap_or_else(|| {
+                    "Your AI stopped while it was starting. The Dashboard's Show details has what Basalt said.".into()
+                })))
+            }
+        }
+    }
+    Err(OnyxError::Server("Your AI is taking very long to start. Wait a little, then try again.".into()))
 }
 
 #[cfg(not(client_only))]

@@ -125,6 +125,8 @@ impl OnyxError {
             OnyxError::Invalid(_) => None,
             OnyxError::SecretStore(_) => Some("Unlock your computer's keychain or password manager, then try again.".into()),
             OnyxError::Server(_) => Some("Press Restart. If it keeps happening, open Show details.".into()),
+            // This PC's own AI is no cloud provider: its fix is starting it, not a key.
+            OnyxError::Provider(m) if m.contains("Your AI") => Some("Start your AI from the bottom-left corner, then try again.".into()),
             OnyxError::Provider(_) => Some("Check the connection and key under Settings > Cloud models, then try again.".into()),
             OnyxError::Remote(_) => Some("Check that the other PC is on and Onyx Studio is open there, then try again.".into()),
         }

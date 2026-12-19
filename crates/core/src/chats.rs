@@ -1235,6 +1235,11 @@ pub type BothFit = Arc<dyn Fn(&ModelRef, &ModelRef) -> bool + Send + Sync>;
 /// Callback receiving chat events.
 pub type ChatEmitter = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 
+/// Makes sure this PC's AI is started with the given model (a chat's model name or alias; empty for any) and has
+/// finished loading, before a message is sent to it. The app sets it; without it, messages go straight out.
+pub type LocalReady =
+    Arc<dyn Fn(String) -> futures_util::future::BoxFuture<'static, Result<()>> + Send + Sync>;
+
 /// Sends messages and streams answers.
 pub struct ChatService {
     app: PathBuf,
@@ -1249,6 +1254,7 @@ pub struct ChatService {
     sandbox: Arc<crate::sandbox::SandboxHost>,
     mcp: Arc<McpManager>,
     both_fit: BothFit,
+    local_ready: Mutex<Option<LocalReady>>,
 }
 
 struct ActiveGuard<'a> {
@@ -1302,6 +1308,7 @@ impl ChatService {
             settings_source: Arc::new(|app| tools::load_tool_settings(app).unwrap_or_default()),
             runner: Arc::new(BuiltinTools),
             sandbox: Arc::new(crate::sandbox::SandboxHost::default()),
+            local_ready: Mutex::new(None),
             both_fit: {
                 let app = app.to_path_buf();
                 Arc::new(move |a: &ModelRef, b: &ModelRef| {
@@ -1637,7 +1644,7 @@ impl ChatService {
     ) -> Result<Message> {
         let chat = load_full(&self.app, chat_id)?;
         let model_ref = chat.model.clone();
-        let (provider, key, model_name) = self.resolve_model(&model_ref).await?;
+        let (provider, key, model_name) = self.resolve_model_or_stop(&model_ref, &token).await?;
         // Tools are offered only when this PC's own settings and the chat's switch are both on.
         let settings = if options.use_tools {
             tools::load_tool_settings(&self.app)?
@@ -1658,9 +1665,32 @@ impl ChatService {
         .await
     }
 
+    /// Sets how a message to this PC's AI first makes sure it is started and loaded.
+    pub fn set_local_ready(&self, f: LocalReady) {
+        *self.local_ready.lock().unwrap() = Some(f);
+    }
+
+    /// [`Self::resolve_model`], given up at once when Stop is pressed (starting this PC's AI can take minutes).
+    async fn resolve_model_or_stop(
+        &self,
+        model_ref: &ModelRef,
+        token: &CancellationToken,
+    ) -> Result<(Box<dyn Provider>, String, String)> {
+        tokio::select! {
+            r = self.resolve_model(model_ref) => r,
+            _ = token.cancelled() => Err(OnyxError::Cancelled),
+        }
+    }
+
     /// Finds the provider, key and model name for a model (starting point of every answer).
     async fn resolve_model(&self, model_ref: &ModelRef) -> Result<(Box<dyn Provider>, String, String)> {
         if model_ref.provider == "local" {
+            // A stopped or still-loading AI would refuse the connection ("error sending request"): start it with
+            // this chat's model and wait for it first.
+            let ready = self.local_ready.lock().unwrap().clone();
+            if let Some(ready) = ready {
+                ready(model_ref.model.clone()).await?;
+            }
             let p = Local::new(&(self.local_base)());
             let key = self.secrets.get(BASALT_KEY_ACCOUNT).unwrap_or_default();
             let name = if model_ref.model.is_empty() {
@@ -1732,7 +1762,7 @@ impl ChatService {
         let models = [first, other];
         let mut resolved = Vec::new();
         for m in &models {
-            resolved.push(self.resolve_model(m).await);
+            resolved.push(self.resolve_model_or_stop(m, &token).await);
         }
         let chat = load_full(&self.app, chat_id)?;
         let project = match &chat.project_id {
@@ -2734,6 +2764,50 @@ mod tests {
         let again = get_chat(dir.path(), &c.id).unwrap();
         assert_eq!(again.messages[1].reasoning_ms, msg.reasoning_ms);
         assert!(!svc.is_generating());
+    }
+
+    #[tokio::test]
+    async fn a_message_to_this_pcs_ai_first_makes_sure_it_is_started_with_the_chats_model() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&["Hi."])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _store) = service(dir.path(), server.uri());
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        svc.set_local_ready(Arc::new(move |m: String| {
+            seen.lock().unwrap().push(m);
+            Box::pin(async { Ok(()) })
+        }));
+        let c = save_chat(dir.path(), chat(ModelRef::local("qwen4"))).unwrap();
+        let emit: ChatEmitter = Arc::new(|_| {});
+        let text = |t: &str| vec![IncomingPart::Text { text: t.into() }];
+        svc.send_message(&c.id, text("hello"), ChatOptions::default(), emit.clone()).await.unwrap();
+        assert_eq!(*asked.lock().unwrap(), vec!["qwen4".to_string()]);
+        // When it can't start (a model that won't fit), that reason is the answer, not "error sending request".
+        svc.set_local_ready(Arc::new(|_| {
+            Box::pin(async { Err(OnyxError::Server("This model won't run on your PC with these settings.".into())) })
+        }));
+        let e = svc.send_message(&c.id, text("again"), ChatOptions::default(), emit.clone()).await.unwrap_err();
+        assert!(e.to_string().contains("won't run"), "{e}");
+        // Stop works while it is still starting.
+        svc.set_local_ready(Arc::new(|_| Box::pin(async { futures_util::future::pending::<Result<()>>().await })));
+        let svc = Arc::new(svc);
+        let (s2, id2) = (svc.clone(), c.id.clone());
+        let sending = tokio::spawn(async move { s2.send_message(&id2, text("third"), ChatOptions::default(), emit).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        svc.stop_generation(&c.id);
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), sending).await.expect("Stop ends the wait").unwrap();
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn this_pcs_ai_unreachable_points_at_starting_it_not_at_cloud_keys() {
+        let e = OnyxError::Provider("Couldn't reach Your AI: error sending request".into());
+        assert_eq!(ApiError::from(e).fix.as_deref(), Some("Start your AI from the bottom-left corner, then try again."));
     }
 
     const RAM_STOP: &str = "engine reported RAM critical (949 MiB free < 1024 MiB hard floor): request stopped; other programs took 871 MiB since the engine was ready";

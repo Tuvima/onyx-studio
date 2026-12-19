@@ -137,6 +137,16 @@ export interface DetailProps {
   onSelectVersion?: (id: string) => void;
 }
 
+/**
+ * A dense model uses all of itself for every word, so Basalt keeps it all on the graphics card: RAM can't help it
+ * the way it helps a mixture-of-experts model such as Qwen4. Shown for the list's own models, whose kind is known.
+ */
+export function denseNote(r: ModelRow): string | null {
+  const known = r.source === "onyx-pick" || r.source === "basalt-official";
+  if (!known || r.catalog?.kind !== "dense") return null;
+  return "This model has to fit on your graphics card. Your computer's RAM can't help it run, as it can for models like Qwen4, because it uses all of itself for every word.";
+}
+
 /** 0.8.3: the versions folded under a model in the list, most downloaded first, each opening its own page. */
 function VersionsSection({ versions, onSelect }: { versions: ModelRow[]; onSelect: (id: string) => void }) {
   const [all, setAll] = useState(false);
@@ -316,6 +326,7 @@ export function ModelDetail({ row: r, report, drive, packFile, onPack, busy, onD
               {FIT_LABELS[r.fit]}
             </Badge>
             {r.fitWhy ? <span className="min-w-[220px] flex-1 basis-[220px] text-[13px] text-text-secondary">{r.fitWhy}</span> : null}
+            {denseNote(r) ? <p className="m-0 basis-full text-[13px] text-text-secondary">{denseNote(r)}</p> : null}
           </div>
         ) : (
           <span className="text-[13px] text-text-secondary">Checking how it runs on this PC…</span>

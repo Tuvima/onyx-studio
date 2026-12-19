@@ -170,6 +170,14 @@ pub fn run() {
                 }),
             ));
             chats.sandbox().set_asker(events::sandbox_asker(handle.clone()));
+            #[cfg(not(client_only))]
+            {
+                let ready_handle = handle.clone();
+                chats.set_local_ready(Arc::new(move |model: String| {
+                    let h = ready_handle.clone();
+                    Box::pin(async move { commands::ensure_local_ready(&h, model).await })
+                }));
+            }
             let hours_dir = locations.app.clone();
             let hours_ok = Arc::new(move || {
                 onyx_core::power::load_power(&hours_dir)
