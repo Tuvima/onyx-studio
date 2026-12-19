@@ -36,3 +36,15 @@ html.onyx-phone [role="switch"]::after {
   position: absolute;
   inset: -12px -6px;
 }
+
+/* Phone sheets slide up; reduced motion gets no movement (the class is applied with motion-safe:). */
+@keyframes sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0.6;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}

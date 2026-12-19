@@ -4,6 +4,7 @@ import { isMobile } from "../../lib/api";
 import type { ImageModel, Thinking } from "../../lib/api";
 import { Button } from "../../components/Button";
 import { Menu } from "../../components/Menu";
+import { Progress } from "../../components/Progress";
 import type { Attachment } from "./attachments";
 import { PictureAction } from "./PictureAction";
 import { VoiceButton } from "./VoiceButton";
@@ -27,6 +28,14 @@ export interface ComposerProps {
   onMakePicture?: (prompt: string, model: ImageModel) => Promise<void>;
   /** True while a picture is being made. */
   makingPicture?: boolean;
+  /** The model pill inside the box (next to attach, Thinking and Tools). */
+  modelSlot?: React.ReactNode;
+  /** A model is loading: a slim bar above the text, while the box stays usable. */
+  loading?: { name: string; percent: number | null } | null;
+  /** Cancel on the loading bar: stops the load and goes back to the model that was running before. */
+  onCancelLoad?: () => void;
+  /** The box sits in the middle of an empty new chat instead of at the bottom. */
+  centered?: boolean;
 }
 
 const THINKING: Array<{ id: Thinking; label: string }> = [
@@ -36,7 +45,7 @@ const THINKING: Array<{ id: Thinking; label: string }> = [
 ];
 
 /** The message box: attach, Thinking picker, and Send (which becomes Stop while an answer is written). */
-export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools, onMakePicture, makingPicture }: ComposerProps) {
+export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools, onMakePicture, makingPicture, modelSlot, loading, onCancelLoad, centered }: ComposerProps) {
   const [text, setText] = useState(initialText ?? "");
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -59,8 +68,20 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
   }
 
   return (
-    <form onSubmit={submit} className={phone ? "mx-auto w-full max-w-[820px] px-3 pb-3 pt-2" : "mx-auto w-full max-w-[820px] px-5 pb-5 pt-3 md:px-7 md:pb-6"}>
+    <form onSubmit={submit} className={centered ? "mx-auto w-full max-w-[820px] px-5 md:px-7" : phone ? "mx-auto w-full max-w-[820px] px-3 pb-3 pt-2" : "mx-auto w-full max-w-[820px] px-5 pb-5 pt-3 md:px-7 md:pb-6"}>
       <div className="flex flex-col gap-2.5 rounded-[14px] border border-stone-700 bg-stone-900 p-3">
+        {loading ? (
+          <div role="status" className="flex items-center gap-2.5 text-xs text-text-secondary">
+            <span>Loading {loading.name}… you can type meanwhile</span>
+            <Progress className="h-[3px] flex-1" label={`Loading ${loading.name}`} value={loading.percent} />
+            {loading.percent != null ? <span className="tabular-nums text-ember-300">{loading.percent}%</span> : null}
+            {onCancelLoad ? (
+              <button type="button" onClick={onCancelLoad} aria-label={`Cancel loading ${loading.name}`} className="-my-1 inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border border-stone-700 bg-transparent px-2 text-xs text-stone-200 hover:bg-stone-850">
+                Cancel
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {attachments.length > 0 ? (
           <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
             {attachments.map((a, i) => (
@@ -133,6 +154,7 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
             await onMakePicture(prompt, m);
             setText("");
           }} /> : null}
+          {modelSlot}
           <Menu
             up
             label={`Thinking: ${THINKING.find((t) => t.id === thinking)?.label}`}

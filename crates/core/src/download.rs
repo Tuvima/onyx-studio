@@ -299,6 +299,19 @@ impl DownloadManager {
         } else {
             req.models_dir.join(&repo_name)
         };
+        // 0.8: two uploaders can use the same repository name for different files. Their folders would be the
+        // same, so a second one is refused instead of overwriting (or "resuming") the other's files.
+        {
+            let st = self.inner.state.lock().unwrap();
+            if let Some(other) = st.items.iter().find(|i| {
+                i.dest_dir == dest_dir && !i.repo.eq_ignore_ascii_case(&req.repo) && dest_dir.is_dir()
+            }) {
+                return Err(OnyxError::Invalid(format!(
+                    "A different model with the same name ({}) is already on this PC in the folder \"{repo_name}\". Delete that one first, then download this one.",
+                    other.repo
+                )));
+            }
+        }
         let mut remaining = 0u64;
         for p in &req.parts {
             let rel = safe_relative(&p.name)?;
@@ -1028,7 +1041,7 @@ pub fn list_local_models(models_dir: &Path, catalog: &[CatalogModel]) -> Vec<Loc
             .unwrap_or(&f)
             .to_string_lossy()
             .replace('\\', "/");
-        let catalog_id = match_catalog(&name, catalog);
+        let catalog_id = match_catalog_in(&name, size, catalog);
         out.push((
             key,
             LocalModel {
@@ -1046,15 +1059,28 @@ pub fn list_local_models(models_dir: &Path, catalog: &[CatalogModel]) -> Vec<Loc
     out.into_iter().map(|(_, m)| m).collect()
 }
 
-fn match_catalog(file_name: &str, catalog: &[CatalogModel]) -> Option<String> {
-    if let Some(m) = catalog.iter().find(|m| {
-        m.packs.iter().any(|p| {
-            p.parts
-                .iter()
-                .any(|f| f.name.rsplit('/').next() == Some(file_name))
-        })
-    }) {
-        return Some(m.id.clone());
+/// The catalog model a local file belongs to. When several models list a part with that file name (the same
+/// repository name under two uploaders), the file's size decides; if it can't, the file is left unmatched rather
+/// than given to the wrong model.
+fn match_catalog_in(file_name: &str, size: u64, catalog: &[CatalogModel]) -> Option<String> {
+    let part_of = |m: &CatalogModel| {
+        m.packs
+            .iter()
+            .flat_map(|p| p.parts.iter())
+            .find(|f| f.name.rsplit('/').next() == Some(file_name))
+            .map(|f| f.size)
+    };
+    let mut hits: Vec<(&CatalogModel, u64)> = catalog
+        .iter()
+        .filter_map(|m| part_of(m).map(|s| (m, s)))
+        .collect();
+    if hits.len() > 1 && size > 0 && hits.iter().any(|(_, s)| *s == size) {
+        hits.retain(|(_, s)| *s == size);
+    }
+    match hits.len() {
+        1 => return Some(hits[0].0.id.clone()),
+        0 => {}
+        _ => return None,
     }
     let norm = |s: &str| {
         s.chars()
@@ -1065,8 +1091,8 @@ fn match_catalog(file_name: &str, catalog: &[CatalogModel]) -> Option<String> {
     let n = norm(file_name);
     catalog
         .iter()
-        .filter(|m| n.starts_with(&norm(&m.id)))
-        .max_by_key(|m| m.id.len())
+        .filter(|m| n.starts_with(&norm(crate::catalog::short_id(&m.id))))
+        .max_by_key(|m| crate::catalog::short_id(&m.id).len())
         .map(|m| m.id.clone())
 }
 
@@ -1695,6 +1721,39 @@ mod tests {
         let list = m.list_downloads();
         assert_eq!(list[0].state, DownloadState::Done);
         assert_eq!(list[1].state, DownloadState::Failed); // the server has no such file
+    }
+
+    #[test]
+    fn same_file_name_in_two_uploads_is_matched_by_size_never_guessed() {
+        let mk = |repo: &str, size: u64| {
+            let mut m = crate::catalog::tests_support::community(repo);
+            m.packs = vec![crate::catalog::Pack {
+                file: "Cool-NVFP4.basalt".into(),
+                parts: vec![PackFile { name: "Cool-NVFP4.basalt".into(), size, sha256: "a".repeat(64) }],
+                total_size: size,
+                quant: "NVFP4".into(),
+            }];
+            m
+        };
+        let cat = vec![mk("a/Cool-Basalt", 100), mk("b/Cool-Basalt", 200)];
+        assert_eq!(match_catalog_in("Cool-NVFP4.basalt", 200, &cat).as_deref(), Some("b/Cool-Basalt"));
+        let same = vec![mk("a/Cool-Basalt", 100), mk("b/Cool-Basalt", 100)];
+        assert_eq!(match_catalog_in("Cool-NVFP4.basalt", 100, &same), None, "can't tell: no guess");
+    }
+
+    #[tokio::test]
+    async fn a_different_upload_with_the_same_repository_name_never_shares_its_folder() {
+        let f = fixture(0).await;
+        let (m, _) = manager(&f);
+        let first = m.start_download(request(&f, sha(&f.data))).await.unwrap();
+        m.wait_idle().await;
+        let mut other = request(&f, sha(&f.data));
+        other.repo = "you/Tiny-Basalt".into();
+        other.model_id = "you/Tiny-Basalt".into();
+        let err = m.start_download(other).await.unwrap_err();
+        assert!(err.to_string().contains("me/Tiny-Basalt"), "{err}");
+        // the first upload's file is untouched
+        assert_eq!(std::fs::read(first.dest_dir.join("Tiny-NVFP4.basalt")).unwrap(), f.data);
     }
 
     #[test]

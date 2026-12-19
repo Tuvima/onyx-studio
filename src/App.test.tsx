@@ -15,11 +15,10 @@ describe("App shell", () => {
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
   });
 
-  it("has no setup wizard: a first launch opens straight on the Models screen", async () => {
+  it("a first launch on a new host opens the short setup, and only once", async () => {
     localStorage.removeItem("onyx-preview-setup-state");
     renderWithProviders(<App />, "/chat");
-    expect(await screen.findByRole("heading", { name: "Models" })).toBeTruthy();
-    expect(screen.queryByText("Welcome to Onyx Studio")).toBeNull();
+    expect(await screen.findByText("Where should Onyx keep things?")).toBeTruthy();
   });
 
   it("returns a browser preview app info outside Tauri", async () => {

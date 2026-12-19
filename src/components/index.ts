@@ -36,3 +36,4 @@ export { SafeMarkdown, safeImageSrc, safeLinkHref } from "./SafeMarkdown";
 export type { SafeMarkdownProps } from "./SafeMarkdown";
 export { decideLink, isHuggingFaceHost, parseExternalUrl } from "./links";
 export type { LinkDecision } from "./links";
+export { useModalFocus } from "./useModalFocus";

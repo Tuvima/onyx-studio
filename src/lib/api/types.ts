@@ -175,6 +175,20 @@ export interface CatalogModel {
   task?: string | null;
   /** P28: the model this one was made from, e.g. "Qwen/Qwen4-35B-A3B". */
   baseModel?: string | null;
+  /** 0.8: Hugging Face downloads of the repository, when known. */
+  downloads?: number | null;
+  /** 0.8: RFC 3339 time of the repository's last change, when known. */
+  updated?: string | null;
+  /** 0.8: every upload that holds exactly the same files, the shown one first. Empty when there is only one. */
+  uploads?: Upload[];
+}
+
+/** One Hugging Face repository holding the files of a model. */
+export interface Upload {
+  repo: string;
+  uploader: string;
+  downloads: number | null;
+  updated: string | null;
 }
 
 export interface LinkInspection {

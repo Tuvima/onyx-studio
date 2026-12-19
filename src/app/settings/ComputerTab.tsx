@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { getHardwareReport, getInstallDir, getInstallStatus, getLocations, getRole, listDrives, getServerLog, openLogsFolder } from "../../lib/api";
 import type { Role } from "../../lib/api";
@@ -36,6 +37,7 @@ export function ComputerTab() {
   const installDir = useQuery({ queryKey: ["install-dir"], queryFn: getInstallDir, staleTime: Infinity });
   const install = useQuery({ queryKey: ["install-status"], queryFn: getInstallStatus, staleTime: 0 });
   const drives = useQuery({ queryKey: ["drives"], queryFn: listDrives, staleTime: 60_000 });
+  const navigate = useNavigate();
   const [moving, setMoving] = useState(false);
   const [engineMoving, setEngineMoving] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -92,6 +94,16 @@ export function ComputerTab() {
           }
         />
       </Card>
+
+      {role.data && role.data !== "client" ? (
+        <Card title="Setup" description="The short setup that picks where Onyx keeps things and downloads a first model. Nothing you already have is changed.">
+          <div>
+            <Button variant="ghost" onClick={() => void navigate("/setup")}>
+              Run setup again
+            </Button>
+          </div>
+        </Card>
+      ) : null}
 
       {role.data && role.data !== "client" ? <FreeUpSpace /> : null}
 

@@ -12,8 +12,9 @@ import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { Menu } from "../../components/Menu";
 import { ModelPicker } from "../../components/ModelPicker";
+import { ComposerModel } from "./ComposerModel";
+import { isLoaded } from "../models/modelRows";
 import { bothReadyOnSeparateCards, COMPARE_LOCAL_REFUSAL, routerAliases } from "../../components/routerModels";
-import { Progress } from "../../components/Progress";
 import { toShownError, type ShownError } from "../../components/toError";
 import { useModelDirectory } from "../../components/useModelDirectory";
 import { readAttachment, type Attachment } from "./attachments";
@@ -111,6 +112,9 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const [attachError, setAttachError] = useState<ShownError | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loadingModel, setLoadingModel] = useState<string | null>(null);
+  // Each load gets a number; Cancel bumps it so a load that finishes later is ignored.
+  const loadToken = useRef(0);
+  const previousLoad = useRef<string | null>(null);
   const [switchError, setSwitchError] = useState<ShownError | null>(null);
   const [startError, setStartError] = useState<ShownError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -451,16 +455,22 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
     // P39: a model the PC keeps ready answers by its name, so switching to it needs no restart.
     const keptAlias = ref.provider === "local" && routerAliases(router.data).includes(ref.model);
     if (ref.provider === "local" && ref.model !== "" && !keptAlias) {
+      const token = ++loadToken.current;
+      // What was running before, so Cancel can go back to it.
+      const was = server.data;
+      const prevFile = was && (was.state === "running" || was.state === "asleep") ? (localModels.data ?? []).find((m) => isLoaded(was, m.catalogId ?? m.file, m.file)) : undefined;
+      previousLoad.current = prevFile ? prevFile.id : null;
       setLoadingModel(directory.describe(ref).name);
       try {
         const status = await startServer(ref.model);
+        if (token !== loadToken.current) return; // cancelled meanwhile
         qc.setQueryData(["server-status"], status);
         next = localModel(status.model ?? "");
       } catch (e) {
-        setSwitchError(toShownError(e));
+        if (token === loadToken.current) setSwitchError(toShownError(e));
         return;
       } finally {
-        setLoadingModel(null);
+        if (token === loadToken.current) setLoadingModel(null);
       }
     }
     setLastModel(next);
@@ -470,6 +480,20 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       void qc.invalidateQueries({ queryKey: ["chats"] });
     } else {
       setDraftModel(next);
+    }
+  }
+
+  /** Cancel on the loading bar: stops the load and starts the model that was running before (if one was). The chat keeps its model. */
+  async function cancelLoad() {
+    loadToken.current += 1;
+    setLoadingModel(null);
+    const previous = previousLoad.current;
+    previousLoad.current = null;
+    try {
+      await stopServer();
+      qc.setQueryData(["server-status"], previous ? await startServer(previous) : await getServerStatus());
+    } catch (e) {
+      setSwitchError(toShownError(e));
     }
   }
 
@@ -522,6 +546,37 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   const messages = (chat?.messages ?? []).filter((m) => !compared.has(m.id));
   const empty = messages.length === 0 && !stream;
 
+  const centeredNow = empty && !nothingToChatWith && !(chatId && chatQuery.isLoading && !stream);
+  const composer = (
+      <Composer
+        initialText={draftText}
+        attachments={attachments}
+        onAttach={(files) => void attach(files)}
+        onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, j) => j !== i))}
+        thinking={thinking}
+        onThinking={setChosenThinking}
+        generating={generating}
+        blocked={!!loadingModel || nothingToChatWith || engineWaiting}
+        onSend={send}
+        onStop={() => chatId && void stopGeneration(chatId)}
+        onMakePicture={makePictureFor}
+        makingPicture={makingPicture}
+        modelSlot={
+          <ComposerModel
+            value={model}
+            onChange={(ref) => void switchModel(ref)}
+            disabled={generating}
+            placement={centeredNow ? "below" : "above"}
+            loading={loadingModel ? { name: loadingModel, percent: server.data?.state === "starting" ? server.data.percent : null } : null}
+          />
+        }
+        loading={loadingModel ? { name: loadingModel, percent: server.data?.state === "starting" ? server.data.percent : null } : null}
+        onCancelLoad={() => void cancelLoad()}
+        centered={centeredNow}
+        tools={toolsAvailable ? { on: toolsOn, onChange: (on) => setToolsOn(chatId ?? "new", on) } : undefined}
+      />
+  );
+
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...dropProps}>
       <header className={isMobile() ? "flex flex-wrap items-center justify-between gap-2 border-b border-stone-850 px-3 py-2" : "flex flex-wrap items-center justify-between gap-3 border-b border-stone-850 px-5 py-3.5 md:px-7"}>
@@ -541,7 +596,6 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         <div className="flex items-center gap-2">
           {described.cloud ? <Badge>Paid · leaves this PC</Badge> : null}
           <InstructionPicker disabled={generating} instructions={instructions} value={instructionId} onChange={(id) => void chooseInstruction(id)} onManage={() => void navigate("/settings?tab=instructions")} />
-          <ModelPicker disabled={generating} value={model} onChange={(ref) => void switchModel(ref)} />
           <Button variant="ghost" disabled={generating || nothingToChatWith} onClick={() => setPickingCompare(true)}>
             Compare with…
           </Button>
@@ -562,22 +616,6 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         </div>
       </header>
 
-      {loadingModel ? (
-        <div role="status" className="flex flex-wrap items-center gap-3 border-b border-stone-850 px-5 py-2.5 md:px-7">
-          <span className="text-stone-50">Loading {loadingModel}…</span>
-          <Progress className="max-w-xs flex-1" label={`Loading ${loadingModel}`} value={server.data?.state === "starting" ? server.data.percent : null} />
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              void stopServer();
-              setLoadingModel(null);
-            }}
-          >
-            Cancel
-          </Button>
-        </div>
-      ) : null}
       {switchError ? (
         <div className="px-5 pt-3 md:px-7">
           <ErrorState message={switchError.message} fixLabel="Dismiss" onFix={() => setSwitchError(null)} details={switchError.details} />
@@ -621,7 +659,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           />
         </div>
       ) : empty ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-auto">
           <EmptyState
             icon={<MessageCircle size={32} aria-hidden="true" />}
             title="What can I help with?"
@@ -633,6 +671,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
                   : "Ask a question, or drop in a picture, video or document."
             }
           />
+          {composer}
         </div>
       ) : (
         <div ref={logArea} className="flex min-h-0 flex-1 flex-col">
@@ -685,21 +724,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
           <ErrorState message={attachError.message} fixLabel="Dismiss" onFix={() => setAttachError(null)} />
         </div>
       ) : null}
-      <Composer
-        initialText={draftText}
-        attachments={attachments}
-        onAttach={(files) => void attach(files)}
-        onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-        thinking={thinking}
-        onThinking={setChosenThinking}
-        generating={generating}
-        blocked={!!loadingModel || nothingToChatWith || engineWaiting}
-        onSend={send}
-        onStop={() => chatId && void stopGeneration(chatId)}
-        onMakePicture={makePictureFor}
-        makingPicture={makingPicture}
-        tools={toolsAvailable ? { on: toolsOn, onChange: (on) => setToolsOn(chatId ?? "new", on) } : undefined}
-      />
+      {centeredNow ? null : composer}
 
       {dragging ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-ember-500 bg-stone-950/80 text-lg font-semibold text-stone-50">Drop to attach</div>

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { getCatalog, getServerStatus, listCloudModels, listLocalModels, listProviders } from "../lib/api";
 import type { ModelRef, ProviderConnection } from "../lib/api";
+import { findModel, shortId } from "../lib/catalogIds";
 
 export interface ModelDescription {
   /** "Qwen4 35B", "Claude Sonnet". */
@@ -44,11 +45,13 @@ export function useModelDirectory() {
         const key = ref?.model ?? "";
         const alias = key || server.data?.model || "";
         const lower = alias.toLowerCase();
-        const file = (local.data ?? []).find((m) => m.id === key || m.file === key || m.catalogId === key);
+        const byId = key ? findModel(catalogModels, key) : undefined;
+        const file = (local.data ?? []).find((m) => m.id === key || m.file === key || (!!m.catalogId && (m.catalogId === key || m.catalogId === byId?.id)));
+        // Community ids are `owner/repo`; older saved chats hold only the repository name (matched only when unambiguous).
         const entry =
-          catalogModels.find((m) => m.id === key) ??
-          catalogModels.find((m) => m.id === file?.catalogId) ??
-          catalogModels.find((m) => lower !== "" && m.id.toLowerCase().startsWith(lower));
+          byId ??
+          (file?.catalogId ? findModel(catalogModels, file.catalogId) : undefined) ??
+          catalogModels.find((m) => lower !== "" && shortId(m.id).toLowerCase().startsWith(lower));
         return { name: entry?.name ?? (alias || "Your AI"), where: "On this PC", cloud: false };
       }
       const found = cloudModels.find((m) => m.provider === ref.provider && m.id === ref.model);

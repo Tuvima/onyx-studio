@@ -821,7 +821,7 @@ pub fn check_official(
     let Some(cat) = m
         .catalog_id
         .as_ref()
-        .and_then(|c| catalog.iter().find(|x| &x.id == c))
+        .and_then(|c| crate::catalog::find_model(catalog, c))
     else {
         return Ok(None);
     };
@@ -947,6 +947,9 @@ mod tests {
             guide_url: None,
             task: None,
             base_model: None,
+            downloads: None,
+            updated: None,
+            uploads: Vec::new(),
         }]
     }
 

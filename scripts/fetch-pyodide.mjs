@@ -50,16 +50,32 @@ async function main() {
   try {
     const archive = join(work, "pyodide.tar.bz2");
     console.log(`Downloading Pyodide ${VERSION} (about 340 MB, only a few MB are kept)`);
-    const res = await fetch(URL_, { redirect: "follow" });
-    if (!res.ok || !res.body) throw new Error(`Download failed (${res.status}) for ${URL_}`);
-    const hash = createHash("sha256");
-    await pipeline(Readable.fromWeb(res.body), async function* (source) {
-      for await (const chunk of source) {
-        hash.update(chunk);
-        yield chunk;
+    // GitHub occasionally times out or answers 5xx for a moment; try a few times before giving up.
+    let actual = "";
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const res = await fetch(URL_, { redirect: "follow" });
+        if (!res.ok || !res.body) {
+          const err = new Error(`Download failed (${res.status}) for ${URL_}`);
+          if (res.status < 500 && res.status !== 429) err.final = true;
+          throw err;
+        }
+        const hash = createHash("sha256");
+        await pipeline(Readable.fromWeb(res.body), async function* (source) {
+          for await (const chunk of source) {
+            hash.update(chunk);
+            yield chunk;
+          }
+        }, createWriteStream(archive));
+        actual = hash.digest("hex");
+        break;
+      } catch (err) {
+        if (err.final || attempt >= 4) throw err;
+        const wait = 5000 * attempt;
+        console.log(`Download attempt ${attempt} failed (${err.message}); trying again in ${wait / 1000} s`);
+        await new Promise((r) => setTimeout(r, wait));
       }
-    }, createWriteStream(archive));
-    const actual = hash.digest("hex");
+    }
     if (actual !== SHA256) throw new Error(`SHA-256 mismatch for pyodide-${VERSION}.tar.bz2: expected ${SHA256}, got ${actual}. Nothing was installed.`);
     console.log(`SHA-256 verified (${actual})`);
 

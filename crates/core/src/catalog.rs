@@ -108,6 +108,60 @@ pub struct CatalogModel {
     /// The model this one was made from, e.g. "Qwen/Qwen4-35B-A3B" (from the overrides file).
     #[serde(default)]
     pub base_model: Option<String>,
+    /// Hugging Face downloads of the repository (when known; shown in the list).
+    #[serde(default)]
+    pub downloads: Option<u64>,
+    /// RFC 3339 time of the repository's last change (when known).
+    #[serde(default)]
+    pub updated: Option<String>,
+    /// 0.8: every upload that holds exactly the same files (same sizes and SHA-256), the shown one first.
+    /// Empty when there is only one.
+    #[serde(default)]
+    pub uploads: Vec<Upload>,
+}
+
+/// One Hugging Face repository that holds the files of a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Upload {
+    pub repo: String,
+    pub uploader: String,
+    pub downloads: Option<u64>,
+    pub updated: Option<String>,
+}
+
+/// What Hugging Face says about a repository in a list answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoStats {
+    pub downloads: Option<u64>,
+    pub updated: Option<String>,
+}
+
+/// The part of a catalog id after the last `/` (community and added models are `owner/repo`; older saved
+/// records hold only the repository name).
+pub fn short_id(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
+/// Finds a model by id. An older saved id (just the repository name) matches only when exactly one model has it.
+pub fn find_model<'a>(catalog: &'a [CatalogModel], id: &str) -> Option<&'a CatalogModel> {
+    if let Some(m) = catalog.iter().find(|m| m.id == id) {
+        return Some(m);
+    }
+    if id.contains('/') {
+        return None;
+    }
+    let mut hits = catalog
+        .iter()
+        .filter(|m| m.id.contains('/') && short_id(&m.id) == id);
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
+/// True when a saved id (`stored`, possibly an older short one) names the catalog model `model_id`.
+pub fn id_matches(catalog: &[CatalogModel], stored: &str, model_id: &str) -> bool {
+    stored == model_id || find_model(catalog, stored).is_some_and(|m| m.id == model_id)
 }
 
 /// One entry of Basalt's `models.json`.
@@ -271,7 +325,7 @@ pub struct LinkInspection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HfSearchResult {
-    /// The catalog id the model gets once it is in the list (the repository name).
+    /// The catalog id the model gets once it is in the list (`owner/repo` for community uploads).
     pub model_id: String,
     pub repo: String,
     pub uploader: String,
@@ -537,6 +591,8 @@ pub struct BuildInput {
     pub sources: Sources,
     /// Extra facts per model id (reasoning, tools, task, base model).
     pub overrides: Overrides,
+    /// Downloads and last change per repository (from Hugging Face lists; may be partial).
+    pub stats: HashMap<String, RepoStats>,
 }
 
 /// Merges all sources. Onyx picks override Basalt's name and description.
@@ -596,6 +652,9 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
             guide_url: b.guide.as_ref().map(|g| format!("{GUIDE_BASE}{g}")),
             task: None,
             base_model: None,
+            downloads: stat_of(&input.stats, &repo).and_then(|s| s.downloads),
+            updated: stat_of(&input.stats, &repo).and_then(|s| s.updated.clone()),
+            uploads: Vec::new(),
         };
         if let Some(o) = input.overrides.models.get(&b.id) {
             if o.reasoning {
@@ -622,12 +681,13 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
     if input.sources.community {
         // Hugging Face names are not case-sensitive, so the same repository spelled two ways is one repository.
         let known: Vec<String> = models.iter().map(|m| m.repo.to_ascii_lowercase()).collect();
-        let mut extra: Vec<CatalogModel> = Vec::new();
+        // (repo, packs) in order, then grouped by their files: copies of one upload by other people are one row.
+        let mut seen: Vec<&String> = Vec::new();
+        type Member<'a> = (&'a String, Vec<Pack>);
+        let mut groups: Vec<(Option<String>, Vec<Member>)> = Vec::new();
         for repo in &input.community_repos {
             if known.contains(&repo.to_ascii_lowercase())
-                || extra
-                    .iter()
-                    .any(|m: &CatalogModel| m.repo.eq_ignore_ascii_case(repo))
+                || seen.iter().any(|r| r.eq_ignore_ascii_case(repo))
             {
                 continue;
             }
@@ -638,8 +698,41 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
             if packs.is_empty() {
                 continue;
             }
+            seen.push(repo);
+            let sig = files_signature(&packs);
+            match sig
+                .as_ref()
+                .and_then(|s| groups.iter_mut().find(|(g, _)| g.as_ref() == Some(s)))
+            {
+                Some((_, members)) => members.push((repo, packs)),
+                None => groups.push((sig, vec![(repo, packs)])),
+            }
+        }
+        let mut extra: Vec<CatalogModel> = Vec::new();
+        for (_, mut members) in groups {
+            // The upload with the most downloads is the one shown, then the rest by downloads (ties keep the search order).
+            let dl = |r: &String| stat_of(&input.stats, r).and_then(|s| s.downloads).unwrap_or(0);
+            members.sort_by_key(|(r, _)| std::cmp::Reverse(dl(r)));
+            let uploads: Vec<Upload> = if members.len() > 1 {
+                members
+                    .iter()
+                    .map(|(r, _)| Upload {
+                        repo: (*r).clone(),
+                        uploader: r.split('/').next().unwrap_or("").to_string(),
+                        downloads: stat_of(&input.stats, r).and_then(|s| s.downloads),
+                        updated: stat_of(&input.stats, r).and_then(|s| s.updated.clone()),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let (repo, packs) = members.swap_remove(0);
             let info = input.onyx.community.get(repo).cloned().unwrap_or_default();
-            extra.push(simple_model(repo, packs, Source::Community, Some(info)));
+            let mut m = simple_model(repo, packs, Source::Community, Some(info));
+            m.downloads = stat_of(&input.stats, repo).and_then(|s| s.downloads);
+            m.updated = stat_of(&input.stats, repo).and_then(|s| s.updated.clone());
+            m.uploads = uploads;
+            extra.push(m);
         }
         distinguish_names(&mut extra);
         models.extend(extra);
@@ -662,6 +755,28 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
         }
     }
     models
+}
+
+fn stat_of<'a>(stats: &'a HashMap<String, RepoStats>, repo: &str) -> Option<&'a RepoStats> {
+    stats
+        .get(repo)
+        .or_else(|| stats.iter().find(|(k, _)| k.eq_ignore_ascii_case(repo)).map(|(_, v)| v))
+}
+
+/// What a repository's files are, by content: every pack's part sizes and SHA-256, in a fixed order.
+/// None when any hash is missing (then nothing can be said to be the same).
+fn files_signature(packs: &[Pack]) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for p in packs {
+        for f in &p.parts {
+            if f.sha256.is_empty() {
+                return None;
+            }
+            parts.push(format!("{}:{}:{}", f.name, f.size, f.sha256));
+        }
+    }
+    parts.sort();
+    Some(parts.join("|"))
 }
 
 /// Community uploads that would show under the same title get told apart: first by the repository's own name
@@ -718,7 +833,8 @@ fn simple_model(
         info.name
     };
     CatalogModel {
-        id: short.to_string(),
+        // The whole `owner/repo`: the same repository name under two uploaders must stay two different models.
+        id: repo.to_string(),
         name,
         maker: if info.maker.is_empty() {
             repo.split('/').next().unwrap_or("").to_string()
@@ -743,6 +859,9 @@ fn simple_model(
         guide_url: None,
         task: None,
         base_model: None,
+        downloads: None,
+        updated: None,
+        uploads: Vec::new(),
     }
 }
 
@@ -830,6 +949,8 @@ struct RepoCache {
 struct CommunityCache {
     fetched_at: u64,
     repos: Vec<String>,
+    #[serde(default)]
+    stats: HashMap<String, RepoStats>,
 }
 
 fn now_secs() -> u64 {
@@ -866,21 +987,63 @@ pub fn add_model(app_dir: &Path, added: AddedModel) -> Result<()> {
     save_json(&config_dir(app_dir).join("added-models.json"), &all)
 }
 
-/// Repositories that "Search Hugging Face" found (newest first); they stay in the list as community uploads.
-pub fn load_found(app_dir: &Path) -> Vec<String> {
-    load_json(&config_dir(app_dir).join("found-community.json")).unwrap_or_default()
+/// How many repositories a search may leave in the list, and for how long.
+pub const FOUND_MAX: usize = 50;
+pub const FOUND_KEEP_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// One remembered search result. Older files hold plain repository names (no date): those count as found now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum FoundEntry {
+    Dated { repo: String, at: u64 },
+    Plain(String),
 }
 
-/// Remembers repositories a search found (at most 50, newest first, no repeats).
-pub fn remember_found(app_dir: &Path, repos: &[String]) -> Result<()> {
-    let mut all: Vec<String> = repos.to_vec();
-    for old in load_found(app_dir) {
-        if !all.contains(&old) {
-            all.push(old);
+impl FoundEntry {
+    fn parts(self, now: u64) -> (String, u64) {
+        match self {
+            FoundEntry::Dated { repo, at } => (repo, at),
+            FoundEntry::Plain(repo) => (repo, now),
         }
     }
-    all.truncate(50);
-    save_json(&config_dir(app_dir).join("found-community.json"), &all)
+}
+
+fn load_found_entries(app_dir: &Path, now: u64) -> Vec<(String, u64)> {
+    let raw: Vec<FoundEntry> = load_json(&config_dir(app_dir).join("found-community.json")).unwrap_or_default();
+    raw.into_iter()
+        .map(|e| e.parts(now))
+        .filter(|(_, at)| now.saturating_sub(*at) < FOUND_KEEP_SECS)
+        .take(FOUND_MAX)
+        .collect()
+}
+
+/// Repositories that "Search Hugging Face" found (newest first, at most 50, kept 30 days); they stay in the list
+/// as community uploads.
+pub fn load_found(app_dir: &Path) -> Vec<String> {
+    load_found_entries(app_dir, now_secs())
+        .into_iter()
+        .map(|(r, _)| r)
+        .collect()
+}
+
+/// Remembers repositories a search found (at most 50, newest first, no repeats, forgotten after 30 days).
+pub fn remember_found(app_dir: &Path, repos: &[String]) -> Result<()> {
+    remember_found_at(app_dir, repos, now_secs())
+}
+
+fn remember_found_at(app_dir: &Path, repos: &[String], now: u64) -> Result<()> {
+    let mut all: Vec<(String, u64)> = repos.iter().map(|r| (r.clone(), now)).collect();
+    for (old, at) in load_found_entries(app_dir, now) {
+        if !all.iter().any(|(r, _)| *r == old) {
+            all.push((old, at));
+        }
+    }
+    all.truncate(FOUND_MAX);
+    let out: Vec<FoundEntry> = all
+        .into_iter()
+        .map(|(repo, at)| FoundEntry::Dated { repo, at })
+        .collect();
+    save_json(&config_dir(app_dir).join("found-community.json"), &out)
 }
 
 /// Forgets a model added by link.
@@ -943,14 +1106,25 @@ impl CatalogService {
     }
 
     /// Searches Hugging Face for repositories that mention Basalt.
-    pub async fn search_community(&self) -> Result<Vec<String>> {
-        #[derive(Deserialize)]
-        struct Hit {
-            id: String,
-        }
-        let url = format!("{}/api/models?search=Basalt&limit=50", self.hf_base);
-        let hits: Vec<Hit> = serde_json::from_slice(&self.hf_get(&url).await?.bytes().await?)?;
-        Ok(hits.into_iter().map(|h| h.id).collect())
+    pub async fn search_community(&self) -> Result<Vec<(String, RepoStats)>> {
+        let url = format!(
+            "{}/api/models?search=Basalt&limit=100&sort=downloads&direction=-1",
+            self.hf_base
+        );
+        let bytes = self.hf_get(&url).await?.bytes().await?;
+        let hits = crate::hf::parse_search_results(&bytes)?;
+        Ok(hits
+            .into_iter()
+            .map(|h| {
+                (
+                    h.repo,
+                    RepoStats {
+                        downloads: h.downloads,
+                        updated: h.last_modified,
+                    },
+                )
+            })
+            .collect())
     }
 
     /// P37: searches Hugging Face for repositories that hold `.basalt` files (Hub search, then each hit's file
@@ -997,7 +1171,11 @@ impl CatalogService {
                 continue;
             }
             out.push(HfSearchResult {
-                model_id: hit.repo.rsplit('/').next().unwrap_or(&hit.repo).to_string(),
+                model_id: if official.contains(&hit.repo) {
+                    hit.repo.rsplit('/').next().unwrap_or(&hit.repo).to_string()
+                } else {
+                    hit.repo.clone()
+                },
                 community: !official.contains(&hit.repo),
                 repo: hit.repo,
                 uploader: hit.uploader,
@@ -1093,26 +1271,36 @@ impl CatalogService {
         }
 
         let mut community_repos = Vec::new();
+        let mut stats: HashMap<String, RepoStats> = HashMap::new();
         if sources.community {
             let fresh = cache
                 .community
                 .as_ref()
                 .filter(|c| now_secs().saturating_sub(c.fetched_at) < CACHE_SECS);
             let found = match fresh {
-                Some(c) => c.repos.clone(),
+                Some(c) => {
+                    stats.extend(c.stats.clone());
+                    c.repos.clone()
+                }
                 None => match self.search_community().await {
-                    Ok(found) => {
+                    Ok(hits) => {
+                        let found: Vec<String> = hits.iter().map(|(r, _)| r.clone()).collect();
+                        let hit_stats: HashMap<String, RepoStats> = hits.into_iter().collect();
+                        stats.extend(hit_stats.clone());
                         cache.community = Some(CommunityCache {
                             fetched_at: now_secs(),
                             repos: found.clone(),
+                            stats: hit_stats,
                         });
                         found
                     }
-                    Err(_) => cache
-                        .community
-                        .as_ref()
-                        .map(|c| c.repos.clone())
-                        .unwrap_or_default(),
+                    Err(_) => match cache.community.as_ref() {
+                        Some(c) => {
+                            stats.extend(c.stats.clone());
+                            c.repos.clone()
+                        }
+                        None => Vec::new(),
+                    },
                 },
             };
             let official: Vec<String> = basalt
@@ -1153,6 +1341,14 @@ impl CatalogService {
             }
         }
         let _ = save_json(&cache_path, &cache);
+        // Official repositories and found ones that the list did not return: use the facts the model page saved.
+        for repo in listings.keys() {
+            if !stats.contains_key(repo) {
+                if let Some(s) = crate::hf::cached_stats(&self.app_dir, repo) {
+                    stats.insert(repo.clone(), s);
+                }
+            }
+        }
 
         Ok(build_catalog(&BuildInput {
             basalt,
@@ -1162,6 +1358,7 @@ impl CatalogService {
             added,
             sources,
             overrides: Overrides::embedded(),
+            stats,
         }))
     }
 
@@ -1242,6 +1439,15 @@ impl CatalogService {
     /// Whether a token is saved.
     pub fn has_hf_token(&self) -> bool {
         self.token().is_some()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    /// A community model for tests in other modules.
+    pub fn community(repo: &str) -> CatalogModel {
+        simple_model(repo, Vec::new(), Source::Community, None)
     }
 }
 
@@ -1517,8 +1723,9 @@ mod tests {
             "jesdga/DeepSeek-V4.1-Flash-1024-Basalt", // a different upload
             "other/DeepSeek-V4.1-Flash-1024-Basalt",  // same title, another uploader
         ];
-        for r in repos {
-            listings.insert(r.to_string(), basalt_files(&tree()));
+        // Two uploads with the same title but different files stay two rows; the repeat by spelling is one repository.
+        for (i, r) in repos.iter().enumerate() {
+            listings.insert(r.to_string(), with_hash(basalt_files(&tree()), if i == 1 { 0 } else { i }));
         }
         let mut onyx = OnyxCatalog::default();
         for r in repos {
@@ -1544,6 +1751,114 @@ mod tests {
         assert_eq!(unique.len(), 3, "every row has its own title: {names:?}");
         assert!(names.iter().any(|n| n.contains("1017")));
         assert!(names.iter().any(|n| n.contains("(other)")));
+    }
+
+    /// The same files, but with another hash: a different upload.
+    fn with_hash(mut files: Vec<HfFile>, n: usize) -> Vec<HfFile> {
+        for f in &mut files {
+            f.sha256 = f.sha256.as_ref().map(|h| format!("{n:x}{h}"));
+        }
+        files
+    }
+
+    #[test]
+    fn identical_copies_become_one_row_led_by_the_most_downloaded_upload() {
+        let repos = ["a/Cool-Basalt", "b/Cool-Basalt", "c/Cool-Basalt", "d/Cool-Basalt"];
+        let mut listings = HashMap::new();
+        for (i, r) in repos.iter().enumerate() {
+            // d holds different files
+            listings.insert(r.to_string(), with_hash(basalt_files(&tree()), if i == 3 { 9 } else { 0 }));
+        }
+        let mut stats = HashMap::new();
+        stats.insert("a/Cool-Basalt".to_string(), RepoStats { downloads: Some(5), updated: None });
+        stats.insert("b/Cool-Basalt".to_string(), RepoStats { downloads: Some(500), updated: Some("2026-12-01T00:00:00.000Z".into()) });
+        let cat = build_catalog(&BuildInput {
+            listings,
+            community_repos: repos.iter().map(|s| s.to_string()).collect(),
+            stats,
+            ..Default::default()
+        });
+        assert_eq!(cat.len(), 2, "{:?}", cat.iter().map(|m| &m.id).collect::<Vec<_>>());
+        let main = cat.iter().find(|m| m.uploads.len() == 3).expect("one row holds three copies");
+        assert_eq!(main.id, "b/Cool-Basalt");
+        assert_eq!(main.downloads, Some(500));
+        assert_eq!(main.updated.as_deref(), Some("2026-12-01T00:00:00.000Z"));
+        let up: Vec<_> = main.uploads.iter().map(|u| u.uploader.as_str()).collect();
+        assert_eq!(up, ["b", "a", "c"], "most downloaded first");
+        assert!(cat.iter().any(|m| m.id == "d/Cool-Basalt" && m.uploads.is_empty()));
+    }
+
+    #[test]
+    fn copies_without_hashes_are_never_called_identical() {
+        let mut listings = HashMap::new();
+        let bare = |f: Vec<HfFile>| f.into_iter().map(|mut x| { x.sha256 = None; x }).collect::<Vec<_>>();
+        listings.insert("a/X-Basalt".to_string(), bare(basalt_files(&tree())));
+        listings.insert("b/X-Basalt".to_string(), bare(basalt_files(&tree())));
+        let cat = build_catalog(&BuildInput {
+            listings,
+            community_repos: vec!["a/X-Basalt".into(), "b/X-Basalt".into()],
+            ..Default::default()
+        });
+        assert_eq!(cat.len(), 2);
+    }
+
+    #[test]
+    fn old_short_ids_find_a_model_only_when_one_repo_has_the_name() {
+        let mk = |repo: &str| simple_model(repo, Vec::new(), Source::Community, None);
+        let one = vec![mk("a/Cool-Basalt"), mk("a/Other-Basalt")];
+        assert_eq!(find_model(&one, "Cool-Basalt").map(|m| m.id.as_str()), Some("a/Cool-Basalt"));
+        assert!(id_matches(&one, "Cool-Basalt", "a/Cool-Basalt"));
+        assert!(!id_matches(&one, "Cool-Basalt", "a/Other-Basalt"));
+        let two = vec![mk("a/Cool-Basalt"), mk("b/Cool-Basalt")];
+        assert!(find_model(&two, "Cool-Basalt").is_none(), "two repos share the name: no guess");
+        assert!(find_model(&two, "b/Cool-Basalt").is_some());
+    }
+
+    #[test]
+    fn found_repositories_are_capped_and_forgotten_after_30_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = 24 * 60 * 60;
+        let now = 100 * day;
+        // an old plain-list file (no dates) still loads, as "found now"
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(dir.path().join("config/found-community.json"), r#"["old/Plain-Basalt"]"#).unwrap();
+        assert_eq!(load_found_entries(dir.path(), now).len(), 1);
+        remember_found_at(dir.path(), &["a/One-Basalt".to_string()], now - 40 * day).unwrap();
+        let kept = load_found_entries(dir.path(), now);
+        assert!(kept.iter().all(|(r, _)| r != "a/One-Basalt"), "40 days old: forgotten");
+        let many: Vec<String> = (0..80).map(|i| format!("u/M{i}-Basalt")).collect();
+        remember_found_at(dir.path(), &many, now).unwrap();
+        assert_eq!(load_found_entries(dir.path(), now).len(), FOUND_MAX);
+    }
+
+    /// INVESTIGATION (fails today): mirrors of one upload by several uploaders (identical files) each become a row,
+    /// and rows from different uploaders with the same repo name share one `id`.
+    #[test]
+    fn investigate_mirrors_and_shared_ids_show_as_repeats() {
+        let repos = [
+            "jesdga/DeepSeek-V4.1-Flash-1017-Basalt",
+            "J/DeepSeek-V4.1-Flash-1017-Basalt",
+            "mirror1/DeepSeek-V4.1-Flash-1017-Basalt",
+            "mirror2/DeepSeek-V4.1-Flash-1017-Basalt",
+        ];
+        let mut listings = HashMap::new();
+        for r in repos {
+            listings.insert(r.to_string(), basalt_files(&tree()));
+        }
+        let cat = build_catalog(&BuildInput {
+            listings,
+            community_repos: repos.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+        let mut ids: Vec<_> = cat.iter().map(|m| m.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), cat.len(), "ids must be unique (React key, download and file matching use id): {} rows, {} ids", cat.len(), ids.len());
+        // Same files (same size + hashes) under different uploaders should collapse to one row with "also at".
+        let mut sigs: Vec<_> = cat.iter().map(|m| m.packs.iter().map(|p| (p.total_size, p.parts.iter().map(|x| x.sha256.clone()).collect::<Vec<_>>())).collect::<Vec<_>>()).collect();
+        sigs.sort();
+        sigs.dedup();
+        assert_eq!(sigs.len(), cat.len(), "{} rows hold only {} distinct sets of files", cat.len(), sigs.len());
     }
 
     #[test]
