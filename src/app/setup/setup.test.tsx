@@ -7,7 +7,7 @@ import { renderWithProviders } from "../../test-utils";
 import App from "../../App";
 import { decideLanding } from "../launch/firstLaunch";
 import { SettingsPage } from "../settings";
-import { childPath, folderChoices } from "./setupState";
+import { childPath, folderChoices, parentPath } from "./setupState";
 
 function Where() {
   return <span data-testid="where">{useLocation().pathname}</span>;
@@ -27,6 +27,21 @@ describe("simplified setup", () => {
     expect(c.filter((x) => x.recommended)).toHaveLength(1);
     expect(childPath("D:\\Onyx", "models")).toBe("D:\\Onyx\\models");
     expect(childPath("/home/me/Onyx/", "models")).toBe("/home/me/Onyx/models");
+  });
+
+  it("running setup again starts from the current folder and the installed engine", async () => {
+    expect(parentPath("E:\\LocalAI\\temp\\stuff\\models")).toBe("E:\\LocalAI\\temp\\stuff");
+    expect(parentPath("E:\\models")).toBe("E:\\");
+    expect(parentPath("/home/me/Onyx/models/")).toBe("/home/me/Onyx");
+    vi.spyOn(api, "getInstallStatus").mockResolvedValue({ installed: true, version: "0.8.0", path: "E:\\Mine\\basalt", doctorOk: true });
+    vi.spyOn(api, "getLocations").mockResolvedValue({ basalt: "E:\\Mine\\basalt", models: "E:\\Mine\\my-models" } as never);
+    const set = vi.spyOn(api, "setLocations").mockResolvedValue({} as never);
+    await api.saveSetupStateRaw({ done: true, setup: "done" });
+    renderWithProviders(<><Where /><App /></>, "/setup");
+    expect(await screen.findByText("E:\\Mine")).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole("checkbox", { name: /Install the Basalt engine here/ }) as HTMLInputElement).checked).toBe(false));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith("E:\\Mine\\basalt", "E:\\Mine\\my-models"));
   });
 
   it("shows on a first launch only, and Skip is remembered", async () => {
