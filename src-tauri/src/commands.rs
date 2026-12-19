@@ -743,25 +743,37 @@ fn last_model_file(loc: &Locations) -> PathBuf {
 async fn resolve_model(loc: &Locations, model_id: Option<String>) -> Result<ConfigModel, ApiError> {
     let local = local_models(loc).await?;
     let catalog = load_catalog(loc).await.unwrap_or_default();
-    let wanted = model_id.or_else(|| {
+    let last: Option<String> = {
         let v: serde_json::Value =
             onyx_core::store::load_json(&last_model_file(loc)).unwrap_or_default();
         v["id"].as_str().map(String::from)
-    });
-    let found = wanted
+    };
+    let exact = |w: &str| {
+        local.iter().find(|l| {
+            l.id == w
+                || l.catalog_id.as_deref().is_some_and(|c| onyx_core::catalog::id_matches(&catalog, c, w) || c == w)
+        })
+    };
+    let found = model_id
         .as_deref()
         .and_then(|w| {
-            local
-                .iter()
-                .find(|l| l.id == w || l.catalog_id.as_deref().is_some_and(|c| onyx_core::catalog::id_matches(&catalog, c, w) || c == w))
-                // A chat remembers the running model by its short name ("qwen4"), as Basalt reports it.
-                .or_else(|| {
-                    local.iter().find(|l| {
+            exact(w).or_else(|| {
+                // A chat remembers the running model by its short name ("qwen4"), as Basalt reports it. Two
+                // downloads can share one (Qwen4 35B and a smaller Qwen4): the last one used wins, else the first.
+                let same: Vec<&LocalModel> = local
+                    .iter()
+                    .filter(|l| {
                         let id = l.catalog_id.as_deref().unwrap_or(&l.id);
                         autoconfig::short_alias(id).eq_ignore_ascii_case(w)
                     })
-                })
+                    .collect();
+                last.as_deref()
+                    .and_then(|lw| same.iter().copied().find(|l| exact(lw).is_some_and(|e| e.id == l.id)))
+                    .or_else(|| same.first().copied())
+            })
         })
+        // Nothing named, or a name that matches nothing any more: the last model used, then the first on disk.
+        .or_else(|| last.as_deref().and_then(exact))
         .or_else(|| local.first())
         .ok_or_else(|| OnyxError::NotFound("Download a model first, then start your AI.".into()))?;
     let entry = found

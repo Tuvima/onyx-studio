@@ -1644,7 +1644,7 @@ impl ChatService {
     ) -> Result<Message> {
         let chat = load_full(&self.app, chat_id)?;
         let model_ref = chat.model.clone();
-        let (provider, key, model_name) = self.resolve_model(&model_ref).await?;
+        let (provider, key, model_name) = self.resolve_model_or_stop(&model_ref, &token).await?;
         // Tools are offered only when this PC's own settings and the chat's switch are both on.
         let settings = if options.use_tools {
             tools::load_tool_settings(&self.app)?
@@ -1668,6 +1668,18 @@ impl ChatService {
     /// Sets how a message to this PC's AI first makes sure it is started and loaded.
     pub fn set_local_ready(&self, f: LocalReady) {
         *self.local_ready.lock().unwrap() = Some(f);
+    }
+
+    /// [`Self::resolve_model`], given up at once when Stop is pressed (starting this PC's AI can take minutes).
+    async fn resolve_model_or_stop(
+        &self,
+        model_ref: &ModelRef,
+        token: &CancellationToken,
+    ) -> Result<(Box<dyn Provider>, String, String)> {
+        tokio::select! {
+            r = self.resolve_model(model_ref) => r,
+            _ = token.cancelled() => Err(OnyxError::Cancelled),
+        }
     }
 
     /// Finds the provider, key and model name for a model (starting point of every answer).
@@ -1750,7 +1762,7 @@ impl ChatService {
         let models = [first, other];
         let mut resolved = Vec::new();
         for m in &models {
-            resolved.push(self.resolve_model(m).await);
+            resolved.push(self.resolve_model_or_stop(m, &token).await);
         }
         let chat = load_full(&self.app, chat_id)?;
         let project = match &chat.project_id {
@@ -2779,8 +2791,17 @@ mod tests {
         svc.set_local_ready(Arc::new(|_| {
             Box::pin(async { Err(OnyxError::Server("This model won't run on your PC with these settings.".into())) })
         }));
-        let e = svc.send_message(&c.id, text("again"), ChatOptions::default(), emit).await.unwrap_err();
+        let e = svc.send_message(&c.id, text("again"), ChatOptions::default(), emit.clone()).await.unwrap_err();
         assert!(e.to_string().contains("won't run"), "{e}");
+        // Stop works while it is still starting.
+        svc.set_local_ready(Arc::new(|_| Box::pin(async { futures_util::future::pending::<Result<()>>().await })));
+        let svc = Arc::new(svc);
+        let (s2, id2) = (svc.clone(), c.id.clone());
+        let sending = tokio::spawn(async move { s2.send_message(&id2, text("third"), ChatOptions::default(), emit).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        svc.stop_generation(&c.id);
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), sending).await.expect("Stop ends the wait").unwrap();
+        assert!(r.is_err());
     }
 
     #[test]
