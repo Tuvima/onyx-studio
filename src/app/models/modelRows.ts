@@ -35,6 +35,58 @@ export interface ModelRow {
   updated: string | null;
   /** 0.8: uploads holding exactly the same files, the shown one first (empty when there is only one). */
   uploads: Upload[];
+  /** 0.8.3: other versions of this model (community changes and repackagings), folded under it in the list. */
+  versions?: ModelRow[];
+}
+
+const onThisPc = (r: ModelRow) => r.local !== null || r.state === "downloading" || r.state === "paused";
+
+/** The family a row belongs to: a community version's model, else the row itself. */
+function familyKey(r: ModelRow): string {
+  return r.source === "community" && r.catalog?.family ? r.catalog.family.toLowerCase() : r.id.toLowerCase();
+}
+
+/**
+ * 0.8.3: one row per model. Community versions of a model fold under it (or, when the model itself isn't shown,
+ * under the first version in the list's order). Rows on this PC, or downloading, always stay rows of their own.
+ */
+export function groupFamilies(rows: ModelRow[]): ModelRow[] {
+  const heads = new Map<string, ModelRow>();
+  const keyOf = new Map<ModelRow, string>();
+  for (const r of rows) {
+    const k = familyKey(r);
+    keyOf.set(r, k);
+    if (r.id.toLowerCase() === k && !heads.has(k)) heads.set(k, r);
+  }
+  const out: ModelRow[] = [];
+  const versions = new Map<ModelRow, ModelRow[]>();
+  for (const r of rows) {
+    const k = keyOf.get(r) ?? r.id;
+    if (onThisPc(r)) {
+      out.push(r);
+      continue;
+    }
+    let head = heads.get(k);
+    if (!head) {
+      heads.set(k, r);
+      head = r;
+    }
+    if (head === r) {
+      out.push(r);
+      continue;
+    }
+    if (!out.includes(head) && onThisPc(head) === false && rows.indexOf(head) > rows.indexOf(r)) {
+      // The head comes later in the list's order: it is placed where its first version would have been.
+      out.push(head);
+    }
+    const v = versions.get(head) ?? [];
+    v.push(r);
+    versions.set(head, v);
+  }
+  const seen = new Set<ModelRow>();
+  return out
+    .filter((r) => (seen.has(r) ? false : (seen.add(r), true)))
+    .map((r) => (versions.has(r) ? { ...r, versions: versions.get(r) } : r));
 }
 
 /** The id the download manager gives to a model update (it is kept apart from the copy already on this PC). */

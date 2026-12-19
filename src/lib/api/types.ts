@@ -181,6 +181,8 @@ export interface CatalogModel {
   updated?: string | null;
   /** 0.8: every upload that holds exactly the same files, the shown one first. Empty when there is only one. */
   uploads?: Upload[];
+  /** 0.8.3: community versions only, the model this is a version of (a list id, or the original repository). */
+  family?: string | null;
 }
 
 /** One Hugging Face repository holding the files of a model. */

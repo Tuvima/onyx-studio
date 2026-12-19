@@ -118,6 +118,10 @@ pub struct CatalogModel {
     /// Empty when there is only one.
     #[serde(default)]
     pub uploads: Vec<Upload>,
+    /// Community versions only: the model this is a version of (an id in the list, such as the official
+    /// `Qwen4-35B-A3B`, or else the original repository the versions share), so the list can show one row per model.
+    #[serde(default)]
+    pub family: Option<String>,
 }
 
 /// One Hugging Face repository that holds the files of a model.
@@ -136,6 +140,9 @@ pub struct Upload {
 pub struct RepoStats {
     pub downloads: Option<u64>,
     pub updated: Option<String>,
+    /// The model the repository was made from (Hugging Face's `base_model`), when known.
+    #[serde(default)]
+    pub base_model: Option<String>,
 }
 
 /// The part of a catalog id after the last `/` (community and added models are `owner/repo`; older saved
@@ -655,6 +662,7 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
             downloads: stat_of(&input.stats, &repo).and_then(|s| s.downloads),
             updated: stat_of(&input.stats, &repo).and_then(|s| s.updated.clone()),
             uploads: Vec::new(),
+            family: None,
         };
         if let Some(o) = input.overrides.models.get(&b.id) {
             if o.reasoning {
@@ -735,6 +743,7 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
             extra.push(m);
         }
         distinguish_names(&mut extra);
+        assign_families(&models, &mut extra, &input.stats);
         models.extend(extra);
     }
 
@@ -755,6 +764,64 @@ pub fn build_catalog(input: &BuildInput) -> Vec<CatalogModel> {
         }
     }
     models
+}
+
+/// Letters and digits only, lower case: "Qwen4 35B A3B" and "Qwen4-35B-A3B" read the same.
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Finds which model each community version is a version of: the original named in Hugging Face's `base_model`
+/// (followed through versions of versions), matched to an official model by its original or repository, else by
+/// the official model's name inside the version's name; versions of an original that isn't in the list share it.
+fn assign_families(
+    known: &[CatalogModel],
+    community: &mut [CatalogModel],
+    stats: &HashMap<String, RepoStats>,
+) {
+    let mut by_repo: HashMap<String, String> = HashMap::new();
+    let mut by_name: Vec<(String, String)> = Vec::new();
+    for k in known {
+        if let Some(b) = &k.base_model {
+            by_repo.insert(b.to_ascii_lowercase(), k.id.clone());
+        }
+        if !k.repo.is_empty() {
+            by_repo.insert(k.repo.to_ascii_lowercase(), k.id.clone());
+        }
+        let n = squash(short_id(&k.id));
+        if n.len() >= 8 {
+            by_name.push((n, k.id.clone()));
+        }
+    }
+    // Longest names first, so "Qwen3.8 Flash Next" wins over a shorter name inside it.
+    by_name.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    for m in community.iter_mut() {
+        let mut chain: Vec<String> = Vec::new();
+        let mut at = m.repo.clone();
+        for _ in 0..5 {
+            match stat_of(stats, &at).and_then(|s| s.base_model.clone()) {
+                Some(b) if !chain.iter().any(|c| c.eq_ignore_ascii_case(&b)) && !b.eq_ignore_ascii_case(&m.repo) => {
+                    chain.push(b.clone());
+                    at = b;
+                }
+                _ => break,
+            }
+        }
+        let official = chain
+            .iter()
+            .find_map(|b| by_repo.get(&b.to_ascii_lowercase()).cloned())
+            .or_else(|| {
+                let name = squash(&m.name);
+                by_name
+                    .iter()
+                    .find(|(n, _)| name.contains(n.as_str()))
+                    .map(|(_, id)| id.clone())
+            });
+        m.family = official.or_else(|| chain.last().map(|b| b.to_ascii_lowercase()));
+    }
 }
 
 fn stat_of<'a>(stats: &'a HashMap<String, RepoStats>, repo: &str) -> Option<&'a RepoStats> {
@@ -862,6 +929,7 @@ fn simple_model(
         downloads: None,
         updated: None,
         uploads: Vec::new(),
+        family: None,
     }
 }
 
@@ -1121,6 +1189,7 @@ impl CatalogService {
                     RepoStats {
                         downloads: h.downloads,
                         updated: h.last_modified,
+                        base_model: h.base_model,
                     },
                 )
             })
@@ -1715,6 +1784,49 @@ mod tests {
     }
 
     #[test]
+    fn community_versions_know_which_model_they_are_a_version_of() {
+        let mk = |id: &str, name: &str, repo: &str, base: Option<&str>| {
+            let mut m = simple_model(repo, Vec::new(), Source::Community, None);
+            m.id = id.into();
+            m.name = name.into();
+            m.base_model = base.map(String::from);
+            m
+        };
+        let mut official = mk("Qwen4-35B-A3B", "Qwen4 (35B)", "basalt/Qwen4-35B-A3B-Basalt", Some("Qwen/Qwen4-35B-A3B"));
+        official.source = Source::BasaltOfficial;
+        let flash = mk("Qwen3.8-Flash-Next", "Qwen3.8 Flash-Next", "basalt/Flash-Next", None);
+        let mut stats = HashMap::new();
+        let st = |b: Option<&str>| RepoStats { downloads: None, updated: None, base_model: b.map(String::from) };
+        stats.insert("a/Abl".to_string(), st(Some("Qwen/Qwen4-35B-A3B")));
+        stats.insert("b/Abl-NVFP4".to_string(), st(Some("a/Abl")));
+        stats.insert("c/Other".to_string(), st(Some("Someone/Mystery-7B")));
+        stats.insert("d/Other2".to_string(), st(Some("someone/mystery-7b")));
+        let mut community = vec![
+            mk("a/Abl", "Abliterated thing", "a/Abl", None),
+            mk("b/Abl-NVFP4", "Abl NVFP4", "b/Abl-NVFP4", None),
+            mk("e/Swift", "Swift Qwen4 35B A3B Heretic", "e/Swift", None),
+            mk("f/Next", "SC117 Qwen3.8 Flash Next GSQ", "f/Next", None),
+            mk("c/Other", "Other", "c/Other", None),
+            mk("d/Other2", "Other two", "d/Other2", None),
+            mk("g/Lone", "Something else", "g/Lone", None),
+        ];
+        assign_families(&[official, flash], &mut community, &stats);
+        let fam: Vec<Option<&str>> = community.iter().map(|m| m.family.as_deref()).collect();
+        assert_eq!(
+            fam,
+            vec![
+                Some("Qwen4-35B-A3B"),
+                Some("Qwen4-35B-A3B"),
+                Some("Qwen4-35B-A3B"),
+                Some("Qwen3.8-Flash-Next"),
+                Some("someone/mystery-7b"),
+                Some("someone/mystery-7b"),
+                None
+            ]
+        );
+    }
+
+    #[test]
     fn community_uploads_are_not_repeated_and_look_different_from_each_other() {
         let mut listings = HashMap::new();
         let repos = [
@@ -1770,8 +1882,8 @@ mod tests {
             listings.insert(r.to_string(), with_hash(basalt_files(&tree()), if i == 3 { 9 } else { 0 }));
         }
         let mut stats = HashMap::new();
-        stats.insert("a/Cool-Basalt".to_string(), RepoStats { downloads: Some(5), updated: None });
-        stats.insert("b/Cool-Basalt".to_string(), RepoStats { downloads: Some(500), updated: Some("2026-12-01T00:00:00.000Z".into()) });
+        stats.insert("a/Cool-Basalt".to_string(), RepoStats { downloads: Some(5), updated: None, base_model: None });
+        stats.insert("b/Cool-Basalt".to_string(), RepoStats { downloads: Some(500), updated: Some("2026-12-01T00:00:00.000Z".into()), base_model: None });
         let cat = build_catalog(&BuildInput {
             listings,
             community_repos: repos.iter().map(|s| s.to_string()).collect(),
