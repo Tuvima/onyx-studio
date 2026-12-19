@@ -1,4 +1,5 @@
-import { Check, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, SlidersHorizontal, X } from "lucide-react";
 import { cx } from "../../components";
 import { isMobile } from "../../lib/api";
 import { ABILITY_HELP, ABILITY_LABELS } from "./modelRows";
@@ -6,9 +7,9 @@ import { CAPABILITIES, FIT_OPTIONS, SIZE_OPTIONS, SOURCE_OPTIONS, activePills, r
 import type { Filters } from "./modelFilters";
 
 /** A small segmented control (one option on). */
-export function Seg<T extends string>({ label, options, value, onChange, big }: { label: string; options: { id: T; label: string }[]; value: T; onChange: (v: T) => void; big?: boolean }) {
+export function Seg<T extends string>({ label, options, value, onChange, big, wrap }: { label: string; options: { id: T; label: string }[]; value: T; onChange: (v: T) => void; big?: boolean; wrap?: boolean }) {
   return (
-    <div role="radiogroup" aria-label={label} className={cx("flex p-0.5", big ? "w-full rounded-[10px] bg-stone-850" : "rounded-lg border border-stone-850 bg-stone-900")}>
+    <div role="radiogroup" aria-label={label} className={cx("flex p-0.5", wrap && "flex-wrap", big ? "w-full rounded-[10px] bg-stone-850" : "rounded-lg border border-stone-850 bg-stone-900")}>
       {options.map((o) => (
         <button
           key={o.id}
@@ -88,74 +89,98 @@ export function Pills({ filters, query, onFilters, onQuery, onClear, big }: { fi
   );
 }
 
-const SELECT = "h-[30px] rounded-[7px] border border-stone-700 bg-stone-900 px-1.5 text-xs text-stone-50";
+const SELECT = "h-8 rounded-[7px] border border-stone-700 bg-stone-900 px-1.5 text-xs text-stone-50";
 
-export interface FilterBarProps {
+export interface FiltersButtonProps {
   filters: Filters;
   onFilters: (f: Filters) => void;
-  query: string;
-  onQuery: (q: string) => void;
   makers: string[];
-  shown: number;
-  total: number;
-  onClear: () => void;
   hasCopies: boolean;
+  onClear: () => void;
 }
 
-/** Desktop filter bar: search, Size, Fit, Maker, Source, abilities, then the active filters with × and the count. */
-export function FilterBar({ filters, onFilters, query, onQuery, makers, shown, total, onClear, hasCopies }: FilterBarProps) {
+/** The Filters button with the number of filters on; it opens the filter controls in a small panel under it. */
+export function FiltersButton({ filters, onFilters, makers, hasCopies, onClear }: FiltersButtonProps) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const on = activePills(filters, "").length;
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
   return (
-    <div role="search" aria-label="Filter models" className="flex flex-col gap-2 border-b border-stone-850 px-5 pb-2.5">
-      {/* Each label stays with its control, so a narrow list wraps whole groups instead of leaving a label behind. */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <label htmlFor="model-search" className="sr-only">
-          Search models
-        </label>
-        <input id="model-search" type="search" value={query} onChange={(e) => onQuery(e.target.value)} placeholder="Search name or maker" className="h-8 min-w-40 flex-[1_1_180px] rounded-[7px] border border-stone-700 bg-stone-900 px-2.5 text-[13px] text-stone-50" />
-        <span className="inline-flex items-center gap-1.5">
-          <span className="text-xs text-text-secondary">Size</span>
-          <Seg label="Size" options={SIZE_OPTIONS} value={filters.size} onChange={(size) => onFilters({ ...filters, size })} />
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <label htmlFor="fit-s" className="text-xs text-text-secondary">Fit</label>
-          <select id="fit-s" value={filters.fit} onChange={(e) => onFilters({ ...filters, fit: e.target.value as Filters["fit"] })} className={SELECT}>
-            {FIT_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>{o.label}</option>
-            ))}
-          </select>
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <label htmlFor="maker-s" className="text-xs text-text-secondary">Maker</label>
-          <select id="maker-s" value={filters.maker} onChange={(e) => onFilters({ ...filters, maker: e.target.value })} className={SELECT}>
-            <option value="any">Any maker</option>
-            {makers.map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
-          </select>
-        </span>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="text-xs text-text-secondary">Source</span>
-          <Seg label="Source" options={SOURCE_OPTIONS} value={filters.source} onChange={(source) => onFilters({ ...filters, source })} />
-        </span>
-        {hasCopies ? (
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-stone-200">
-            <input type="checkbox" checked={filters.hideCopies} onChange={(e) => onFilters({ ...filters, hideCopies: e.target.checked })} className="size-3.5 accent-ember-500" />
-            Hide community copies
-          </label>
-        ) : null}
-        <span className="inline-flex flex-wrap items-center gap-1.5">
-          <span className="text-xs text-text-secondary">Can</span>
-          <CapChips filters={filters} onChange={onFilters} />
-        </span>
-      </div>
-      <div className="flex min-h-[26px] flex-wrap items-center gap-1.5">
-        <Pills filters={filters} query={query} onFilters={onFilters} onQuery={onQuery} onClear={onClear} />
-        <span role="status" className="ml-auto text-xs text-text-secondary">
-          <strong className="font-semibold text-stone-50">{shown}</strong> of {total} models
-        </span>
-      </div>
+    <div ref={root} className="relative">
+      <button
+        ref={trigger}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`Filters, ${on} on`}
+        onClick={() => setOpen(!open)}
+        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border border-stone-700 bg-transparent px-2 text-xs text-stone-200 hover:bg-stone-850"
+      >
+        <SlidersHorizontal size={13} aria-hidden="true" />
+        {on > 0 ? <span aria-hidden="true">{on}</span> : "Filters"}
+      </button>
+      {open ? (
+        <div role="dialog" aria-label="Filters" className="absolute right-0 top-full z-20 mt-2 flex w-[min(360px,calc(100vw-32px))] flex-col gap-3 rounded-xl border border-stone-700 bg-stone-900 p-3.5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-text-secondary">Size</span>
+            <Seg wrap label="Size" options={SIZE_OPTIONS} value={filters.size} onChange={(size) => onFilters({ ...filters, size })} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-text-secondary">Source</span>
+            <Seg wrap label="Source" options={SOURCE_OPTIONS} value={filters.source} onChange={(source) => onFilters({ ...filters, source })} />
+          </div>
+          <div className="flex gap-3">
+            <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <label htmlFor="fit-s" className="text-xs text-text-secondary">Fit</label>
+              <select id="fit-s" value={filters.fit} onChange={(e) => onFilters({ ...filters, fit: e.target.value as Filters["fit"] })} className={SELECT}>
+                {FIT_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>{o.label}</option>
+                ))}
+              </select>
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <label htmlFor="maker-s" className="text-xs text-text-secondary">Maker</label>
+              <select id="maker-s" value={filters.maker} onChange={(e) => onFilters({ ...filters, maker: e.target.value })} className={SELECT}>
+                <option value="any">Any maker</option>
+                {makers.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </span>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-text-secondary">Can</span>
+            <CapChips filters={filters} onChange={onFilters} />
+          </div>
+          {hasCopies ? (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-stone-200">
+              <input type="checkbox" checked={filters.hideCopies} onChange={(e) => onFilters({ ...filters, hideCopies: e.target.checked })} className="size-3.5 accent-ember-500" />
+              Hide community copies
+            </label>
+          ) : null}
+          <div className="flex justify-between">
+            <button type="button" onClick={onClear} className="cursor-pointer border-0 bg-transparent px-0 text-xs text-ember-400">Clear all</button>
+            <button type="button" onClick={() => setOpen(false)} className="cursor-pointer border-0 bg-transparent px-0 text-xs font-semibold text-stone-50">Done</button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

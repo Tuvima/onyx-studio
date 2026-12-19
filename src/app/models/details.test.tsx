@@ -37,27 +37,28 @@ describe("tags (P28)", () => {
   });
 });
 
-describe("version picker with fit dots", () => {
-  it("shows a coloured dot per version, a Recommended tag and the key", async () => {
+describe("version picker", () => {
+  it("shows the chosen version with its size and a Recommended tag, and lists the others to pick from", async () => {
     const onChange = vi.fn();
     render(<VersionPicker packs={packs} fits={fits} value="b.basalt" onChange={onChange} />);
-    const group = screen.getByRole("radiogroup", { name: "Version" });
-    expect(within(group).getByTestId("dot-Q4").getAttribute("data-fit")).toBe("fits-gpu");
-    expect(within(group).getByTestId("dot-NVFP4").getAttribute("data-fit")).toBe("ram-help");
-    expect(within(group).getByTestId("dot-BF16").getAttribute("data-fit")).toBe("wont-run");
-    expect(within(group).getAllByText("Recommended")).toHaveLength(1);
-    // words as well as colour
-    expect(within(group).getByRole("radio", { name: /NVFP4.*Runs with RAM help.*recommended/ }).getAttribute("aria-checked")).toBe("true");
-    expect(within(group).getByRole("radio", { name: /BF16.*Too big for this PC/ })).toBeTruthy();
-    const key = screen.getByRole("list", { name: "Key" });
-    for (const t of ["Fits on your graphics card", "Runs with RAM help (slower)", "Too big for this PC"]) expect(within(key).getByText(t)).toBeTruthy();
-    await userEvent.click(within(group).getByRole("radio", { name: /Q4/ }));
+    const trigger = screen.getByRole("button", { name: /^Version: NVFP4, .*recommended/ });
+    expect(within(trigger).getByText("Recommended")).toBeTruthy();
+    await userEvent.click(trigger);
+    const list = screen.getByRole("listbox", { name: "Version" });
+    expect(within(list).getAllByRole("option")).toHaveLength(3);
+    expect(within(list).getAllByText("Recommended")).toHaveLength(1);
+    expect(within(list).getByRole("option", { name: /NVFP4/ }).getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(within(list).getByRole("option", { name: /Q4/ }));
     expect(onChange).toHaveBeenCalledWith("a.basalt");
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
-  it("lists the versions straight away while the fits are still being worked out", () => {
-    render(<VersionPicker packs={packs} fits={undefined} value="a.basalt" onChange={() => {}} />);
-    expect(screen.getAllByRole("radio")).toHaveLength(3);
-    expect(screen.getByTestId("dot-Q4").getAttribute("data-fit")).toBe("checking");
+  it("lists the versions without tags while the fits are still being worked out, and is plain when there is one", async () => {
+    const { rerender } = render(<VersionPicker packs={packs} fits={undefined} value="a.basalt" onChange={() => {}} />);
+    expect(screen.queryByText("Recommended")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^Version: Q4/ }));
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    rerender(<VersionPicker packs={packs.slice(0, 1)} fits={undefined} value="a.basalt" onChange={() => {}} />);
+    expect((screen.getByRole("button", { name: /^Version: Q4/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
@@ -71,12 +72,9 @@ describe("Models detail (browser preview API)", () => {
     const open = vi.spyOn(api, "openExternalUrl").mockResolvedValue();
     renderWithProviders(<ModelsPage />, "/models");
     const page = await screen.findByRole("article", { name: "Qwen4 (35B)" });
-    const tags = within(page).getByRole("list", { name: "Tags" });
-    expect(within(tags).getByText("Image-Text-to-Text")).toBeTruthy();
-    expect(within(tags).getByText("Base")).toBeTruthy();
-    expect(await within(page).findByText("48,213")).toBeTruthy();
+    expect(await within(page).findByText("48,213 downloads")).toBeTruthy();
     expect(within(page).getByText("apache-2.0")).toBeTruthy();
-    expect(within(page).getByText("35.1B parameters", { selector: "dd" })).toBeTruthy();
+    expect(within(page).getByText("35.1B", { selector: "dd" })).toBeTruthy();
 
     await userEvent.click(within(page).getByRole("button", { name: "Open on Hugging Face" }));
     const dialog = await screen.findByRole("dialog", { name: "Open this page in your browser?" });
@@ -126,7 +124,7 @@ describe("Models detail (browser preview API)", () => {
     expect(within(dialog).getByTestId("link-address").textContent).toBe("https://example.com/x");
   });
 
-  it("puts the summary and Hugging Face facts first, then the model card, with Technical details still closed", async () => {
+  it("puts the facts first, then the Version box, Details and the model card as written", async () => {
     vi.spyOn(api, "getHfDetails").mockResolvedValue({
       info: { downloads: 48213, likes: 321, lastModified: "2026-11-02T10:00:00Z", license: "apache-2.0", parameters: 35_100_000_000, baseModel: "Qwen/Qwen4-35B-A3B", task: "Image-Text-to-Text", abilities: [] },
       fetchedAt: 0,
@@ -135,16 +133,17 @@ describe("Models detail (browser preview API)", () => {
     } as never);
     renderWithProviders(<ModelsPage />, "/models");
     const page = await screen.findByRole("article", { name: "Qwen4 (35B)" });
-    const facts = await within(page).findByLabelText("Hugging Face facts");
-    for (const label of ["Downloads", "Likes", "Updated", "Licence", "Base model"]) expect(within(facts).getByText(label)).toBeTruthy();
+    const facts = await within(page).findByLabelText("Facts");
+    for (const t of ["48,213 downloads", "321 likes", "Onyx pick"]) expect(within(facts).getByText(t)).toBeTruthy();
+    expect(within(facts).getByText(/^Updated /)).toBeTruthy();
     const card = within(page).getByLabelText("Model card");
     expect(within(card).getByRole("heading", { name: "About this model" })).toBeTruthy();
-    // Order on the page: facts, then the download card, then the model card, then Technical details.
     const pos = (el: Element) => Array.from(page.querySelectorAll("*")).indexOf(el);
-    expect(pos(facts)).toBeLessThan(pos(within(page).getByLabelText("Download")));
-    expect(pos(within(page).getByLabelText("Download"))).toBeLessThan(pos(card));
-    expect(pos(card)).toBeLessThan(pos(within(page).getByLabelText("Technical details")));
-    expect(within(page).getByRole("button", { name: "Technical details" }).getAttribute("aria-expanded")).toBe("false");
+    const box = within(page).getByLabelText("Download");
+    const details = within(page).getByRole("region", { name: "Details" });
+    expect(pos(facts)).toBeLessThan(pos(box));
+    expect(pos(box)).toBeLessThan(pos(details));
+    expect(pos(details)).toBeLessThan(pos(card));
   });
 
   it("falls back to the catalog text when Hugging Face can't be reached", async () => {
