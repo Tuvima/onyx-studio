@@ -18,8 +18,15 @@ export function UpdateNotice() {
   const [percent, setPercent] = useState<number | null>(null);
   useEffect(() => {
     let off: (() => void) | undefined;
-    void onAppUpdateProgress((p) => setPercent(p.total ? Math.min(100, Math.floor((p.done / p.total) * 100)) : null)).then((f) => (off = f));
-    return () => off?.();
+    let gone = false;
+    void onAppUpdateProgress((p) => setPercent(p.total ? Math.min(100, Math.floor((p.done / p.total) * 100)) : null)).then((f) => {
+      if (gone) f();
+      else off = f;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
   }, []);
   const update = check.data?.status === "available" ? check.data : null;
 

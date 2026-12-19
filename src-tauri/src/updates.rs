@@ -212,12 +212,17 @@ pub async fn download_update(app: AppHandle, state: State<'_, UpdateState>) -> R
     let started = std::time::Instant::now();
     let last = Arc::new(AtomicU64::new(0));
     let done = Arc::new(AtomicU64::new(0));
-    let (l, d, a) = (last.clone(), done.clone(), app.clone());
+    let shown = Arc::new(AtomicU64::new(u64::MAX));
+    let (l, d, a, sh) = (last.clone(), done.clone(), app.clone(), shown.clone());
     let fetch = update.download(
         move |chunk, total| {
             let n = d.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
             l.store(started.elapsed().as_secs(), Ordering::Relaxed);
-            let _ = a.emit(UPDATE_PROGRESS_EVENT, serde_json::json!({ "done": n, "total": total }));
+            // One event per whole percent (or per MB when the size isn't known), not per chunk.
+            let step = total.map_or(n >> 20, |t| n.saturating_mul(100) / t.max(1));
+            if sh.swap(step, Ordering::Relaxed) != step {
+                let _ = a.emit(UPDATE_PROGRESS_EVENT, serde_json::json!({ "done": n, "total": total }));
+            }
         },
         || {},
     );
