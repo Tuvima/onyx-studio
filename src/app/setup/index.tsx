@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, FolderOpen, Package, Search } from "lucide-react";
-import { adoptBasalt, adoptModels, getCatalog, getHardwareReport, getInstallStatus, getLocations, listDrives, pauseDownload, pickFolder, recommend, scanExisting, setLocations, startDownload } from "../../lib/api";
+import { adoptBasalt, adoptModels, getCatalog, getHardwareReport, getInstallStatus, getLocations, listDrives, listLocalModels, pauseDownload, pickFolder, recommend, scanExisting, setLocations, startDownload } from "../../lib/api";
+import { idMatches } from "../../lib/catalogIds";
 import type { CatalogModel, Recommendation } from "../../lib/api";
 import { Button, cx, formatBytes, formatSpeed, toShownError, useDownloads } from "../../components";
 import { chipAbilities, ABILITY_LABELS } from "../models/modelRows";
@@ -324,7 +325,11 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
   const downloads = useDownloads();
   const [error, setError] = useState<string | null>(null);
   const picks = useMemo(() => pickThree(recs.data ?? [], catalog.data ?? []), [recs.data, catalog.data]);
+  const local = useQuery({ queryKey: ["local-models"], queryFn: listLocalModels });
+  // A pick that is already on this PC (Onyx found it in step 1, say) is used, not downloaded again.
+  const onPc = (id: string) => (local.data ?? []).some((l) => idMatches(catalog.data ?? [], l.catalogId, id));
   const current = picks.find((p) => p.model.id === modelId) ?? picks[0] ?? null;
+  const currentOnPc = current !== null && onPc(current.model.id);
   const start = useMutation({
     mutationFn: () => startDownload(current!.model.id, current!.rec.pack.file),
     onSuccess: () => {
@@ -354,9 +359,15 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
             <button type="button" className="ml-auto min-h-11 cursor-pointer border-0 bg-transparent px-3 text-sm text-stone-200 hover:text-stone-50" onClick={() => void leave("done", "/models")}>
               Skip for now
             </button>
-            <Button variant="primary" className="min-h-11 px-[22px]" disabled={!current || start.isPending} onClick={() => start.mutate()}>
-              {current ? `Download ${current.model.name} (${formatBytes(current.rec.pack.totalSize)})` : "Download"}
-            </Button>
+            {currentOnPc && current ? (
+              <Button variant="primary" className="min-h-11 px-[22px]" onClick={() => void leave("done", "/chat")}>
+                Start chatting with {current.model.name}
+              </Button>
+            ) : (
+              <Button variant="primary" className="min-h-11 px-[22px]" disabled={!current || start.isPending} onClick={() => start.mutate()}>
+                {current ? `Download ${current.model.name} (${formatBytes(current.rec.pack.totalSize)})` : "Download"}
+              </Button>
+            )}
           </>
         }
       >
@@ -397,7 +408,7 @@ function StepsTwoThree({ step, setStep, modelId, setModelId, folderLabel, drive,
                 <span className="flex items-center gap-2 text-[13px]">
                   <span aria-hidden="true" className={cx("size-[9px] rounded-full", dot)} />
                   <span className="text-stone-50">{words}</span>
-                  <span className="ml-auto text-text-secondary">{formatBytes(p.rec.pack.totalSize)}</span>
+                  <span className={cx("ml-auto", onPc(p.model.id) ? "text-ok" : "text-text-secondary")}>{onPc(p.model.id) ? "On this PC" : formatBytes(p.rec.pack.totalSize)}</span>
                 </span>
                 <span className="flex flex-wrap gap-1.5">
                   {chipAbilities(p.model.abilities).map((a) => (
