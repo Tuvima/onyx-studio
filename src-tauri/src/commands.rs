@@ -2675,7 +2675,7 @@ impl recommend::PackPlanner for InstalledPlanner {
         let (dir, env) = self.basalt.as_ref()?;
         let local = self.local.iter().find(|l| l.file == pack.file)?;
         let plan =
-            onyx_core::plan::run_plan_auto(dir, &local.path, self.kv, self.ctx, "0", None, env)
+            onyx_core::plan::run_plan_fitting(dir, &local.path, self.kv, self.ctx, "0", None, env)
                 .await
                 .ok()?;
         Some(onyx_core::plan::fit_from_plan(&plan))

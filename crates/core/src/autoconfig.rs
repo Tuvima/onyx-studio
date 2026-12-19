@@ -858,7 +858,9 @@ async fn plan_for_settings_with(
     )
     .await?;
     let ctx = resolve_context(simple, &first, req.model.max_context);
-    if ctx == first_ctx || simple.conversation_length != ConversationLength::Longest {
+    // Plan again at the length that goes into the config: the longest one that starts (Longest), or a shorter one
+    // when the chosen length does not fit the memory left (a 12B model on a 16 GB card at Long, say).
+    if ctx == first_ctx {
         return Ok((first, ctx));
     }
     // The format the first plan settled on (a model that refused the settings' one was planned with its own).

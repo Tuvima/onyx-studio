@@ -548,6 +548,44 @@ pub async fn run_plan_auto_with(
     }
 }
 
+/// The shortest conversation length worth offering (in tokens).
+pub const MIN_USEFUL_CONTEXT: u64 = 4096;
+
+/// When a plan says "won't run" only because the conversation length asked for is too long, the shorter length
+/// that does start (a power of two, Basalt's own largest start for this memory format), else None.
+pub fn shorter_context_that_starts(plan: &Plan, asked: u64) -> Option<u64> {
+    if plan.verdict != Verdict::No {
+        return None;
+    }
+    let starts = plan.largest_context.get(&plan.kv)?.starts;
+    if starts == 0 || starts >= asked {
+        return None;
+    }
+    let c = 1u64 << (63 - starts.leading_zeros());
+    (c >= MIN_USEFUL_CONTEXT).then_some(c)
+}
+
+/// [`run_plan_auto`], and when the model only fails because the conversation length is too long for the memory left
+/// (a 12B model on a 16 GB card, say), the plan for the longest length that starts, which is what Onyx then uses.
+pub async fn run_plan_fitting(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    user_choice: Option<bool>,
+    env: &[(String, String)],
+) -> Result<Plan> {
+    let first = run_plan_auto(basalt_dir, model_path, kv, ctx, gpu, user_choice, env).await?;
+    let Some(shorter) = shorter_context_that_starts(&first, ctx) else {
+        return Ok(first);
+    };
+    match run_plan_auto(basalt_dir, model_path, &first.kv, shorter, gpu, user_choice, env).await {
+        Ok(second) if second.verdict != Verdict::No => Ok(second),
+        _ => Ok(first),
+    }
+}
+
 /// Whether a plan that says "won't run" is worth trying again with experts read from the drive.
 pub fn needs_mmap_retry(plan: &Plan, user_choice: Option<bool>) -> bool {
     plan.verdict == Verdict::No && user_choice != Some(false)
@@ -820,6 +858,24 @@ pub fn suggest_max_running(paired_devices: usize, coding_app_connected: bool) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_too_long_conversation_falls_back_to_the_longest_that_starts() {
+        use super::{parse_plan, shorter_context_that_starts, Verdict};
+        let mut p = parse_plan(FIXTURE).unwrap();
+        let kv = p.kv.clone();
+        p.verdict = Verdict::No;
+        p.largest_context.get_mut(&kv).unwrap().starts = 20_000;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), Some(16_384));
+        // Too short to be useful, or not shorter than asked, or the plan fits: no fallback.
+        p.largest_context.get_mut(&kv).unwrap().starts = 3_000;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+        p.largest_context.get_mut(&kv).unwrap().starts = 200_000;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+        p.largest_context.get_mut(&kv).unwrap().starts = 20_000;
+        p.verdict = Verdict::Fits;
+        assert_eq!(shorter_context_that_starts(&p, 131_072), None);
+    }
+
     #[test]
     fn kv_refusals_pick_the_closest_accepted_format() {
         use super::kv_substitute;
