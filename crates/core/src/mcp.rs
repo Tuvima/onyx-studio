@@ -663,7 +663,7 @@ impl Drop for ProcessTree {
 }
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,

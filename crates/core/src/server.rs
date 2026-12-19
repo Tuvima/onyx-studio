@@ -189,6 +189,9 @@ struct Inner {
     external_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     client: reqwest::Client,
     log_max: u64,
+    /// Windows: the Job Object Basalt runs in, so it (and its engine) ends with Onyx Studio and never outlives it.
+    #[cfg(windows)]
+    job: Mutex<Option<crate::mcp::job::Job>>,
 }
 
 /// Starts, watches and stops the Basalt server. Cheap to clone.
@@ -227,6 +230,8 @@ impl ServerManager {
                     .timeout(Duration::from_secs(3))
                     .build()?,
                 log_max: LOG_MAX_BYTES,
+                #[cfg(windows)]
+                job: Mutex::new(None),
             }),
         })
     }
@@ -372,6 +377,12 @@ impl ServerManager {
         };
         let pid = child.id();
         *self.inner.pid.lock().unwrap() = pid;
+        // An update (or a crash) that ends Onyx Studio ends Basalt too: a Basalt left running on its own was then
+        // taken for one the person started, and couldn't answer (seen on a real PC after "Restart to update").
+        #[cfg(windows)]
+        {
+            *self.inner.job.lock().unwrap() = crate::mcp::job::Job::new(&child);
+        }
         self.inner.stopping.store(false, Ordering::SeqCst);
         self.inner.exited.send_replace(false);
         self.inner.lines.lock().unwrap().clear();
@@ -439,6 +450,10 @@ impl ServerManager {
                 let _ = std::fs::remove_file(p);
             }
             *me.inner.pid.lock().unwrap() = None;
+            #[cfg(windows)]
+            {
+                me.inner.job.lock().unwrap().take();
+            }
             let code = exit.and_then(|s| s.code());
             if me.inner.stopping.load(Ordering::SeqCst) {
                 me.set_status(|s| {
@@ -709,13 +724,72 @@ pub struct StartParams<'a> {
     pub model_name: String,
 }
 
+/// Ends Basalt processes that run with `config_path` (Onyx Studio's own config file) and that this run of Onyx
+/// Studio did not start: leftovers from an earlier run. Returns how many were ended. A Basalt the person started
+/// themselves uses another config (or none) and is never touched.
+pub fn stop_leftovers(config_path: &Path) -> usize {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut sys) = System::new() else {
+        return 0;
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    let me = std::process::id();
+    let mut n = 0;
+    for (pid, p) in sys.processes() {
+        if pid.as_u32() != me && runs_with_config(p.cmd(), config_path) {
+            p.kill();
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Whether a command line is `basalt … serve --config <config_path>` (compared without letter case on Windows).
+fn runs_with_config(cmd: &[std::ffi::OsString], config_path: &Path) -> bool {
+    let want = config_path.to_string_lossy().replace('\\', "/");
+    let same = |a: &str| {
+        let a = a.replace('\\', "/");
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(&want)
+        } else {
+            a == want
+        }
+    };
+    let args: Vec<String> = cmd.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let is_basalt = args.first().is_some_and(|a| {
+        let name = a.replace('\\', "/").rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+        name == "basalt" || name == "basalt.exe"
+    });
+    is_basalt
+        && args.windows(2).any(|w| w[0] == "--config" && same(&w[1]))
+}
+
 /// Plans the memory, writes the config and starts Basalt, or attaches to one that already runs on the first port.
 pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<ServerStatus> {
     let install = get_install_status(&p.locations.basalt);
     let basalt_dir = install.path.ok_or_else(|| {
         OnyxError::Server("Basalt isn't installed yet. Finish setup first.".into())
     })?;
-    let port = match pick_port(p.first_port).await? {
+    let mut choice = pick_port(p.first_port).await?;
+    if let PortChoice::Basalt(port) = choice {
+        // A Basalt that Onyx Studio itself started earlier (it runs with Onyx's own config file) and that outlived
+        // it is a leftover, not the person's own: it is replaced, never attached to.
+        let config_path = p.locations.app.join("config").join("basalt_config.json");
+        if stop_leftovers(&config_path) > 0 {
+            for _ in 0..40 {
+                if port_is_free(port) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            choice = pick_port(p.first_port).await?;
+        }
+    }
+    let port = match choice {
         PortChoice::Basalt(port) => {
             mgr.attach_external(port, None);
             return Ok(mgr.status());
@@ -773,6 +847,18 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const HEALTH: &str = include_str!("../../../docs/reference/fixtures/basalt-health.json");
+
+    #[test]
+    fn only_basalt_started_with_onyxs_own_config_counts_as_a_leftover() {
+        let cfg = Path::new("/data/config/basalt_config.json");
+        let cmd = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        assert!(runs_with_config(&cmd(&["/b/bin/basalt", "serve", "--config", "/data/config/basalt_config.json"]), cfg));
+        // The person's own Basalt (their own config or a model on the command line) is left alone.
+        assert!(!runs_with_config(&cmd(&["/b/bin/basalt", "serve", "--config", "/home/me/my.json"]), cfg));
+        assert!(!runs_with_config(&cmd(&["/b/bin/basalt", "--model", "/m.basalt", "--serve"]), cfg));
+        // Another program that mentions the file is not Basalt.
+        assert!(!runs_with_config(&cmd(&["/usr/bin/vim", "--config", "/data/config/basalt_config.json"]), cfg));
+    }
 
     fn fake_basalt(dir: &Path, script: &str) {
         std::fs::create_dir_all(dir.join("bin")).unwrap();

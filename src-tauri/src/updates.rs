@@ -244,7 +244,16 @@ pub async fn download_update(app: AppHandle, state: State<'_, UpdateState>) -> R
 
 /// Installs the downloaded update and restarts Onyx Studio.
 #[tauri::command]
-pub fn restart_to_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), ApiError> {
+pub async fn restart_to_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), ApiError> {
+    // Basalt is stopped first, so it never outlives the app it belongs to (a leftover was mistaken for one the
+    // person started and couldn't answer).
+    #[cfg(not(client_only))]
+    {
+        use tauri::Manager;
+        if let Some(app_state) = app.try_state::<crate::state::AppState>() {
+            let _ = app_state.server.stop_server().await;
+        }
+    }
     let (update, bytes) = {
         let mut pending = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         (pending.update.clone(), pending.bytes.take())
