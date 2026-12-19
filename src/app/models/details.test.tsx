@@ -155,3 +155,17 @@ describe("Models detail (browser preview API)", () => {
     expect(within(page).getByText(/Our pick for a 16 GB card/)).toBeTruthy();
   });
 });
+
+describe("0.8.4: dense models say RAM can't help", async () => {
+  const { denseNote } = await import("./ModelDetail");
+  const { buildRows } = await import("./modelRows");
+  const { referenceCatalog, referenceFits } = await import("../../lib/api");
+  const rows = buildRows({ catalog: referenceCatalog, local: [], downloads: [], fits: referenceFits, sources: { onyxPicks: true, basaltOfficial: true, community: true, addedByMe: true }, status: undefined });
+  it("shows the line for a dense model from the list and not for a mixture-of-experts one", () => {
+    const gemma = rows.find((r) => r.id === "Gemma-4-12B");
+    const qwen = rows.find((r) => r.id === "Qwen4-35B-A3B");
+    expect(gemma?.catalog?.kind).toBe("dense");
+    expect(denseNote(gemma!)).toContain("has to fit on your graphics card");
+    expect(denseNote(qwen!)).toBeNull();
+  });
+});

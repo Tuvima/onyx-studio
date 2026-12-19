@@ -197,7 +197,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       useStreamStore.getState().begin(id, user);
       if (!chatId) void navigate(`/chat/${id}`, { replace: true });
       setLastModel(model);
-      if (aiStopped) qc.setQueryData(["server-status"], await startServer());
+      if (aiStopped) qc.setQueryData(["server-status"], await startServer(model.model || undefined));
       setComparison(null);
       if (compareWith) {
         // Two models answer the same message. Nothing here uses tools.
@@ -265,7 +265,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
     if (!again) return;
     if (aiStopped) {
       try {
-        qc.setQueryData(["server-status"], await startServer());
+        qc.setQueryData(["server-status"], await startServer(model.model || undefined));
       } catch (e) {
         useStreamStore.getState().fail(chatId!, e);
         return;
@@ -284,7 +284,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
     setStartError(null);
     useStreamStore.getState().begin(id, { text: "", files: [] });
     try {
-      if (aiStopped) qc.setQueryData(["server-status"], await startServer());
+      if (aiStopped) qc.setQueryData(["server-status"], await startServer(model.model || undefined));
       const message = await regenerateMessage(id, last.id, { reasoningEffort: EFFORT[thinking], useTools: toolsOn });
       await qc.invalidateQueries({ queryKey: ["chat", id] });
       void qc.invalidateQueries({ queryKey: ["chats"] });
@@ -323,7 +323,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       qc.setQueryData(["chat", id], { ...chat, messages: chat.messages.slice(0, at) });
       useStreamStore.getState().begin(id, kind === "edit" ? { text, files: [] } : { text: "", files: [] });
       try {
-        if (aiStopped) qc.setQueryData(["server-status"], await startServer());
+        if (aiStopped) qc.setQueryData(["server-status"], await startServer(model.model || undefined));
         const options = { reasoningEffort: EFFORT[thinking], useTools: toolsOn };
         const message = kind === "edit" ? await editMessage(id, messageId, text, options) : await regenerateMessage(id, messageId, options);
         await qc.invalidateQueries({ queryKey: ["chat", id] });

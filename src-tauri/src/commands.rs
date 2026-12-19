@@ -754,6 +754,13 @@ async fn resolve_model(loc: &Locations, model_id: Option<String>) -> Result<Conf
             local
                 .iter()
                 .find(|l| l.id == w || l.catalog_id.as_deref().is_some_and(|c| onyx_core::catalog::id_matches(&catalog, c, w) || c == w))
+                // A chat remembers the running model by its short name ("qwen4"), as Basalt reports it.
+                .or_else(|| {
+                    local.iter().find(|l| {
+                        let id = l.catalog_id.as_deref().unwrap_or(&l.id);
+                        autoconfig::short_alias(id).eq_ignore_ascii_case(w)
+                    })
+                })
         })
         .or_else(|| local.first())
         .ok_or_else(|| OnyxError::NotFound("Download a model first, then start your AI.".into()))?;
@@ -809,10 +816,7 @@ pub(crate) async fn start_server_impl(
             .unwrap_or_else(|_| path.clone());
         onyx_core::modelcare::note_used(&loc.app, &id);
     }
-    let _ = onyx_core::store::save_json(
-        &last_model_file(&loc),
-        &serde_json::json!({ "id": model.id }),
-    );
+    let last_id = model.id.clone();
     // Sharing needs Basalt to be started with the key kept in the secure store.
     let sharing = remote::get_sharing(&loc.app)?;
     let api_key = if sharing {
@@ -836,8 +840,43 @@ pub(crate) async fn start_server_impl(
         model_name,
     };
     let status = server::start_server(&state.server, params).await?;
+    // Remembered only once the start went ahead: a model that won't run never becomes "the last model", which
+    // a later plain "start" (the sidebar, a first message) would otherwise try again and again.
+    let _ = onyx_core::store::save_json(&last_model_file(&loc), &serde_json::json!({ "id": last_id }));
     watch_first_start(state, &loc.app);
     Ok(status)
+}
+
+#[cfg(not(client_only))]
+/// Before a message goes to this PC's AI: starts it with the chat's model when it is stopped (or crashed), then
+/// waits until it has loaded (up to 5 minutes), so the message never meets a closed door.
+pub(crate) async fn ensure_local_ready(app: &AppHandle, model: String) -> onyx_core::Result<()> {
+    use onyx_core::server::ServerState::*;
+    let state = app.state::<AppState>();
+    match state.server.status().state {
+        Running | Asleep | External => return Ok(()),
+        Starting => {}
+        Stopped | Crashed => {
+            let wanted = (!model.is_empty()).then_some(model);
+            start_server_impl(&state, wanted, state.started_by_os)
+                .await
+                .map_err(|e| OnyxError::Server(e.message))?;
+        }
+    }
+    for _ in 0..300 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let s = state.server.status();
+        match s.state {
+            Running | Asleep | External => return Ok(()),
+            Starting => {}
+            Stopped | Crashed => {
+                return Err(OnyxError::Server(s.message.unwrap_or_else(|| {
+                    "Your AI stopped while it was starting. The Dashboard's Show details has what Basalt said.".into()
+                })))
+            }
+        }
+    }
+    Err(OnyxError::Server("Your AI is taking very long to start. Wait a little, then try again.".into()))
 }
 
 #[cfg(not(client_only))]
