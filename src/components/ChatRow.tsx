@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderInput, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
-import { deleteChat, getChat, listProjects, saveChat } from "../lib/api";
+import { deleteChat, getChat, listProjects, saveChat, stopGeneration } from "../lib/api";
 import type { ChatSummary } from "../lib/api";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
@@ -38,7 +38,10 @@ export function ChatRow({ chat, active, small }: { chat: ChatSummary; active: bo
     },
   });
   const remove = useMutation({
-    mutationFn: () => deleteChat(chat.id),
+    mutationFn: async () => {
+      await stopGeneration(chat.id).catch(() => undefined);
+      return deleteChat(chat.id);
+    },
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["chats"] });
       setDeleting(false);

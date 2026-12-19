@@ -15,6 +15,8 @@ export interface MenuItem {
   description?: string;
   /** Draws a thin rule above this item. */
   separatorBefore?: boolean;
+  /** Greys the item out; the reason shows in place of the description. */
+  disabledReason?: string;
 }
 
 export interface MenuProps {
@@ -44,13 +46,23 @@ export function Menu({ label, ariaLabel, items, align = "left", up, className, t
   useEffect(() => {
     if (open) list.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
   }, [open]);
+  const trigger = () => root.current?.querySelector<HTMLElement>("button[aria-haspopup]");
   function onListKey(e: React.KeyboardEvent) {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.key === "Tab") {
+      setOpen(false);
+      return;
+    }
     const all = Array.from(list.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
     if (all.length === 0) return;
-    e.preventDefault();
     const at = all.indexOf(document.activeElement as HTMLElement);
-    all[(at + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length].focus();
+    let next: number;
+    if (e.key === "ArrowDown") next = (at + 1) % all.length;
+    else if (e.key === "ArrowUp") next = (at - 1 + all.length) % all.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = all.length - 1;
+    else return;
+    e.preventDefault();
+    all[next].focus();
   }
   useEffect(() => {
     if (!open) return;
@@ -60,7 +72,7 @@ export function Menu({ label, ariaLabel, items, align = "left", up, className, t
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       setOpen(false);
-      root.current?.querySelector<HTMLElement>("button[aria-haspopup]")?.focus();
+      trigger()?.focus();
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -100,24 +112,30 @@ export function Menu({ label, ariaLabel, items, align = "left", up, className, t
               <button
                 type="button"
                 role="menuitem"
+                aria-disabled={item.disabledReason ? true : undefined}
                 onClick={() => {
+                  if (item.disabledReason) return;
                   setOpen(false);
+                  // Focus goes back to the button first, so a dialog opened by the item returns it there.
+                  trigger()?.focus();
                   item.onSelect();
                 }}
                 className={cx(
                   "flex w-full cursor-pointer gap-2 rounded-md border-0 bg-transparent px-2.5 text-left hover:bg-stone-850 focus-visible:bg-stone-850",
-                  item.description ? "items-start py-2" : "min-h-9 items-center",
-                  item.danger ? "text-error" : "text-stone-200",
+                  item.description || item.disabledReason ? "items-start py-2" : "min-h-9 items-center",
+                  item.disabledReason ? "cursor-not-allowed text-stone-500" : item.danger ? "text-error" : "text-stone-200",
                 )}
               >
                 {item.icon ? (
-                  <span aria-hidden="true" className={cx("flex w-4 shrink-0 justify-center", item.description && "mt-0.5")}>{item.icon}</span>
+                  <span aria-hidden="true" className={cx("flex w-4 shrink-0 justify-center", (item.description || item.disabledReason) && "mt-0.5")}>{item.icon}</span>
                 ) : (
                   <span className="flex w-4 justify-center">{item.checked ? <Check size={14} aria-hidden="true" /> : null}</span>
                 )}
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span>{item.label}</span>
-                  {item.description ? <span className="text-xs leading-snug text-text-secondary">{item.description}</span> : null}
+                  {item.disabledReason ?? item.description ? (
+                    <span className="text-xs leading-snug text-text-secondary">{item.disabledReason ?? item.description}</span>
+                  ) : null}
                 </span>
               </button>
             </Fragment>

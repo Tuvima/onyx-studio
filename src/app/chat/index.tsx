@@ -520,7 +520,11 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
   }
 
   const remove = useMutation({
-    mutationFn: () => deleteChat(chatId!),
+    mutationFn: async () => {
+      // An answer still being written is stopped first, so nothing is saved into a deleted chat.
+      await stopGeneration(chatId!).catch(() => undefined);
+      return deleteChat(chatId!);
+    },
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["chats"] });
       setConfirmDelete(false);
@@ -655,7 +659,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
             items={[
               ...(chat ? [{ id: "rename", label: "Rename", icon: <Pencil size={14} />, onSelect: startRename }] : []),
               { id: "instructions", label: `Instructions: ${instructions.find((i) => i.id === instructionId)?.name ?? "None"}`, description: INSTRUCTIONS_HELP, icon: <MessageSquareText size={14} />, onSelect: () => setPickingInstruction(true) },
-              { id: "compare", label: "Compare with another model…", description: "Your next message goes to two models, and their answers show side by side.", icon: <Columns2 size={14} />, onSelect: () => { if (!generating && !nothingToChatWith) setPickingCompare(true); } },
+              { id: "compare", label: "Compare with another model…", description: "Your next message goes to two models, and their answers show side by side.", icon: <Columns2 size={14} />, disabledReason: generating ? "Wait for the answer to finish." : nothingToChatWith ? "Add a model first." : undefined, onSelect: () => setPickingCompare(true) },
               ...(chatId
                 ? [
                     { id: "find", label: "Find in chat", icon: <Search size={14} />, separatorBefore: true, onSelect: () => setFinding(true) },

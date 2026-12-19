@@ -317,7 +317,7 @@ export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload
           </div>
         ) : r.local ? (
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-xs text-text-secondary">On this PC already</span>
+            <span className="text-xs text-text-secondary">{isMobile() ? "On host" : "On this PC already"}</span>
             <span className="flex-1" />
             {/* Folders and deleting belong to the PC that holds the models, not to a phone. */}
             {isMobile() ? null : (

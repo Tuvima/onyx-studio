@@ -90,7 +90,7 @@ export function SettingsPage() {
                 aria-current={t.id === tab ? "page" : undefined}
                 className={cx(
                   "flex min-h-12 items-center justify-between rounded-[7px] px-2.5 text-[13px] no-underline min-[900px]:min-h-[30px]",
-                  t.id === tab ? "text-stone-50 min-[900px]:bg-[#2b3a55]" : "text-stone-200 hover:bg-stone-850/60 hover:text-stone-200",
+                  t.id === tab ? "text-stone-50 min-[900px]:bg-stone-800" : "text-stone-200 hover:bg-stone-850/60 hover:text-stone-200",
                 )}
               >
                 {t.label}
