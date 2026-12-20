@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { referenceCatalog, referenceFits } from "../../lib/api";
+import { referenceCatalog, referenceFits, referenceHardwareReport } from "../../lib/api";
+import { VERDICT_WORDS, budgetOf, hardwareLine, verdictOf } from "./fit";
+import type { Verdict } from "./fit";
 import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
-import { buildRows, groupFamilies } from "./modelRows";
+import { buildRows, copiesOf, copyLine, inTab, runsHere } from "./modelRows";
 import type { ModelRow } from "./modelRows";
 import { DEFAULT_FILTERS, SORT_OPTIONS, activePills, nextSort, passesFilters, removePill, sanitizeView, sortBest, sortBy, sortChoice, sortFromChoice, useModelsView } from "./modelFilters";
 import type { Filters } from "./modelFilters";
@@ -57,19 +59,17 @@ describe("filters, search and sort", () => {
     expect(pass({}, "zzz")).toEqual([]);
   });
 
-  it("size filter: at most 8/16/32 GB, and Fits this PC hides what won't run", () => {
+  it("size filter: at most 8/16/32 GB", () => {
     const all = rows();
     expect(pass({ size: "s16" }).every((id) => (all.find((r) => r.id === id)?.bytes ?? 0) <= 16e9)).toBe(true);
     expect(pass({ size: "s16" })).toContain("Gemma-4-12B");
     expect(pass({ size: "s16" })).not.toContain("Qwen4-35B-A3B");
     expect(pass({ size: "s8" })).not.toContain("Gemma-4-12B");
-    expect(pass({ size: "fits" })).not.toContain("ERNIE-5.5-Flash");
   });
 
-  it("fit filter: full speed only, or anything that runs", () => {
+  it("fit filter: only models that fit the graphics card", () => {
     const f = (fit: Filters["fit"]) => withFits.filter((x) => passesFilters(x, { ...DEFAULT_FILTERS, fit }, "")).map((x) => x.id);
     expect(f("gpu")).toEqual(["Gemma-4-12B"]);
-    expect(f("run")).not.toContain("ERNIE-5.5-Flash");
   });
 
   it("capability filter needs every ticked ability", () => {
@@ -78,20 +78,8 @@ describe("filters, search and sort", () => {
     expect(pass({ caps: ["video", "reasoning"] })).toEqual(["Qwen4-35B-A3B"]);
   });
 
-  it("source filter: Onyx picks, community, on this PC; maker", () => {
-    expect(pass({ source: "local" })).toEqual(["Qwen4-35B-A3B"]);
-    expect(pass({ source: "community" })).toEqual([]);
-    expect(pass({ source: "picks" })).toContain("ERNIE-5.5-Flash");
+  it("maker filter", () => {
     expect(pass({ maker: "Google" })).toEqual(["Gemma-4-12B"]);
-  });
-
-  it("'Hide community copies' hides uploads that have copies, never one on this PC", () => {
-    const base = referenceCatalog[1];
-    const copy = { ...base, id: "a/Tiny-Basalt", source: "community" as const, repo: "a/Tiny-Basalt", uploads: [{ repo: "a/Tiny-Basalt", uploader: "a", downloads: 5, updated: null }, { repo: "b/Tiny-Basalt", uploader: "b", downloads: 1, updated: null }] };
-    const r = buildRows({ catalog: [...referenceCatalog, copy], local: [], downloads: [], fits: {}, sources: allOn, status: undefined });
-    const ids = (hide: boolean) => r.filter((x) => passesFilters(x, { ...DEFAULT_FILTERS, hideCopies: hide }, "")).map((x) => x.id);
-    expect(ids(false)).toContain("a/Tiny-Basalt");
-    expect(ids(true)).not.toContain("a/Tiny-Basalt");
   });
 
   it("pills describe what is on and each × removes only its own filter", () => {
@@ -122,12 +110,20 @@ describe("filters, search and sort", () => {
     expect(best.indexOf("Gemma-4-12B")).toBe(1);
   });
 
-  it("saves the filters and the sort order per device", () => {
+  it("saves the filters, the sort order, the tab, the fit box and the list width per device", () => {
     const v = useModelsView.getState();
     v.setFilters({ ...DEFAULT_FILTERS, size: "s8" });
     const saved = JSON.parse(localStorage.getItem("onyx.models.view") ?? "{}").state;
     expect(saved.filters.size).toBe("s8");
     expect(saved.widths).toBeUndefined();
+    v.setTab("others");
+    v.setFitOnly(false);
+    v.setSplit(9999);
+    const after = JSON.parse(localStorage.getItem("onyx.models.view") ?? "{}").state;
+    expect([after.tab, after.fitOnly, after.split]).toEqual(["others", false, 640]);
+    v.setTab("recommended");
+    v.setFitOnly(true);
+    v.setSplit(420);
     v.setSort({ col: "downloads", dir: -1 });
     expect(JSON.parse(localStorage.getItem("onyx.models.view") ?? "{}").state.sort).toEqual({ col: "downloads", dir: -1 });
     useModelsView.getState().setSort(null);
@@ -149,8 +145,10 @@ describe("filters, search and sort", () => {
       split: "740",
       sort: { col: "colour", dir: 2 },
     });
-    expect(bad.filters).toEqual({ ...DEFAULT_FILTERS, source: "community" });
+    expect(bad.filters).toEqual(DEFAULT_FILTERS);
     expect(bad.sort).toBeNull();
+    expect([bad.tab, bad.fitOnly, bad.split]).toEqual(["recommended", true, 420]);
+    expect(sanitizeView({ tab: "others", fitOnly: false, split: 100 })).toMatchObject({ tab: "others", fitOnly: false, split: 320 });
     expect(sanitizeView(null).filters).toEqual(DEFAULT_FILTERS);
     expect(sanitizeView({ filters: { caps: ["pictures", "nope", "pictures"] } }).filters.caps).toEqual(["pictures"]);
     // the screen still filters with what came back
@@ -178,36 +176,74 @@ describe("investigate: duplicate ids", () => {
   });
 });
 
-describe("0.8.3: one row per model, community versions folded under it", () => {
+describe("0.9.1: tabs and copies made by other people", () => {
   const base = rows({ local: [], status: undefined });
   const official = base.find((x) => x.id === "Qwen4-35B-A3B") as ModelRow;
-  const version = (id: string, family: string | null, extra: Partial<ModelRow> = {}): ModelRow => ({
+  const copy = (id: string, family: string | null, extra: Partial<ModelRow> = {}): ModelRow => ({
     ...official,
     id,
-    name: id,
+    name: id.split("/")[1],
+    maker: id.split("/")[0],
     source: "community",
     local: null,
     state: "new",
-    catalog: { ...(official.catalog as NonNullable<ModelRow["catalog"]>), id, family },
+    catalog: { ...(official.catalog as NonNullable<ModelRow["catalog"]>), id, repo: id, family },
     ...extra,
   });
 
-  it("folds versions under their model, keeps the list order and leaves other models alone", () => {
-    const other = base.find((x) => x.id === "Gemma-4-12B") as ModelRow;
-    const a = version("a/Abl", "Qwen4-35B-A3B");
-    const b = version("b/Heretic", "qwen4-35b-a3b");
-    const out = groupFamilies([a, other, official, b]);
-    expect(out.map((r) => r.id)).toEqual(["Qwen4-35B-A3B", "Gemma-4-12B"]);
-    expect(out[0].versions?.map((r) => r.id)).toEqual(["a/Abl", "b/Heretic"]);
+  it("Recommended holds Onyx's picks, Downloaded what is on this PC, Made by others the community uploads, one row each", () => {
+    const a = copy("johnlockejrr/Qwen4-35B-A3B-abliterated-Basalt", "Qwen4-35B-A3B");
+    const b = copy("other/Qwen4-35B-A3B-NVFP4", "qwen4-35b-a3b", { state: "downloaded", local: { id: "z", file: "z.basalt", path: "z", size: 1, catalogId: "other/Qwen4-35B-A3B-NVFP4" } });
+    const all = [...rows(), a, b];
+    const ids = (t: Parameters<typeof inTab>[1]) => all.filter((r) => inTab(r, t)).map((r) => r.id);
+    expect(ids("recommended")).toContain("Qwen4-35B-A3B");
+    expect(ids("recommended")).not.toContain(a.id);
+    expect(ids("downloaded")).toEqual(["Qwen4-35B-A3B", b.id]);
+    expect(ids("others")).toEqual([a.id, b.id]);
+    expect(copiesOf(all, "Qwen4-35B-A3B").map((r) => r.id)).toEqual([a.id, b.id]);
   });
 
-  it("versions of a model that isn't shown fold under the first of them; a downloaded version stays its own row", () => {
-    const a = version("a/X", "someone/mystery-7b");
-    const b = version("b/Y", "someone/mystery-7b");
-    const mine = version("c/Z", "someone/mystery-7b", { state: "downloaded", local: { id: "z", file: "z.basalt", path: "z", size: 1, catalogId: "c/Z" } });
-    const lone = version("d/Lone", null);
-    const out = groupFamilies([a, mine, b, lone]);
-    expect(out.map((r) => r.id)).toEqual(["a/X", "c/Z", "d/Lone"]);
-    expect(out[0].versions?.map((r) => r.id)).toEqual(["b/Y"]);
+  it("says whose copy each upload is in one line", () => {
+    expect(copyLine(copy("johnlockejrr/Qwen4-35B-A3B-abliterated-Basalt", "Qwen4-35B-A3B"), referenceCatalog)).toBe("Uncensored copy of Qwen4 by johnlockejrr");
+    expect(copyLine(copy("ann/Qwen4-NVFP4", "qwen4-35b-a3b"), referenceCatalog)).toBe("Copy of Qwen4 by ann");
+    expect(copyLine(copy("bo/Mystery-7B-Basalt", "someone/mystery-7b"), referenceCatalog)).toBe("Copy of mystery-7b by bo");
+    expect(copyLine(copy("cy/Lone-Basalt", null), referenceCatalog)).toBe("Uploaded by cy");
+  });
+});
+
+describe("0.9.1: a verdict for every row, from the hardware alone", () => {
+  const budget = budgetOf(referenceHardwareReport);
+
+  it("estimates every row at once from the file sizes and this PC's card and RAM, and the app's answer replaces it", () => {
+    const r = buildRows({ catalog: referenceCatalog, local: [qwenFile], downloads: [], fits: {}, sources: allOn, status: undefined, budget });
+    expect(r.every((x) => x.fit !== null)).toBe(true);
+    expect(r.find((x) => x.id === "ERNIE-5.5-Flash")?.fit).toBe("wont-run");
+    expect(r.find((x) => x.id === "Qwen4-35B-A3B")?.fit).toBe("ram-help");
+    const measured = buildRows({ catalog: referenceCatalog, local: [qwenFile], downloads: [], fits: { "Qwen4-35B-A3B": { ...referenceFits["Qwen4-35B-A3B"], badge: "fits-gpu" } }, sources: allOn, status: undefined, budget });
+    expect(measured.find((x) => x.id === "Qwen4-35B-A3B")?.fit).toBe("fits-gpu");
+  });
+
+  it("the same PC gets the same budget whatever is free this minute", () => {
+    const busy = { ...referenceHardwareReport, ram: { ...referenceHardwareReport.ram, availableBytes: 1 }, gpus: referenceHardwareReport.gpus.map((g) => ({ ...g, usedMib: 15_000 })) };
+    expect(budgetOf(busy)).toEqual(budget);
+  });
+
+  it("'Only models this PC can run' drops rows that are too big and rows not judged yet; the running model stays", () => {
+    const r = rows({ fits: { ...referenceFits, "Gemma-4-12B": undefined } });
+    const kept = r.filter(runsHere).map((x) => x.id);
+    expect(kept).toContain("Qwen4-35B-A3B");
+    expect(kept).not.toContain("ERNIE-5.5-Flash");
+    expect(kept).not.toContain("Gemma-4-12B");
+    const tooBigButRunning = { ...(r.find((x) => x.id === "Qwen4-35B-A3B") as ModelRow), fit: "wont-run" as const };
+    expect(runsHere(tooBigButRunning)).toBe(true);
+  });
+
+  it("names the four verdicts plainly, SSD when the rest is read from the drive", () => {
+    expect(verdictOf("fits-gpu")).toBe("gpu");
+    expect(VERDICT_WORDS[verdictOf("ram-help") as Verdict]).toBe("Graphics card + RAM");
+    expect(VERDICT_WORDS[verdictOf("ram-help", true) as Verdict]).toBe("Graphics card + SSD");
+    expect(VERDICT_WORDS[verdictOf("wont-run") as Verdict]).toBe("Too big for this PC");
+    expect(verdictOf(null)).toBeNull();
+    expect(hardwareLine(referenceHardwareReport)).toBe("RTX 5080 16 GB · 31 GB RAM");
   });
 });

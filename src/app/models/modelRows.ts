@@ -1,6 +1,8 @@
 // Pure helpers for the Models screen: turn the catalog, local files and downloads into rows, then filter and sort them.
 import type { Ability, CatalogModel, DownloadItem, Fit, FitBadge, LocalModel, ModelSource, ModelUpdate, ServerStatus, Sources, Upload } from "../../lib/api";
 import { idMatches, shortId } from "../../lib/catalogIds";
+import { estimateFit, estimatePacks } from "./fit";
+import type { Budget } from "./fit";
 
 export type RowState = "loaded" | "downloaded" | "downloading" | "paused" | "failed" | "new";
 
@@ -12,7 +14,7 @@ export interface ModelRow {
   source: ModelSource;
   abilities: Ability[];
   bytes: number;
-  /** Null while the fit is still being worked out. */
+  /** Null only when nothing is known yet (no hardware report and no answer from the app). */
   fit: FitBadge | null;
   fitEstimate: boolean;
   fitWhy: string;
@@ -35,58 +37,68 @@ export interface ModelRow {
   updated: string | null;
   /** 0.8: uploads holding exactly the same files, the shown one first (empty when there is only one). */
   uploads: Upload[];
-  /** 0.8.3: other versions of this model (community changes and repackagings), folded under it in the list. */
-  versions?: ModelRow[];
+  /** 0.9.1: the part that doesn't fit on the card is read from the SSD ("Graphics card + SSD"). */
+  fitSsd: boolean;
 }
 
-const onThisPc = (r: ModelRow) => r.local !== null || r.state === "downloading" || r.state === "paused";
+/** On this PC, or on its way (downloading or paused). */
+export const onThisPc = (r: ModelRow) => r.local !== null || r.state === "downloading" || r.state === "paused";
 
-/** The family a row belongs to: a community version's model, else the row itself. */
-function familyKey(r: ModelRow): string {
-  return r.source === "community" && r.catalog?.family ? r.catalog.family.toLowerCase() : r.id.toLowerCase();
+/** 0.9.1: the three tabs of the list. */
+export type ModelTab = "recommended" | "downloaded" | "others";
+
+export const TAB_LABELS: Record<ModelTab, string> = {
+  recommended: "Recommended",
+  downloaded: "Downloaded",
+  others: "Made by others",
+};
+
+/** Recommended: Onyx's picks and Basalt's own models. Downloaded: on this PC, any source. Made by others: community uploads. */
+export function inTab(r: ModelRow, tab: ModelTab): boolean {
+  if (tab === "downloaded") return onThisPc(r);
+  if (tab === "others") return r.source === "community";
+  return r.source === "onyx-pick" || r.source === "basalt-official";
 }
 
-/**
- * 0.8.3: one row per model. Community versions of a model fold under it (or, when the model itself isn't shown,
- * under the first version in the list's order). Rows on this PC, or downloading, always stay rows of their own.
- */
-export function groupFamilies(rows: ModelRow[]): ModelRow[] {
-  const heads = new Map<string, ModelRow>();
-  const keyOf = new Map<ModelRow, string>();
-  for (const r of rows) {
-    const k = familyKey(r);
-    keyOf.set(r, k);
-    if (r.id.toLowerCase() === k && !heads.has(k)) heads.set(k, r);
-  }
-  const out: ModelRow[] = [];
-  const versions = new Map<ModelRow, ModelRow[]>();
-  for (const r of rows) {
-    const k = keyOf.get(r) ?? r.id;
-    if (onThisPc(r)) {
-      out.push(r);
-      continue;
-    }
-    let head = heads.get(k);
-    if (!head) {
-      heads.set(k, r);
-      head = r;
-    }
-    if (head === r) {
-      out.push(r);
-      continue;
-    }
-    if (!out.includes(head) && onThisPc(head) === false && rows.indexOf(head) > rows.indexOf(r)) {
-      // The head comes later in the list's order: it is placed where its first version would have been.
-      out.push(head);
-    }
-    const v = versions.get(head) ?? [];
-    v.push(r);
-    versions.set(head, v);
-  }
-  const seen = new Set<ModelRow>();
-  return out
-    .filter((r) => (seen.has(r) ? false : (seen.add(r), true)))
-    .map((r) => (versions.has(r) ? { ...r, versions: versions.get(r) } : r));
+/** The model a community copy was made from (its list id or original repository, lower case), or null. */
+export function copyOf(r: ModelRow): string | null {
+  return r.source === "community" && r.catalog?.family ? r.catalog.family.toLowerCase() : null;
+}
+
+/** The copies other people made of the model `id`. */
+export function copiesOf(rows: ModelRow[], id: string): ModelRow[] {
+  const key = id.toLowerCase();
+  return rows.filter((r) => r.id.toLowerCase() !== key && copyOf(r) === key);
+}
+
+/** What kind of copy an upload is, from words in its name ("Uncensored copy"), else just "Copy". */
+function copyKind(r: ModelRow): string {
+  const t = `${r.name} ${r.catalog?.repo ?? r.id}`.toLowerCase();
+  if (/abliterat|uncensor|heretic/.test(t)) return "Uncensored copy";
+  if (/distill/.test(t)) return "Distilled copy";
+  if (/fine-?tun/.test(t)) return "Fine-tuned copy";
+  return "Copy";
+}
+
+/** The model's short name for a copy line: "Qwen4" from "Qwen4 (35B)", or the repository's name. */
+function baseName(catalog: CatalogModel[], family: string): string {
+  const m = catalog.find((c) => c.id.toLowerCase() === family);
+  const name = m ? m.name : (family.split("/").pop() ?? family);
+  return name.replace(/\s*\([^)]*\)\s*$/, "") || name;
+}
+
+/** One line saying whose copy a community upload is: "Uncensored copy of Qwen4 by johnlockejrr". */
+export function copyLine(r: ModelRow, catalog: CatalogModel[]): string {
+  const by = r.maker ? ` by ${r.maker}` : "";
+  const family = copyOf(r);
+  if (!family) return `Uploaded${by || " by someone else"}`;
+  return `${copyKind(r)} of ${baseName(catalog, family)}${by}`;
+}
+
+/** Whether the "Only models this PC can run" box keeps the row: its verdict must be known and not too big. */
+export function runsHere(r: ModelRow): boolean {
+  if (r.state === "loaded") return true;
+  return r.fit !== null && r.fit !== "wont-run";
 }
 
 /** The id the download manager gives to a model update (it is kept apart from the copy already on this PC). */
@@ -127,12 +139,6 @@ export function chipAbilities(...lists: (Ability[] | undefined)[]): Ability[] {
   return (Object.keys(ABILITY_LABELS) as Ability[]).filter((a) => a !== "text" && all.has(a));
 }
 
-export const FIT_LABELS: Record<FitBadge, string> = {
-  "fits-gpu": "Fits on GPU",
-  "ram-help": "Runs with RAM help",
-  "wont-run": "Won't run",
-};
-
 const SOURCE_TO_SWITCH: Record<ModelSource, keyof Sources> = {
   "onyx-pick": "onyxPicks",
   "basalt-official": "basaltOfficial",
@@ -166,10 +172,12 @@ export interface BuildInput {
   bestId?: string | null;
   /** P37: models with a newer version on Hugging Face. */
   updates?: ModelUpdate[];
+  /** 0.9.1: this PC's hardware budget, for an immediate size estimate before the app's own answer arrives. */
+  budget?: Budget | null;
 }
 
 /** One row per catalog model from a source that is switched on, plus downloaded files the catalog does not know. */
-export function buildRows({ catalog, local, downloads: all, fits, sources, status, bestId = null, updates = [] }: BuildInput): ModelRow[] {
+export function buildRows({ catalog, local, downloads: all, fits, sources, status, bestId = null, updates = [], budget = null }: BuildInput): ModelRow[] {
   // A newer version downloading beside the old one is not the model itself being downloaded: the row keeps its
   // "on this PC" state and the update has its own progress.
   const downloads = all.filter((d) => !d.id.startsWith("update:"));
@@ -184,6 +192,8 @@ export function buildRows({ catalog, local, downloads: all, fits, sources, statu
     const download = downloads.find((d) => idMatches(catalog, d.modelId, m.id) && active(d)) ?? downloads.find((d) => idMatches(catalog, d.modelId, m.id) && d.state === "failed") ?? null;
     const pack = m.packs[0];
     const fit = fits[m.id];
+    // Every row has a verdict at once: the app's answer when it has arrived, else the size estimate for this PC.
+    const est = fit ? null : budget ? (file ? estimateFit(file.size, budget) : estimatePacks(m.packs, budget)) : null;
     const state = rowState(download, file, isLoaded(status, m.id, file?.file));
     rows.push({
       id: m.id,
@@ -192,9 +202,10 @@ export function buildRows({ catalog, local, downloads: all, fits, sources, statu
       source: m.source,
       abilities: m.abilities,
       bytes: file?.size ?? pack?.totalSize ?? 0,
-      fit: fit?.badge ?? null,
-      fitEstimate: fit?.estimate ?? false,
+      fit: fit?.badge ?? est?.badge ?? null,
+      fitEstimate: fit ? fit.estimate : est !== null,
       fitWhy: fit?.why ?? "",
+      fitSsd: fit ? fit.fromSsd === true || fit.split?.fromSsd === true : (est?.fromSsd ?? false),
       state,
       percent: download && download.totalSize > 0 ? Math.min(100, Math.floor((download.doneBytes / download.totalSize) * 100)) : null,
       packFile: pack?.file ?? null,
@@ -211,6 +222,7 @@ export function buildRows({ catalog, local, downloads: all, fits, sources, statu
   }
   for (const l of local) {
     if (usedLocal.has(l.id)) continue;
+    const est = budget ? estimateFit(l.size, budget) : null;
     rows.push({
       id: l.id,
       name: l.name || l.file.replace(/\.basalt$/i, ""),
@@ -218,9 +230,10 @@ export function buildRows({ catalog, local, downloads: all, fits, sources, statu
       source: "added-by-me",
       abilities: ["text"],
       bytes: l.size,
-      fit: null,
-      fitEstimate: false,
+      fit: est?.badge ?? null,
+      fitEstimate: est !== null,
       fitWhy: "",
+      fitSsd: est?.fromSsd ?? false,
       state: isLoaded(status, l.id, l.file) ? "loaded" : "downloaded",
       percent: null,
       packFile: null,

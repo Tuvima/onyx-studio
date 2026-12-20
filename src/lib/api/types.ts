@@ -273,6 +273,8 @@ export interface Fit {
   largestContext: Record<string, ContextLimit>;
   /** Memory split for the chosen settings; missing for estimates. */
   split?: MemorySplit | null;
+  /** 0.9.1: the part that doesn't fit on the card is read from the SSD ("Graphics card + SSD"). */
+  fromSsd?: boolean;
 }
 
 export type Goal = "chat" | "code" | "pictures" | "video" | "long-documents";

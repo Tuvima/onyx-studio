@@ -5,7 +5,7 @@ use crate::catalog::{Ability, CatalogModel, Pack, Source};
 use crate::download::LocalModel;
 use crate::error::{OnyxError, Result};
 use crate::hardware::HardwareReport;
-use crate::plan::{estimate_fit_with, fit_from_plan, run_plan_fitting, Fit, FitBadge};
+use crate::plan::{estimate_fit_with, fit_from_plan, run_plan_fitting_with, Fit, FitBadge};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -44,31 +44,116 @@ pub struct Recommendation {
     pub reason: String,
 }
 
-/// The graphics memory (bytes) and the RAM available (bytes) of the best card, and its short name.
-fn machine(hw: &HardwareReport) -> (u64, u64, String) {
-    let gpu = hw.gpus.iter().max_by_key(|g| g.vram_mib);
-    let vram = gpu.map(|g| g.vram_mib * MIB).unwrap_or(0);
-    let name = gpu
-        .map(|g| g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", ""))
-        .unwrap_or_else(|| "graphics card".into());
-    (vram, hw.ram.available_bytes, name)
-}
-
-/// Graphics memory to estimate with: the card less what other programs hold right now (the desktop with several
-/// screens, browsers and overlays held 3.6 GB on one 16 GB PC, enough to stop a 14 GB model fitting). At most 4 GiB
-/// is taken off, so a model that is already loaded doesn't make every other one look too big.
-fn estimate_vram(hw: &HardwareReport) -> u64 {
-    let gpu = hw.gpus.iter().max_by_key(|g| g.vram_mib);
-    gpu.map(|g| g.vram_mib.saturating_sub(g.used_mib.min(4096)) * MIB)
-        .unwrap_or(0)
-}
-
-/// Whether the models drive (the fastest one the report found) can be read from directly.
-fn has_fast_drive(hw: &HardwareReport) -> bool {
-    use crate::hardware::DriveSpeed;
-    hw.drives
+/// The short name of the largest graphics card ("RTX 5080").
+fn card_name(hw: &HardwareReport) -> String {
+    hw.gpus
         .iter()
-        .any(|d| matches!(d.speed, DriveSpeed::Fastest | DriveSpeed::Fast))
+        .max_by_key(|g| g.vram_mib)
+        .map(|g| g.name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", ""))
+        .unwrap_or_else(|| "graphics card".into())
+}
+
+/// Graphics memory the desktop is assumed to keep on Windows (screens, the compositor, a browser), in MiB.
+pub const DESKTOP_ALLOWANCE_WINDOWS_MIB: u64 = 1536;
+/// The same on Linux and macOS, where the desktop usually holds less.
+pub const DESKTOP_ALLOWANCE_OTHER_MIB: u64 = 768;
+/// RAM left to the operating system and everyday programs on Windows.
+pub const OS_RAM_ALLOWANCE_WINDOWS: u64 = 4 << 30;
+/// The same on Linux and macOS.
+pub const OS_RAM_ALLOWANCE_OTHER: u64 = 3 << 30;
+
+/// 0.9.1: what this PC has for models, judged from its hardware alone (the graphics card's and the RAM's total
+/// sizes less fixed allowances, and whether the models drive is an SSD). Never from what is free this minute, so a
+/// model's verdict doesn't change while another model runs or a browser is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    /// Graphics memory for a model on the largest card (bytes).
+    pub vram: u64,
+    /// RAM a model may use (bytes).
+    pub ram: u64,
+    /// The models drive is an SSD, so experts can be read from it.
+    pub ssd: bool,
+}
+
+fn desktop_allowance_mib(hw: &HardwareReport) -> u64 {
+    if hw.os.family == crate::hardware::OsFamily::Windows {
+        DESKTOP_ALLOWANCE_WINDOWS_MIB
+    } else {
+        DESKTOP_ALLOWANCE_OTHER_MIB
+    }
+}
+
+impl Budget {
+    /// The budget of this PC. `models_dir` is where models are kept: its drive decides `ssd` (any fast drive when
+    /// it is not known or not found in the report).
+    pub fn of(hw: &HardwareReport, models_dir: Option<&Path>) -> Budget {
+        let card = hw.gpus.iter().map(|g| g.vram_mib).max().unwrap_or(0);
+        let vram = card.saturating_sub(desktop_allowance_mib(hw)) * MIB;
+        let os = if hw.os.family == crate::hardware::OsFamily::Windows {
+            OS_RAM_ALLOWANCE_WINDOWS
+        } else {
+            OS_RAM_ALLOWANCE_OTHER
+        };
+        Budget {
+            vram,
+            ram: hw.ram.total_bytes.saturating_sub(os),
+            ssd: models_drive_is_fast(hw, models_dir),
+        }
+    }
+}
+
+/// Whether the drive holding `models_dir` (the longest matching mount) is an SSD; with no folder, or one on a drive
+/// the report doesn't list, whether any drive is.
+fn models_drive_is_fast(hw: &HardwareReport, models_dir: Option<&Path>) -> bool {
+    use crate::hardware::DriveSpeed;
+    let fast = |s: DriveSpeed| matches!(s, DriveSpeed::Fastest | DriveSpeed::Fast);
+    let dir = models_dir.map(|d| d.to_string_lossy().to_lowercase().replace('\\', "/"));
+    let on = dir.as_deref().and_then(|d| {
+        hw.drives
+            .iter()
+            .filter(|drive| {
+                let m = drive.mount.to_lowercase().replace('\\', "/");
+                !m.is_empty() && d.starts_with(&m)
+            })
+            .max_by_key(|drive| drive.mount.len())
+    });
+    match on {
+        Some(d) => fast(d.speed),
+        None => hw.drives.iter().any(|d| fast(d.speed)),
+    }
+}
+
+/// Basalt's `--plan-reclaim-mib` for this PC: on each card, count as free everything beyond the desktop allowance
+/// (a running model, other programs), so Basalt's plan judges the card's size and not what is free right now.
+/// Empty when nothing needs reclaiming.
+pub fn plan_reclaim_args(hw: &HardwareReport) -> Vec<String> {
+    let allowance = desktop_allowance_mib(hw);
+    let parts: Vec<String> = hw
+        .gpus
+        .iter()
+        .filter(|g| g.used_mib > allowance)
+        .map(|g| format!("{}:{}", g.index, g.used_mib - allowance))
+        .collect();
+    if parts.is_empty() {
+        Vec::new()
+    } else {
+        vec!["--plan-reclaim-mib".into(), parts.join(",")]
+    }
+}
+
+/// A Basalt plan judged for this PC's hardware: Basalt's verdict (made with [`plan_reclaim_args`]) and, when part
+/// of the model lives off the card, whether that part is read from the SSD because it is more than the RAM budget
+/// holds. The note about other programs is left out: it describes this minute, not the PC.
+pub fn fit_for_hardware(plan: &crate::plan::Plan, budget: Budget) -> Fit {
+    let mut fit = fit_from_plan(&crate::plan::Plan {
+        others_on_card: 0,
+        ..plan.clone()
+    });
+    if fit.badge == FitBadge::RamHelp && !fit.from_ssd {
+        let off_card = plan.split.as_ref().map(|s| s.ram_model).unwrap_or(0);
+        fit.from_ssd = budget.ssd && off_card as f64 > 0.8 * budget.ram as f64;
+    }
+    fit
 }
 
 /// The best pack of a model for this PC: the largest one that fits the card, else the smallest that runs with RAM help.
@@ -111,26 +196,65 @@ fn tier_for(vram_bytes: u64, catalog: &[CatalogModel]) -> Option<u32> {
         .copied()
 }
 
-/// How well a model runs on this PC. Downloaded models are checked by Basalt itself (`--gpu-plan`);
-/// others, or when Basalt can't answer, are estimated from the file size.
+/// Basalt's measured answers for downloaded models, so a model is planned once per file, settings and PC
+/// (a plan takes seconds, and the list asks for every model).
+static MEASURED: std::sync::LazyLock<FitCache> = std::sync::LazyLock::new(FitCache::default);
+
+/// How well a model runs on this PC, judged from its hardware only ([`Budget`]). Downloaded models are checked by
+/// Basalt itself (`--gpu-plan` with [`plan_reclaim_args`]); others, or when Basalt can't answer, are estimated from
+/// the file size.
 pub async fn get_fit(
     model: &CatalogModel,
     local: Option<&LocalModel>,
     hardware: &HardwareReport,
     basalt: Option<(&Path, &[(String, String)])>,
     simple: &SimpleSettings,
+    models_dir: Option<&Path>,
 ) -> Result<Fit> {
+    let budget = Budget::of(hardware, models_dir);
     if let (Some(local), Some((dir, env))) = (local, basalt) {
         let ctx = requested_context(simple, model.max_context).min(131_072);
-        if let Ok(plan) = run_plan_fitting(dir, &local.path, kv_for(simple), ctx, "0", None, env).await
+        let kv = kv_for(simple);
+        let key = format!(
+            "{}|{}|{budget:?}|{kv}|{ctx}",
+            local.path.display(),
+            local.size
+        );
+        if let Some(f) = MEASURED.get(&key) {
+            return Ok(f);
+        }
+        if let Some(fit) =
+            measure_downloaded(dir, &local.path, kv, ctx, hardware, models_dir, env).await
         {
-            return Ok(fit_from_plan(&plan));
+            MEASURED.put(key, fit.clone());
+            return Ok(fit);
         }
     }
-    let (_, ram, _) = machine(hardware);
-    let vram = estimate_vram(hardware);
-    let mmap_ok = has_fast_drive(hardware);
-    if let Some((_, fit)) = best_pack(model, vram, ram, mmap_ok) {
+    estimate_for(model, budget)
+}
+
+/// Basalt's plan for a downloaded file, judged for this PC's hardware ([`plan_reclaim_args`], [`fit_for_hardware`]).
+/// None when Basalt can't answer.
+#[allow(clippy::too_many_arguments)]
+pub async fn measure_downloaded(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    hardware: &HardwareReport,
+    models_dir: Option<&Path>,
+    env: &[(String, String)],
+) -> Option<Fit> {
+    let extra = plan_reclaim_args(hardware);
+    let plan = run_plan_fitting_with(basalt_dir, model_path, kv, ctx, "0", None, &extra, env)
+        .await
+        .ok()?;
+    Some(fit_for_hardware(&plan, Budget::of(hardware, models_dir)))
+}
+
+/// The size estimate of a model's best version for this budget.
+fn estimate_for(model: &CatalogModel, budget: Budget) -> Result<Fit> {
+    if let Some((_, fit)) = best_pack(model, budget.vram, budget.ram, budget.ssd) {
         return Ok(fit);
     }
     let smallest = model
@@ -142,7 +266,7 @@ pub async fn get_fit(
                 "There's no download for this model yet, so we can't tell how it would run.".into(),
             )
         })?;
-    Ok(estimate_fit_with(smallest.total_size, vram, ram, mmap_ok))
+    Ok(estimate_fit_with(smallest.total_size, budget.vram, budget.ram, budget.ssd))
 }
 
 /// Suggests models for the user's goals, best first.
@@ -151,9 +275,9 @@ pub fn recommend(
     hw: &HardwareReport,
     catalog: &[CatalogModel],
 ) -> Vec<Recommendation> {
-    let (card, ram, gpu_name) = machine(hw);
-    let vram = estimate_vram(hw);
-    let mmap_ok = has_fast_drive(hw);
+    let gpu_name = card_name(hw);
+    let card = hw.gpus.iter().map(|g| g.vram_mib).max().unwrap_or(0) * MIB;
+    let Budget { vram, ram, ssd: mmap_ok } = Budget::of(hw, None);
     let needed: Vec<Ability> = goals.iter().map(|g| g.ability()).collect();
     let tier = tier_for(card, catalog);
 
@@ -264,10 +388,9 @@ pub async fn pack_fits(
     planner: &dyn PackPlanner,
     cache: &FitCache,
     settings_key: &str,
+    models_dir: Option<&Path>,
 ) -> Vec<PackFit> {
-    let (_, ram, _) = machine(hardware);
-    let vram = estimate_vram(hardware);
-    let mmap_ok = has_fast_drive(hardware);
+    let Budget { vram, ram, ssd: mmap_ok } = Budget::of(hardware, models_dir);
     let best = best_pack(model, vram, ram, mmap_ok).map(|(p, _)| p.file);
     let mut rows = Vec::new();
     for p in &model.packs {
@@ -284,9 +407,10 @@ pub async fn pack_fits(
                     Fit {
                         badge: FitBadge::WontRun,
                         estimate: true,
-                        why: "Too big for this PC: this version is far larger than your graphics card and RAM together, even with the drive helping.".into(),
+                        why: "Too big for this PC: this size is far larger than your graphics card and RAM together, even with the drive helping.".into(),
                         largest_context: Default::default(),
                         split: None,
+                        from_ssd: false,
                     }
                 } else {
                     match planner.measure(p).await {
@@ -430,17 +554,22 @@ mod tests {
             recs[0].reason,
             "Does everything you ticked and runs well on your RTX 5080 with help from your RAM."
         );
-        // A model that fits the card entirely comes right after the pick.
+        // Far too big: dropped.
+        assert!(recs.iter().all(|r| r.model_id != "ERNIE-5.5-Flash"));
+        // 0.9.1: the 14.4 GB Gemma is judged against the 16 GB card less the desktop's allowance, the same however
+        // much other programs hold this minute.
+        let g = recs.iter().find(|r| r.model_id == "Gemma-4-12B").unwrap();
+        assert_eq!(g.fit.badge, FitBadge::RamHelp);
+        hw.gpus[0].used_mib = 3_700;
+        let busy = recommend(&[Goal::Chat], &hw, &catalog());
+        assert_eq!(busy, recs);
+        // A version that clearly fits the card says so, and comes right after the pick.
+        let mut cat = catalog();
+        cat.iter_mut().find(|m| m.id == "Gemma-4-12B").unwrap().packs = vec![pack("g.basalt", 9 * GIB, "Q4")];
+        let recs = recommend(&[Goal::Chat], &hw, &cat);
         assert_eq!(recs[1].model_id, "Gemma-4-12B");
         assert_eq!(recs[1].fit.badge, FitBadge::FitsGpu);
         assert!(recs[1].reason.contains("fits entirely"));
-        // Far too big: dropped.
-        assert!(recs.iter().all(|r| r.model_id != "ERNIE-5.5-Flash"));
-        // The real PC: 3.6 GB held by the desktop and apps, and the 14.4 GB Gemma no longer "fits entirely".
-        hw.gpus[0].used_mib = 3_700;
-        let busy = recommend(&[Goal::Chat], &hw, &catalog());
-        let g = busy.iter().find(|r| r.model_id == "Gemma-4-12B");
-        assert!(g.is_none_or(|g| g.fit.badge != FitBadge::FitsGpu), "{g:?}");
     }
 
     #[test]
@@ -493,15 +622,14 @@ mod tests {
     async fn get_fit_estimates_when_not_downloaded() {
         let cat = catalog();
         let q = cat.iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
-        let fit = get_fit(q, None, &reference_hw(), None, &SimpleSettings::default())
+        let fit = get_fit(q, None, &reference_hw(), None, &SimpleSettings::default(), None)
             .await
             .unwrap();
         assert_eq!((fit.badge, fit.estimate), (FitBadge::RamHelp, true));
-        let g = cat.iter().find(|m| m.id == "Gemma-4-12B").unwrap();
-        let mut quiet = reference_hw();
-        quiet.gpus[0].used_mib = 0;
+        let mut g = cat.iter().find(|m| m.id == "Gemma-4-12B").unwrap().clone();
+        g.packs = vec![pack("g.basalt", 9 * GIB, "Q4")];
         assert_eq!(
-            get_fit(g, None, &quiet, None, &SimpleSettings::default())
+            get_fit(&g, None, &reference_hw(), None, &SimpleSettings::default(), None)
                 .await
                 .unwrap()
                 .badge,
@@ -509,7 +637,7 @@ mod tests {
         );
         let e = cat.iter().find(|m| m.id == "ERNIE-5.5-Flash").unwrap();
         assert_eq!(
-            get_fit(e, None, &reference_hw(), None, &SimpleSettings::default())
+            get_fit(e, None, &reference_hw(), None, &SimpleSettings::default(), None)
                 .await
                 .unwrap()
                 .badge,
@@ -521,7 +649,8 @@ mod tests {
             None,
             &reference_hw(),
             None,
-            &SimpleSettings::default()
+            &SimpleSettings::default(),
+            None
         )
         .await
         .is_err());
@@ -547,6 +676,118 @@ mod tests {
         assert_eq!(p.file, "a.basalt");
     }
 
+    /// The same PC at three moments: a quiet desktop, a running 10 GB model with a browser open, and almost no RAM
+    /// free. Only free memory differs.
+    fn same_pc_three_moments() -> Vec<HardwareReport> {
+        let quiet = {
+            let mut h = reference_hw();
+            h.gpus[0].used_mib = 400;
+            h.ram.available_bytes = 27 * GIB;
+            h
+        };
+        let busy = {
+            let mut h = reference_hw();
+            h.gpus[0].used_mib = 12_900;
+            h.ram.available_bytes = 3 * GIB;
+            h
+        };
+        let full = {
+            let mut h = reference_hw();
+            h.gpus[0].used_mib = 16_000;
+            h.ram.available_bytes = 0;
+            h
+        };
+        vec![quiet, busy, full]
+    }
+
+    #[tokio::test]
+    async fn the_verdict_depends_on_the_hardware_not_on_free_memory() {
+        let cat = catalog();
+        for m in cat.iter().filter(|m| !m.packs.is_empty()) {
+            let mut answers = Vec::new();
+            for hw in same_pc_three_moments() {
+                answers.push(
+                    get_fit(m, None, &hw, None, &SimpleSettings::default(), None)
+                        .await
+                        .unwrap(),
+                );
+                assert_eq!(Budget::of(&hw, None), Budget::of(&reference_hw(), None));
+            }
+            assert!(answers.windows(2).all(|w| w[0] == w[1]), "{}: {answers:?}", m.id);
+        }
+        let moments = same_pc_three_moments();
+        assert_eq!(recommend(&[], &moments[0], &cat), recommend(&[], &moments[1], &cat));
+        assert_eq!(recommend(&[], &moments[1], &cat), recommend(&[], &moments[2], &cat));
+        let m = cat.iter().find(|m| m.id == "Qwen4-35B-A3B").unwrap();
+        let p = FakePlanner(Default::default());
+        let a = pack_fits(m, &moments[0], &p, &FitCache::default(), "k", None).await;
+        let b = pack_fits(m, &moments[1], &p, &FitCache::default(), "k", None).await;
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn the_budget_is_the_card_and_ram_less_fixed_allowances() {
+        let hw = reference_hw();
+        let b = Budget::of(&hw, None);
+        assert_eq!(b.vram, (16_303 - DESKTOP_ALLOWANCE_WINDOWS_MIB) * MIB);
+        assert_eq!(b.ram, 31 * GIB - OS_RAM_ALLOWANCE_WINDOWS);
+        assert!(b.ssd);
+        let mut linux = hw.clone();
+        linux.os.family = OsFamily::Linux;
+        assert_eq!(Budget::of(&linux, None).vram, (16_303 - DESKTOP_ALLOWANCE_OTHER_MIB) * MIB);
+        // The models drive decides whether experts can be read from disk.
+        let mut two = hw.clone();
+        two.drives.push(DriveInfo {
+            mount: "D:\\".into(),
+            label: "Old".into(),
+            kind: DriveKind::Hdd,
+            total_bytes: 4000 * GIB,
+            free_bytes: 3000 * GIB,
+            speed: DriveSpeed::Slow,
+        });
+        assert!(!Budget::of(&two, Some(Path::new("D:\\models"))).ssd);
+        assert!(Budget::of(&two, Some(Path::new("e:\\LocalAI\\models"))).ssd);
+        assert!(Budget::of(&two, Some(Path::new("/elsewhere"))).ssd);
+    }
+
+    #[test]
+    fn basalt_is_told_to_count_everything_past_the_desktop_as_free() {
+        let mut hw = reference_hw();
+        hw.gpus[0].used_mib = 12_000;
+        assert_eq!(plan_reclaim_args(&hw), vec!["--plan-reclaim-mib".to_string(), format!("0:{}", 12_000 - DESKTOP_ALLOWANCE_WINDOWS_MIB)]);
+        hw.gpus[0].used_mib = 900;
+        assert!(plan_reclaim_args(&hw).is_empty());
+    }
+
+    #[test]
+    fn a_measured_plan_is_judged_for_the_hardware_without_the_other_programs_note() {
+        use crate::plan::{MemorySplit, Plan, Verdict};
+        let budget = Budget::of(&reference_hw(), None);
+        let plan = |verdict, ram_model: u64, mmap| Plan {
+            verdict,
+            why: String::new(),
+            kv: "int8".into(),
+            context: 131_072,
+            largest_context: Default::default(),
+            host_total: 0,
+            host_available: 0,
+            warning: String::new(),
+            others_on_card: 8 * GIB,
+            split: Some(MemorySplit::new(14 * GIB, ram_model, GIB, 0)),
+            mmap_experts: mmap,
+            arch: String::new(),
+        };
+        let f = fit_for_hardware(&plan(Verdict::No, 0, false), budget);
+        assert_eq!(f.badge, FitBadge::WontRun);
+        assert!(!f.why.contains("Other programs"), "{}", f.why);
+        let ram = fit_for_hardware(&plan(Verdict::Ram, 18 * GIB, false), budget);
+        assert_eq!((ram.badge, ram.from_ssd), (FitBadge::RamHelp, false));
+        let big = fit_for_hardware(&plan(Verdict::Ram, 60 * GIB, false), budget);
+        assert_eq!((big.badge, big.from_ssd), (FitBadge::RamHelp, true));
+        let mapped = fit_for_hardware(&plan(Verdict::Ram, 5 * GIB, true), budget);
+        assert!(mapped.from_ssd);
+    }
+
     struct FakePlanner(std::sync::atomic::AtomicUsize);
     #[async_trait::async_trait]
     impl PackPlanner for FakePlanner {
@@ -558,6 +799,7 @@ mod tests {
                 why: "measured".into(),
                 largest_context: Default::default(),
                 split: None,
+                from_ssd: false,
             })
         }
     }
@@ -575,7 +817,7 @@ mod tests {
         ];
         let planner = FakePlanner(Default::default());
         let cache = FitCache::default();
-        let rows = pack_fits(&m, &reference_hw(), &planner, &cache, "k").await;
+        let rows = pack_fits(&m, &reference_hw(), &planner, &cache, "k", None).await;
         let badges: Vec<_> = rows.iter().map(|r| r.fit.badge).collect();
         assert_eq!(
             badges,
@@ -590,14 +832,14 @@ mod tests {
             rows[0].recommended,
             "the largest version that fits the card is recommended"
         );
-        let again = pack_fits(&m, &reference_hw(), &planner, &cache, "k").await;
+        let again = pack_fits(&m, &reference_hw(), &planner, &cache, "k", None).await;
         assert_eq!(rows, again);
         assert_eq!(
             planner.0.load(std::sync::atomic::Ordering::SeqCst),
             2,
             "cached: planned once each, and the huge one is never planned"
         );
-        pack_fits(&m, &reference_hw(), &planner, &cache, "other settings").await;
+        pack_fits(&m, &reference_hw(), &planner, &cache, "other settings", None).await;
         assert_eq!(planner.0.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert!(rows[2].fit.why.starts_with("Too big for this PC"));
         assert!(obviously_too_big(510 * GIB, 16 * GIB, 31 * GIB));
@@ -616,6 +858,7 @@ mod tests {
                 why: "measured: experts stream from the SSD".into(),
                 largest_context: Default::default(),
                 split: None,
+                from_ssd: false,
             })
         }
         fn state_key(&self, _pack: &Pack) -> String {
@@ -632,7 +875,7 @@ mod tests {
         m.packs = vec![pack("deepseek-iq1.basalt", 260 * GIB, "IQ1_M")];
         assert!(obviously_too_big(260 * GIB, 16 * GIB, 31 * GIB));
         let planner = LocalPlanner(Default::default());
-        let rows = pack_fits(&m, &reference_hw(), &planner, &FitCache::default(), "k").await;
+        let rows = pack_fits(&m, &reference_hw(), &planner, &FitCache::default(), "k", None).await;
         assert_eq!(planner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(rows[0].fit.badge, FitBadge::RamHelp, "Basalt's answer wins over the size rule");
         assert!(!rows[0].fit.estimate);

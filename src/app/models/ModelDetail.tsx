@@ -2,21 +2,68 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ExternalLink, MoreHorizontal, Pause } from "lucide-react";
 import { getHfDetails, getPackFits, isMobile } from "../../lib/api";
-import type { DownloadItem, FitBadge, ModelUpdate, PackFit } from "../../lib/api";
+import type { DownloadItem, ModelUpdate, PackFit } from "../../lib/api";
 import { Button, Menu, Progress, SafeMarkdown, cx, downloadDetails, formatBytes, useLinkPrompt } from "../../components";
 import { ABILITY_LABELS, SOURCE_LABELS, chipAbilities } from "./modelRows";
 import type { ModelRow } from "./modelRows";
-import { Monogram, agoText } from "./ModelsList";
+import { Monogram, RunningNow, agoText } from "./ModelsList";
+import { VERDICT_TONE, VERDICT_WORDS, verdictOf, verdictOfFit } from "./fit";
+import type { Verdict } from "./fit";
 import { COMMUNITY_LABEL } from "./HfSearch";
 
 const HF = "https://huggingface.co";
 
-/** One plain sentence per fit, with a dot (colour plus words, never colour alone). */
-export const FIT_LINE: Record<FitBadge, { colour: string; words: string }> = {
-  "fits-gpu": { colour: "bg-ok", words: "Fits on your graphics card" },
-  "ram-help": { colour: "bg-ember-300", words: "Uses your graphics card and RAM" },
-  "wont-run": { colour: "bg-error", words: "Too big for this PC" },
+/** One plain sentence per verdict, beside its words on the model page. */
+export const VERDICT_SENTENCE: Record<Verdict, string> = {
+  gpu: "Runs on this PC using its graphics card",
+  ram: "Runs on this PC using its graphics card and RAM",
+  ssd: "Runs on this PC using its graphics card, reading part of the model from the SSD",
+  "too-big": "Needs more memory than this PC has",
 };
+
+/**
+ * Plain words for each size of a model instead of format codes: the largest is "Best quality", the smallest
+ * "Smallest" (or "Smaller" when there are two), the ones between "High quality" and "Balanced".
+ */
+export function sizeWords(packs: { file: string; totalSize: number }[]): Record<string, string> {
+  const order = [...packs].sort((a, b) => b.totalSize - a.totalSize);
+  const n = order.length;
+  const middle = ["High quality", "Balanced"];
+  const out: Record<string, string> = {};
+  order.forEach((p, i) => {
+    out[p.file] = i === 0 ? "Best quality" : i === n - 1 ? (n === 2 ? "Smaller" : "Smallest") : n === 3 ? "Balanced" : (middle[i - 1] ?? `Smaller (${i})`);
+  });
+  return out;
+}
+
+/** "Best quality · 34.4 GB". */
+export function sizeLabel(words: Record<string, string>, p: { file: string; totalSize: number }): string {
+  return `${words[p.file] ?? "Size"} · ${formatBytes(p.totalSize)}`;
+}
+
+/** How long to wait before the one automatic retry of the Hugging Face details. */
+export const HF_RETRY_MS = 3000;
+
+/** Hugging Face failures that another try can't fix (a removed copy, or one that needs a sign-in). */
+const HF_FINAL = new Set(["hf-removed", "hf-sign-in"]);
+
+/** The code of a failed call (the API's `code`), or null. */
+function errorCode(e: unknown): string | null {
+  return e && typeof e === "object" && typeof (e as { code?: unknown }).code === "string" ? (e as { code: string }).code : null;
+}
+
+/** Whether to retry the Hugging Face details once more: once, and never for a removed copy or a needed sign-in. */
+export function retryHfDetails(failures: number, e: unknown): boolean {
+  return failures < 1 && !HF_FINAL.has(errorCode(e) ?? "");
+}
+
+/** The sentence for a failed Hugging Face details call: the app's own words for its codes, else a general one. */
+export function hfTroubleText(e: unknown): { text: string; canRetry: boolean } {
+  const code = errorCode(e);
+  const msg = e && typeof e === "object" && typeof (e as { message?: unknown }).message === "string" ? (e as { message: string }).message : "";
+  if (code && code.startsWith("hf-") && msg) return { text: msg, canRetry: !HF_FINAL.has(code) };
+  return { text: "The model card didn't load.", canRetry: true };
+}
 
 /** "48,213" for counts: the full number, nothing hidden. */
 function count(n: number | null | undefined): string {
@@ -35,8 +82,8 @@ export function parametersOf(row: ModelRow): string | null {
   return m ? `${m[1]}B parameters` : null;
 }
 
-/** The version box's drop-down: the recommended file first and preselected, each with its size. */
-export function VersionPicker({ packs, fits, value, onChange }: { packs: { file: string; quant: string; totalSize: number }[]; fits: PackFit[] | undefined; value: string; onChange: (file: string) => void }) {
+/** The Size box's drop-down: plain words and the size, the recommended one first chosen and tagged. Format codes stay out. */
+export function SizePicker({ packs, fits, value, onChange }: { packs: { file: string; quant: string; totalSize: number }[]; fits: PackFit[] | undefined; value: string; onChange: (file: string) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -52,12 +99,12 @@ export function VersionPicker({ packs, fits, value, onChange }: { packs: { file:
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+  const words = sizeWords(packs);
   const cur = packs.find((p) => p.file === value) ?? packs[0];
   const rec = (file: string) => fits?.find((x) => x.file === file)?.recommended === true;
   const line = (p: { quant: string; totalSize: number; file: string }) => (
     <>
-      <span className="rounded-[5px] border border-stone-700 px-1.5 text-[11px] text-text-secondary">{p.quant}</span>
-      <span className="min-w-0 flex-1 truncate">{formatBytes(p.totalSize)}</span>
+      <span className="min-w-0 flex-1 truncate">{sizeLabel(words, p)}</span>
       {rec(p.file) ? <span className="rounded-[5px] bg-stone-800 px-[7px] text-[11px] text-stone-200">Recommended</span> : null}
     </>
   );
@@ -68,7 +115,7 @@ export function VersionPicker({ packs, fits, value, onChange }: { packs: { file:
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`Version: ${cur.quant}, ${formatBytes(cur.totalSize)}${rec(cur.file) ? ", recommended" : ""}`}
+        aria-label={`Size: ${sizeLabel(words, cur)}${rec(cur.file) ? ", recommended" : ""}`}
         disabled={packs.length < 2}
         onClick={() => setOpen(!open)}
         className="flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-[9px] border border-stone-700 bg-stone-950 px-3 text-left text-xs text-stone-50 disabled:cursor-default"
@@ -77,8 +124,8 @@ export function VersionPicker({ packs, fits, value, onChange }: { packs: { file:
         {packs.length > 1 ? <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-text-secondary" /> : null}
       </button>
       {open ? (
-        <ul role="listbox" aria-label="Version" className="absolute left-0 right-0 top-full z-20 m-0 mt-1 flex list-none flex-col gap-0.5 rounded-xl border border-stone-700 bg-stone-900 p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
-          {packs.map((p) => (
+        <ul role="listbox" aria-label="Size" className="absolute left-0 right-0 top-full z-20 m-0 mt-1 flex list-none flex-col gap-0.5 rounded-xl border border-stone-700 bg-stone-900 p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
+          {[...packs].sort((a, b) => b.totalSize - a.totalSize).map((p) => (
             <li
               key={p.file}
               role="option"
@@ -110,7 +157,7 @@ export interface DetailProps {
   row: ModelRow;
   /** Where downloads go (shown on a host). */
   folder?: string;
-  /** The pack (file name) chosen in the version select. */
+  /** The pack (file name) chosen in the Size box. */
   packFile: string | null;
   onPack: (file: string) => void;
   busy: boolean;
@@ -122,13 +169,13 @@ export interface DetailProps {
   onOpenFolder: () => void;
   /** Present below 900 px, where the detail is its own view. */
   onBack?: () => void;
-  /** P37: the download of this model's newer version, when one is running. */
+  /** P37: the download of this model's update, when one is running. */
   updateDownload?: DownloadItem | null;
   onUpdate?: () => void;
-  /** 0.8.3: community versions of this model (changed or repackaged by other people). */
-  versions?: ModelRow[];
-  /** Takes the person to this model in the list with its versions open. */
-  onShowVersions?: () => void;
+  /** 0.9.1: how many copies of this model other people made. */
+  copies?: number;
+  /** Opens "Made by others" showing only those copies. */
+  onShowCopies?: () => void;
 }
 
 /**
@@ -141,23 +188,23 @@ export function denseNote(r: ModelRow): string | null {
   return "This model has to fit on your graphics card. Your computer's RAM can't help it run, as it can for models like Qwen4, because it uses all of itself for every word.";
 }
 
-/** P37: "A new version of this model is out · Update", and what the update is doing. */
+/** P37: "An update for this model is out · Update", and what the update is doing. */
 export function UpdateNotice({ name, update, download, busy, onUpdate }: { name: string; update: ModelUpdate; download: DownloadItem | null | undefined; busy: boolean; onUpdate?: () => void }) {
   const downloading = update.status === "downloading" && download && download.state !== "done";
   const percent = download && download.totalSize > 0 ? Math.min(100, Math.floor((download.doneBytes / download.totalSize) * 100)) : null;
   return (
-    <section aria-label="A new version is out" className="flex flex-col gap-2 rounded-xl border border-ember-500 bg-stone-900 p-4">
-      <h3 className="m-0 text-base font-semibold text-stone-50">A new version of this model is out</h3>
+    <section aria-label="An update is out" className="flex flex-col gap-2 rounded-xl border border-ember-500 bg-stone-900 p-4">
+      <h3 className="m-0 text-base font-semibold text-stone-50">An update for this model is out</h3>
       <p className="m-0 text-[13px] text-text-secondary">
-        The version on Hugging Face has changed since you downloaded {name}. Updating downloads the new one beside your current copy. Your current copy keeps working, and it is only replaced once the new one is checked and has started once.
+        The files on Hugging Face have changed since you downloaded {name}. Updating downloads the new files beside your current copy. Your current copy keeps working, and it is only replaced once the new one is checked and has started once.
       </p>
       {downloading ? (
         <div className="flex flex-col gap-1.5">
-          <Progress value={percent} label={`Downloading the new version of ${name}`} />
+          <Progress value={percent} label={`Downloading the update for ${name}`} />
           <span className="text-[13px] text-stone-200">{downloadDetails(download)}</span>
         </div>
       ) : update.status === "testing" ? (
-        <span role="status" className="text-[13px] text-stone-200">The new version is downloaded and checked. Making sure it starts…</span>
+        <span role="status" className="text-[13px] text-stone-200">The update is downloaded and checked. Making sure it starts…</span>
       ) : update.status === "downloading" ? (
         <span role="status" className="text-[13px] text-stone-200">Finishing the update…</span>
       ) : (
@@ -175,24 +222,29 @@ export function UpdateNotice({ name, update, download, busy, onUpdate }: { name:
 }
 
 
-/** The right-hand pane: the model, one Version box with the action, its details, then the model card as written. */
-export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate, versions = [], onShowVersions }: DetailProps) {
-  const [why, setWhy] = useState(false);
+/** The right-hand pane: the model, one Size box with the action, its details, then the model card as written. */
+export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload, onPause, onCancel, onStartChat, onDelete, onOpenFolder, onBack, updateDownload, onUpdate, copies = 0, onShowCopies }: DetailProps) {
+  const [details, setDetails] = useState(false);
   const { openLink, dialog: linkDialog } = useLinkPrompt();
   const repo = r.catalog?.repo ?? "";
-  // Neither query holds up the page: the version list and the facts fill in when they arrive.
+  // Neither query holds up the page: the sizes' fits and the facts fill in when they arrive.
   const packFits = useQuery({ queryKey: ["pack-fits", r.id], queryFn: () => getPackFits(r.id), enabled: !!r.catalog, staleTime: 60_000 });
-  const hf = useQuery({ queryKey: ["hf-details", repo], queryFn: () => getHfDetails(repo), enabled: repo !== "", staleTime: 60 * 60_000, retry: false });
+  // One automatic retry after a short wait when Hugging Face is busy or unreachable; then the reason and Try again.
+  const hf = useQuery({ queryKey: ["hf-details", repo], queryFn: () => getHfDetails(repo), enabled: repo !== "", staleTime: 60 * 60_000, retry: retryHfDetails, retryDelay: HF_RETRY_MS });
   const info = hf.data?.info ?? null;
   const packs = r.catalog?.packs ?? [];
   const pack = packs.find((p) => p.file === packFile) ?? packs[0];
   const packFit = packFits.data?.find((f) => f.file === pack?.file)?.fit;
-  const fit = packFit ?? (r.fit ? { badge: r.fit, why: r.fitWhy } : null);
+  // The chosen size's own answer when it has come, else the row's (which every row has as soon as it is shown).
+  const verdict = packFit ? verdictOfFit(packFit) : verdictOf(r.fit, r.fitSsd);
+  const why = packFit?.why ?? r.fitWhy;
+  const words = sizeWords(packs);
   const params = parameterText(info?.parameters)?.replace(" parameters", "") ?? parametersOf(r)?.replace(" parameters", "") ?? null;
   const chips = chipAbilities(r.abilities, info?.abilities);
   const downloading = r.state === "downloading" || r.state === "paused";
   const dl = r.download;
-  const downloads = info?.downloads ?? r.downloads;
+  // When Hugging Face trouble stops the details, its numbers are simply left out.
+  const downloads = info?.downloads ?? (hf.isError ? null : r.downloads);
   const updatedAt = info?.lastModified ?? r.updated;
   // A community file with no published checksum can't be verified, so it isn't offered.
   const noChecksum = r.source === "community" && !!pack && pack.parts.some((f) => !f.sha256);
@@ -233,22 +285,20 @@ export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload
 
       <section aria-label="Download" className="flex flex-col gap-3 rounded-xl border border-stone-700 bg-stone-900 p-3.5">
         <div className="flex items-center gap-2">
-          <h3 className="m-0 text-sm font-semibold text-stone-50">Version</h3>
+          <h3 className="m-0 text-sm font-semibold text-stone-50">Size</h3>
           <span className="flex-1" />
           {folder && !isMobile() ? <span className="min-w-0 truncate text-xs text-text-secondary">to {folder}</span> : null}
         </div>
 
         {r.catalog && packs.length > 0 && !r.local && !downloading ? (
-          <VersionPicker packs={packs} fits={packFits.data} value={pack?.file ?? ""} onChange={onPack} />
+          <SizePicker packs={packs} fits={packFits.data} value={pack?.file ?? ""} onChange={onPack} />
         ) : r.local ? (
           <div className="flex min-h-10 items-center gap-2.5 rounded-[9px] border border-stone-700 bg-stone-950 px-3 text-xs text-stone-50">
-            {installed ? <span className="rounded-[5px] border border-stone-700 px-1.5 text-[11px] text-text-secondary">{installed.quant}</span> : null}
-            <span className="min-w-0 flex-1 truncate">{r.name} · {formatBytes(r.local.size)}</span>
+            <span className="min-w-0 flex-1 truncate">{installed ? sizeLabel(words, { file: installed.file, totalSize: r.local.size }) : `${r.name} · ${formatBytes(r.local.size)}`}</span>
           </div>
         ) : pack ? (
           <div className="flex min-h-10 items-center gap-2.5 rounded-[9px] border border-stone-700 bg-stone-950 px-3 text-xs text-stone-50">
-            <span className="rounded-[5px] border border-stone-700 px-1.5 text-[11px] text-text-secondary">{pack.quant}</span>
-            <span>{formatBytes(pack.totalSize)}</span>
+            <span>{sizeLabel(words, pack)}</span>
           </div>
         ) : null}
 
@@ -266,20 +316,30 @@ export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload
           </div>
         ) : null}
 
-        {fit ? (
+        {r.state === "loaded" || verdict ? (
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-stone-850 px-[9px] py-[3px] text-xs text-stone-50">
-                <span aria-hidden="true" className={cx("size-[7px] rounded-full", FIT_LINE[fit.badge].colour)} />
-                {FIT_LINE[fit.badge].words}
-              </span>
-              {fit.why ? (
-                <button type="button" aria-expanded={why} onClick={() => setWhy(!why)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-text-secondary hover:text-stone-50">
-                  {why ? "Hide details" : "Show details"}
+              {r.state === "loaded" ? (
+                <RunningNow />
+              ) : verdict ? (
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-stone-850 px-[9px] py-[3px] text-xs text-stone-50">
+                  <span aria-hidden="true" className={cx("size-[7px] rounded-full", VERDICT_TONE[verdict].dot)} />
+                  {VERDICT_WORDS[verdict]}
+                </span>
+              ) : null}
+              {verdict ? <span className="text-xs text-text-secondary">{VERDICT_SENTENCE[verdict]}</span> : null}
+              {why || pack || installed ? (
+                <button type="button" aria-expanded={details} onClick={() => setDetails(!details)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-text-secondary hover:text-stone-50">
+                  {details ? "Hide details" : "Show details"}
                 </button>
               ) : null}
             </div>
-            {why && fit.why ? <p className="m-0 text-xs text-text-secondary">{fit.why}</p> : null}
+            {details ? (
+              <div className="flex flex-col gap-1 text-xs text-text-secondary">
+                {why ? <p className="m-0">{why}</p> : null}
+                {(installed ?? pack) ? <p className="m-0">File format: {(installed ?? pack)?.quant} · {(installed ?? pack)?.file}</p> : null}
+              </div>
+            ) : null}
             {denseNote(r) ? <p className="m-0 text-xs text-text-secondary">{denseNote(r)}</p> : null}
           </div>
         ) : (
@@ -370,9 +430,9 @@ export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload
             </>
           ) : null}
         </dl>
-        {versions.length > 0 && onShowVersions ? (
-          <button type="button" onClick={onShowVersions} className="cursor-pointer self-start border-0 bg-transparent p-0 text-xs text-ember-400 hover:text-ember-300">
-            {versions.length} community {versions.length === 1 ? "version" : "versions"} of this model ›
+        {copies > 0 && onShowCopies ? (
+          <button type="button" onClick={onShowCopies} className="cursor-pointer self-start border-0 bg-transparent p-0 text-xs text-ember-400 hover:text-ember-300">
+            {copies} {copies === 1 ? "copy" : "copies"} of this model made by other people ›
           </button>
         ) : null}
       </section>
@@ -381,7 +441,16 @@ export function ModelDetail({ row: r, folder, packFile, onPack, busy, onDownload
         <section aria-label="Model card section" className="flex flex-col gap-2.5">
           <h3 className="m-0 text-sm font-semibold text-stone-50">Model card</h3>
           {hf.isLoading ? <span className="text-[13px] text-text-secondary">Loading the latest from Hugging Face…</span> : null}
-          {hf.isError ? <span className="text-[13px] text-text-secondary">Hugging Face details aren&apos;t available right now (are you offline?). The summary above comes from the model list.</span> : null}
+          {hf.isError ? (
+            <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-850 px-4 py-3.5">
+              <span className="min-w-0 flex-1 basis-60 leading-normal text-stone-200">{hfTroubleText(hf.error).text} The summary above comes from Onyx&apos;s own list.</span>
+              {hfTroubleText(hf.error).canRetry ? (
+                <Button variant="ghost" size="sm" disabled={hf.isFetching} onClick={() => void hf.refetch()}>
+                  Try again
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           {hf.data?.stale ? <span className="text-[13px] text-text-secondary">Showing details saved earlier, because Hugging Face can&apos;t be reached.</span> : null}
           {hf.data?.card ? (
             <div aria-label="Model card" className="overflow-x-auto rounded-xl border border-stone-850 p-4 text-[13px]">

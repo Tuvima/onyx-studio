@@ -721,7 +721,7 @@ pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
         .map(|p| runtime::runtime_env(p))
         .unwrap_or_default();
     let basalt = install.path.as_deref().map(|p| (p, env.as_slice()));
-    Ok(recommend::get_fit(model, local.as_ref(), &hw, basalt, &simple).await?)
+    Ok(recommend::get_fit(model, local.as_ref(), &hw, basalt, &simple, Some(&loc.models)).await?)
 }
 
 #[cfg(not(client_only))]
@@ -2721,6 +2721,8 @@ struct InstalledPlanner {
     local: Vec<LocalModel>,
     kv: &'static str,
     ctx: u64,
+    hw: HardwareReport,
+    models: PathBuf,
 }
 
 #[cfg(not(client_only))]
@@ -2729,11 +2731,7 @@ impl recommend::PackPlanner for InstalledPlanner {
     async fn measure(&self, pack: &onyx_core::catalog::Pack) -> Option<Fit> {
         let (dir, env) = self.basalt.as_ref()?;
         let local = self.local.iter().find(|l| l.file == pack.file)?;
-        let plan =
-            onyx_core::plan::run_plan_fitting(dir, &local.path, self.kv, self.ctx, "0", None, env)
-                .await
-                .ok()?;
-        Some(onyx_core::plan::fit_from_plan(&plan))
+        recommend::measure_downloaded(dir, &local.path, self.kv, self.ctx, &self.hw, Some(&self.models), env).await
     }
     fn state_key(&self, pack: &onyx_core::catalog::Pack) -> String {
         if self.local.iter().any(|l| l.file == pack.file) {
@@ -2768,8 +2766,10 @@ pub async fn get_pack_fits(model_id: String) -> Result<Vec<recommend::PackFit>, 
         local: local_models(&loc).await.unwrap_or_default(),
         kv,
         ctx,
+        hw: hw.clone(),
+        models: loc.models.clone(),
     };
-    Ok(recommend::pack_fits(model, &hw, &planner, &FIT_CACHE, &format!("{kv}|{ctx}")).await)
+    Ok(recommend::pack_fits(model, &hw, &planner, &FIT_CACHE, &format!("{kv}|{ctx}"), Some(&loc.models)).await)
 }
 
 #[cfg(not(client_only))]

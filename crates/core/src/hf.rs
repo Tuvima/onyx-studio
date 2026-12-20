@@ -6,7 +6,7 @@
 //! none the screen shows the catalog text instead.
 
 use crate::catalog::{abilities_from_hf, parse_hf_link, Ability, HF_BASE};
-use crate::error::{OnyxError, Result};
+use crate::error::{HfTrouble, OnyxError, Result};
 use crate::secrets::{hf_token, SecretStore};
 use crate::store::{load_json, save_json};
 use serde::{Deserialize, Serialize};
@@ -191,6 +191,17 @@ pub fn parse_search_results(json: &[u8]) -> Result<Vec<HfSearchHit>> {
         .collect())
 }
 
+/// What an HTTP status from Hugging Face means for the details screen: None for success.
+pub fn trouble_for_status(status: u16) -> Option<HfTrouble> {
+    match status {
+        200..=299 => None,
+        404 | 410 => Some(HfTrouble::Removed),
+        401 | 403 => Some(HfTrouble::SignIn),
+        // 429 (too many requests), 5xx and anything else unexpected: Hugging Face's side, worth another try.
+        _ => Some(HfTrouble::Busy),
+    }
+}
+
 /// Removes the YAML block (`---` … `---`) at the top of a model card and cuts very long cards.
 pub fn strip_front_matter(readme: &str) -> String {
     let text = readme.trim_start_matches('\u{feff}');
@@ -286,19 +297,29 @@ impl HfService {
                 let _ = save_json(&path, &Some(fresh.clone()));
                 Ok(fresh)
             }
+            // A removed repository or one that needs a sign-in says so, rather than showing an old copy.
             Err(e) => match cached {
-                Some(mut old) => {
+                Some(mut old) if !matches!(e, OnyxError::Hf(t) if !t.passing()) => {
                     old.stale = true;
                     Ok(old)
                 }
-                None => Err(e),
+                _ => Err(e),
             },
         }
     }
 
     async fn fetch(&self, repo: &str) -> Result<HfDetails> {
         let info_url = format!("{}/api/models/{repo}", self.base);
-        let info = parse_model_info(repo, &self.get(&info_url).await?.bytes().await?)?;
+        let mut req = self.client.get(&info_url);
+        if let Some(t) = hf_token(self.secrets.as_ref()) {
+            req = req.bearer_auth(t);
+        }
+        let answer = req.send().await.map_err(|_| OnyxError::Hf(HfTrouble::Offline))?;
+        if let Some(t) = trouble_for_status(answer.status().as_u16()) {
+            return Err(OnyxError::Hf(t));
+        }
+        let body = answer.bytes().await.map_err(|_| OnyxError::Hf(HfTrouble::Offline))?;
+        let info = parse_model_info(repo, &body)?;
         // The card is nice to have; a repository without one still shows its facts.
         let card_url = format!("{}/{repo}/raw/main/README.md", self.base);
         let card = match self.get(&card_url).await {
@@ -450,6 +471,64 @@ mod tests {
         let got = offline.details(repo).await.unwrap();
         assert!(got.stale);
         assert_eq!(got.card.as_deref(), Some("# old"));
+    }
+
+    #[test]
+    fn statuses_say_why_the_details_did_not_load() {
+        assert_eq!(trouble_for_status(200), None);
+        assert_eq!(trouble_for_status(404), Some(HfTrouble::Removed));
+        assert_eq!(trouble_for_status(401), Some(HfTrouble::SignIn));
+        assert_eq!(trouble_for_status(403), Some(HfTrouble::SignIn));
+        assert_eq!(trouble_for_status(429), Some(HfTrouble::Busy));
+        assert_eq!(trouble_for_status(503), Some(HfTrouble::Busy));
+        assert!(HfTrouble::Busy.passing() && HfTrouble::Offline.passing());
+        assert!(!HfTrouble::Removed.passing() && !HfTrouble::SignIn.passing());
+    }
+
+    async fn status_server(repo: &str, status: u16) -> MockServer {
+        let s = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/models/{repo}")))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&s)
+            .await;
+        s
+    }
+
+    #[tokio::test]
+    async fn each_failure_has_its_own_code_and_words() {
+        let repo = "jesdga/Qwen4-35B-A3B-Basalt";
+        let code = |e: OnyxError| crate::error::ApiError::from(e);
+        let dir = tempfile::tempdir().unwrap();
+        let offline = service(dir.path(), "http://127.0.0.1:9").details(repo).await.unwrap_err();
+        let e = code(offline);
+        assert_eq!(e.code, "hf-offline");
+        assert_eq!(e.message, "You're offline, so the model card didn't load.");
+        for (status, want, words) in [
+            (429, "hf-busy", "Hugging Face is busy right now, so the model card didn't load."),
+            (502, "hf-busy", "Hugging Face is busy right now, so the model card didn't load."),
+            (404, "hf-removed", "This copy was removed or renamed on Hugging Face."),
+            (401, "hf-sign-in", "This model needs a Hugging Face sign-in to see its details."),
+            (403, "hf-sign-in", "This model needs a Hugging Face sign-in to see its details."),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mock = status_server(repo, status).await;
+            let e = code(service(dir.path(), &mock.uri()).details(repo).await.unwrap_err());
+            assert_eq!((e.code.as_str(), e.message.as_str()), (want, words), "status {status}");
+        }
+        // A removed repository says so even when an old copy is saved; a busy Hugging Face shows the old copy.
+        let old = HfDetails {
+            info: Some(parse_model_info(repo, INFO.as_bytes()).unwrap()),
+            card: Some("# old".into()),
+            fetched_at: now_secs() - HF_CACHE_SECS - 10,
+            stale: false,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        save_json(&cache_file(dir.path(), repo), &Some(old)).unwrap();
+        let gone = status_server(repo, 404).await;
+        assert!(service(dir.path(), &gone.uri()).details(repo).await.is_err());
+        let busy = status_server(repo, 503).await;
+        assert!(service(dir.path(), &busy.uri()).details(repo).await.unwrap().stale);
     }
 
     #[tokio::test]
