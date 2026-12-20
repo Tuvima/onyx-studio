@@ -311,6 +311,33 @@ fn read_top_programs(n: usize) -> Vec<ProgramMemory> {
     biggest_programs(list, n)
 }
 
+/// The names people know for common programs whose process names are cryptic ("msedge" is Microsoft Edge).
+fn friendly_program_name(process: &str) -> Option<&'static str> {
+    Some(match process {
+        "msedge" | "msedgewebview2" => "Microsoft Edge",
+        "chrome" => "Google Chrome",
+        "firefox" => "Firefox",
+        "brave" => "Brave",
+        "opera" => "Opera",
+        "claude" => "Claude",
+        "discord" => "Discord",
+        "slack" => "Slack",
+        "teams" | "ms-teams" => "Microsoft Teams",
+        "spotify" => "Spotify",
+        "steam" | "steamwebhelper" => "Steam",
+        "code" => "Visual Studio Code",
+        "devenv" => "Visual Studio",
+        "explorer" => "File Explorer",
+        "onedrive" => "OneDrive",
+        "outlook" | "olk" => "Outlook",
+        "vmmem" | "vmmemwsl" => "Windows Subsystem for Linux",
+        "onyx-studio" => "Onyx Studio",
+        "lm studio" | "lmstudio" => "LM Studio",
+        "obs64" => "OBS Studio",
+        _ => return None,
+    })
+}
+
 /// Groups `(process name, bytes)` by program and keeps the `n` largest (see [`top_programs`]).
 pub fn biggest_programs(processes: impl IntoIterator<Item = (String, u64)>, n: usize) -> Vec<ProgramMemory> {
     let mut by_name: std::collections::HashMap<String, (String, u64)> = std::collections::HashMap::new();
@@ -323,6 +350,11 @@ pub fn biggest_programs(processes: impl IntoIterator<Item = (String, u64)>, n: u
         if shown.is_empty() || key == "basalt" || key.starts_with("basalt-") {
             continue;
         }
+        // Helpers of one program (Edge and its WebView2) count together under the name people know.
+        let (key, shown) = match friendly_program_name(&key) {
+            Some(friendly) => (friendly.to_lowercase(), friendly.to_string()),
+            None => (key, shown),
+        };
         by_name.entry(key).or_insert((shown, 0)).1 += bytes;
     }
     let mut all: Vec<(String, u64)> = by_name.into_values().collect();
@@ -338,6 +370,18 @@ pub fn biggest_programs(processes: impl IntoIterator<Item = (String, u64)>, n: u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn common_programs_show_the_names_people_know() {
+        let gib = 1u64 << 30;
+        let list = biggest_programs(
+            vec![("msedge.exe".into(), 2 * gib), ("msedgewebview2.exe".into(), gib), ("SomeTool.exe".into(), gib / 2)],
+            3,
+        );
+        assert_eq!(list[0].name, "Microsoft Edge");
+        assert!((list[0].gb - 3.0).abs() < 0.05, "{list:?}");
+        assert_eq!(list[1].name, "SomeTool");
+    }
+
     use super::*;
 
     #[test]
@@ -445,8 +489,8 @@ mod tests {
         assert_eq!(
             top,
             vec![
-                ProgramMemory { name: "msedge".into(), gb: 4.1 },
-                ProgramMemory { name: "claude".into(), gb: 2.8 },
+                ProgramMemory { name: "Microsoft Edge".into(), gb: 4.1 },
+                ProgramMemory { name: "Claude".into(), gb: 2.8 },
                 ProgramMemory { name: "Discord".into(), gb: 1.2 },
             ]
         );
