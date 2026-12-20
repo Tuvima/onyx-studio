@@ -410,15 +410,14 @@ export function ModelsPage() {
       >
         <header className="flex flex-col gap-2.5 px-3.5 pb-2 pt-3.5">
           <h1 className="sr-only">Models</h1>
-          <div className={cx("flex items-center gap-2 rounded-[9px] border border-stone-700 bg-stone-900 px-2.5", wide ? "h-[34px]" : "h-11")}>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-[9px] border border-stone-700 bg-stone-900 px-2.5", wide ? "h-[34px]" : "h-11")}>
             <Search size={13} aria-hidden="true" className="shrink-0 text-text-secondary" />
             <label htmlFor="model-search" className="sr-only">
               Search models
             </label>
             <input id="model-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search models and Hugging Face" className={cx("min-w-0 flex-1 border-0 bg-transparent text-stone-50 outline-none", wide ? "text-[13px]" : "text-base")} />
           </div>
-          <div className="flex min-w-0 items-center gap-1.5">
-            <div className="min-w-0 flex-1">{tabs}</div>
             {wide ? (
               <FiltersButton filters={filters} onFilters={setFilters} makers={makers} onClear={clearFilters} />
             ) : (
@@ -434,6 +433,7 @@ export function ModelsPage() {
               items={SORT_OPTIONS.map((o) => ({ id: o.id, label: o.label, checked: sortChoice(sort) === o.id, onSelect: () => setSort(sortFromChoice(o.id)) }))}
             />
           </div>
+          {tabs}
           {fitBox}
           {pills.length > 0 || copiesName ? (
             <div aria-label="Active filters" className="flex flex-wrap items-center gap-1.5">
