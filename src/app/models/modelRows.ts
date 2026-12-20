@@ -96,6 +96,12 @@ export function copyLine(r: ModelRow, catalog: CatalogModel[]): string {
 }
 
 /** Whether the "Only models this PC can run" box keeps the row: its verdict must be known and not too big. */
+/** Kept by "Only models this PC can run": models that run here, and every model already on this PC (judged too big or
+ * not, it can still be started or deleted). */
+export function keptByFitFilter(r: ModelRow): boolean {
+  return runsHere(r) || onThisPc(r);
+}
+
 export function runsHere(r: ModelRow): boolean {
   if (r.state === "loaded") return true;
   return r.fit !== null && r.fit !== "wont-run";

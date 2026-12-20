@@ -30,7 +30,7 @@ import {
 } from "../../lib/api";
 import { Button, Dialog, EmptyState, ErrorState, Menu, cx, formatBytes, toShownError, useDownloads } from "../../components";
 import type { ShownError } from "../../components";
-import { TAB_LABELS, buildRows, copiesOf, copyOf, inTab, onThisPc, runsHere, updateDownloadId } from "./modelRows";
+import { TAB_LABELS, buildRows, copiesOf, copyOf, inTab, keptByFitFilter, onThisPc, updateDownloadId } from "./modelRows";
 import type { ModelRow, ModelTab } from "./modelRows";
 import { DEFAULT_FILTERS, SORT_OPTIONS, activePills, makersOf, passesFilters, sortBest, sortBy, sortChoice, sortFromChoice, useModelsView } from "./modelFilters";
 import { budgetOf, hardwareLine } from "./fit";
@@ -143,9 +143,10 @@ export function ModelsPage() {
   const [note, setNote] = useState<string | null>(null);
 
   const mine = onThisPc;
+  // Models already on this PC always show, even when judged too big, so they can still be started or deleted.
   const copiesKey = tab === "others" ? copiesFor?.toLowerCase() ?? null : null;
   const shown = useMemo(() => {
-    const kept = allRows.filter((r) => inTab(r, tab) && (!fitOnly || runsHere(r)) && (copiesKey === null || copyOf(r) === copiesKey) && passesFilters(r, filters, query));
+    const kept = allRows.filter((r) => inTab(r, tab) && (!fitOnly || keptByFitFilter(r)) && (copiesKey === null || copyOf(r) === copiesKey) && passesFilters(r, filters, query));
     return sort ? sortBy(kept, sort) : sortBest(kept);
   }, [allRows, tab, fitOnly, copiesKey, filters, query, sort]);
   const makers = useMemo(() => makersOf(allRows), [allRows]);

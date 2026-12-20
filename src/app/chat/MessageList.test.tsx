@@ -125,7 +125,7 @@ describe("a reply that failed (saved with the chat)", () => {
     renderWithProviders(<MessageList messages={asked} model={local} replyError={ram} onUseLessMemory={() => (less += 1)} onRetrySaved={() => (retried += 1)} />);
     expect(screen.getByRole("heading", { name: "Your PC is low on memory" })).toBeTruthy();
     expect(screen.getByText(/Only 1\.4 GB of memory is free/)).toBeTruthy();
-    expect(screen.getByText("Using the most memory right now")).toBeTruthy();
+    expect(screen.getByText("Using the most memory at the time")).toBeTruthy();
     expect(screen.getByText("msedge")).toBeTruthy();
     expect(screen.getByText("4.1 GB")).toBeTruthy();
     expect(screen.getByText("Discord")).toBeTruthy();

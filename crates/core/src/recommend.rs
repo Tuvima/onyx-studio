@@ -87,7 +87,14 @@ impl Budget {
     /// The budget of this PC. `models_dir` is where models are kept: its drive decides `ssd` (any fast drive when
     /// it is not known or not found in the report).
     pub fn of(hw: &HardwareReport, models_dir: Option<&Path>) -> Budget {
-        let card = hw.gpus.iter().map(|g| g.vram_mib).max().unwrap_or(0);
+        // The card the AI actually starts on (the first supported one), so the list and a real start judge the same.
+        let first = crate::router::router_cards(hw).first().copied().unwrap_or(0) as u32;
+        let card = hw
+            .gpus
+            .iter()
+            .find(|g| g.index == first)
+            .map(|g| g.vram_mib)
+            .unwrap_or_else(|| hw.gpus.iter().map(|g| g.vram_mib).max().unwrap_or(0));
         let vram = card.saturating_sub(desktop_allowance_mib(hw)) * MIB;
         let os = if hw.os.family == crate::hardware::OsFamily::Windows {
             OS_RAM_ALLOWANCE_WINDOWS
@@ -260,7 +267,8 @@ pub async fn measure_downloaded(
     env: &[(String, String)],
 ) -> Option<Fit> {
     let extra = plan_reclaim_args(hardware);
-    let plan = run_plan_fitting_with(basalt_dir, model_path, kv, ctx, "0", None, &extra, env)
+    let card = crate::autoconfig::first_card(hardware);
+    let plan = run_plan_fitting_with(basalt_dir, model_path, kv, ctx, &card, None, &extra, env)
         .await
         .ok()?;
     Some(fit_for_hardware(&plan, Budget::of(hardware, models_dir)))
@@ -433,11 +441,18 @@ pub async fn pack_fits(
                     }
                 } else {
                     match planner.measure(p).await {
-                        Some(f) => f,
+                        Some(f) => {
+                            cache.put(key.clone(), f.clone());
+                            f
+                        }
+                        // A downloaded size Basalt couldn't measure just now (it was busy loading a model, say) gets
+                        // the estimate, but isn't remembered: the next look measures it.
                         None => dense_rule(model, p.total_size, vram, estimate_fit_with(p.total_size, vram, ram, mmap_ok)),
                     }
                 };
-                cache.put(key, f.clone());
+                if !planner.is_local(p) {
+                    cache.put(key, f.clone());
+                }
                 f
             }
         };

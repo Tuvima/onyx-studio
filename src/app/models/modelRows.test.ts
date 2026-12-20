@@ -3,7 +3,7 @@ import { referenceCatalog, referenceFits, referenceHardwareReport } from "../../
 import { VERDICT_WORDS, budgetOf, estimateFit, hardwareLine, verdictOf } from "./fit";
 import type { Verdict } from "./fit";
 import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
-import { buildRows, copiesOf, copyLine, inTab, runsHere } from "./modelRows";
+import { buildRows, copiesOf, copyLine, inTab, runsHere, keptByFitFilter } from "./modelRows";
 import type { ModelRow } from "./modelRows";
 import { DEFAULT_FILTERS, SORT_OPTIONS, activePills, nextSort, passesFilters, removePill, sanitizeView, sortBest, sortBy, sortChoice, sortFromChoice, useModelsView } from "./modelFilters";
 import type { Filters } from "./modelFilters";
@@ -236,6 +236,16 @@ describe("0.9.1: a verdict for every row, from the hardware alone", () => {
     expect(kept).not.toContain("Gemma-4-12B");
     const tooBigButRunning = { ...(r.find((x) => x.id === "Qwen4-35B-A3B") as ModelRow), fit: "wont-run" as const };
     expect(runsHere(tooBigButRunning)).toBe(true);
+  });
+
+  it("keeps a downloaded model under the filter even when it is judged too big, so it can be started or deleted", () => {
+    const r = rows({ fits: referenceFits });
+    const qwen = r.find((x) => x.id === "Qwen4-35B-A3B") as ModelRow;
+    const downloadedTooBig = { ...qwen, state: "downloaded" as const, fit: "wont-run" as const };
+    expect(runsHere(downloadedTooBig)).toBe(false);
+    expect(keptByFitFilter(downloadedTooBig)).toBe(true);
+    const ernie = r.find((x) => x.id === "ERNIE-5.5-Flash") as ModelRow;
+    expect(keptByFitFilter(ernie)).toBe(false);
   });
 
   it("names the four verdicts plainly, SSD when the rest is read from the drive", () => {

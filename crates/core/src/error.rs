@@ -280,7 +280,8 @@ fn is_context_refusal(text: &str) -> bool {
 /// The graphics card's memory ran out: CUDA's "out of memory" and Basalt's refusals about free VRAM.
 fn is_vram_refusal(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
-    (t.contains("out of memory") && !t.contains("ffmpeg"))
+    // Host-RAM failures ("pinned host memory", "host allocation") also say "out of memory": they aren't the card's.
+    (t.contains("out of memory") && !t.contains("ffmpeg") && !t.contains("host") && !t.contains(" ram"))
         || t.contains("cudaerrormemoryallocation")
         || t.contains("the gpu is in use by another program")
         || (t.contains("vram") && (t.contains("floor") || t.contains("free") || t.contains("reserve")))
@@ -418,6 +419,13 @@ pub fn biggest_programs(processes: impl IntoIterator<Item = (String, u64)>, n: u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_memory_failures_are_not_called_graphics_card_failures() {
+        assert!(is_vram_refusal("CUDA error: out of memory"));
+        assert!(!is_vram_refusal("pinned host buffer: out of memory"));
+        assert!(!is_vram_refusal("could not allocate RAM: out of memory"));
+    }
+
     #[test]
     fn common_programs_show_the_names_people_know() {
         let gib = 1u64 << 30;

@@ -24,7 +24,10 @@ export interface Budget {
 export function budgetOf(hw: HardwareReport | null | undefined): Budget | null {
   if (!hw || hw.role === "client") return null;
   const win = hw.os.family === "windows";
-  const card = Math.max(0, ...hw.gpus.map((g) => g.vramMib));
+  // The card the AI starts on: the first supported one (RTX 50-series), as the Rust core's `router_cards` picks it.
+  const wanted = hw.os.arch === "arm64" ? "12.1" : "12.0";
+  const first = hw.gpus.find((g) => g.computeCap === wanted);
+  const card = first ? first.vramMib : Math.max(0, ...hw.gpus.map((g) => g.vramMib));
   return {
     vram: Math.max(0, card - (win ? DESKTOP_ALLOWANCE_MIB.windows : DESKTOP_ALLOWANCE_MIB.other)) * MIB,
     ram: Math.max(0, hw.ram.totalBytes - (win ? OS_RAM_ALLOWANCE.windows : OS_RAM_ALLOWANCE.other)),

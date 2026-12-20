@@ -347,6 +347,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
           <div className="flex max-w-[680px] flex-col gap-2" data-testid="saved-reply-error">
             {isEngineError(replyError.code, replyError.details) || replyError.kind === "ram-low" ? (
               <EngineErrorCard
+                saved
                 message={replyError.message}
                 fix={replyError.fix}
                 code={replyError.code}

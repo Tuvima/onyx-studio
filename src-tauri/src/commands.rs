@@ -701,6 +701,11 @@ async fn hardware_now() -> Result<HardwareReport, ApiError> {
 }
 
 #[cfg(not(client_only))]
+fn ai_is_loading() -> bool {
+    crate::events::AI_LOADING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(client_only))]
 /// How well a model runs on this PC (measured when downloaded, estimated otherwise).
 #[tauri::command]
 pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
@@ -720,7 +725,13 @@ pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
         .as_ref()
         .map(|p| runtime::runtime_env(p))
         .unwrap_or_default();
-    let basalt = install.path.as_deref().map(|p| (p, env.as_slice()));
+    // While a model is loading, the graphics card's use is still climbing, so Basalt's plan would be judged against a
+    // moving reading and remembered for the session: the size estimate answers for now, and the next look measures.
+    let basalt = install
+        .path
+        .as_deref()
+        .filter(|_| !ai_is_loading())
+        .map(|p| (p, env.as_slice()));
     Ok(recommend::get_fit(model, local.as_ref(), &hw, basalt, &simple, Some(&loc.models)).await?)
 }
 
@@ -2755,9 +2766,11 @@ pub async fn get_pack_fits(model_id: String) -> Result<Vec<recommend::PackFit>, 
     let hw = hardware_now().await?;
     let simple = autoconfig::load_settings(&loc.app)?.simple;
     let install = runtime::get_install_status(&loc.basalt);
+    // Not measured while a model is loading (see `get_fit`): the estimate answers and isn't remembered.
     let basalt = install
         .path
         .as_ref()
+        .filter(|_| !ai_is_loading())
         .map(|p| (p.clone(), runtime::runtime_env(p)));
     let ctx = autoconfig::requested_context(&simple, model.max_context).min(131_072);
     let kv = autoconfig::kv_for(&simple);

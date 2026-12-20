@@ -26,15 +26,17 @@ export interface EngineErrorCardProps {
   /** An extra, quiet action (for example "Use less memory"). */
   extraLabel?: string;
   onExtra?: () => void;
+  /** Saved with the chat, not happening now: not announced again, and the program list is "at the time". */
+  saved?: boolean;
 }
 
 /** Your AI refused or stopped an answer: a warning with what happened, what to do, and one Try again button. */
-export function EngineErrorCard({ message, fix, code, engineText, programs, retryLabel = "Try again", onRetry, extraLabel, onExtra }: EngineErrorCardProps) {
+export function EngineErrorCard({ message, fix, code, engineText, programs, retryLabel = "Try again", onRetry, extraLabel, onExtra, saved = false }: EngineErrorCardProps) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const headline = message.replace(/\.$/, "");
   return (
-    <div role="alert" className="flex flex-col gap-2.5 rounded-xl border border-ember-300/25 bg-ember-300/5 px-4 py-3.5" data-testid="engine-error">
+    <div role={saved ? undefined : "alert"} className="flex flex-col gap-2.5 rounded-xl border border-ember-300/25 bg-ember-300/5 px-4 py-3.5" data-testid="engine-error">
       <div className="flex items-center gap-2">
         <TriangleAlert size={16} aria-hidden="true" className="shrink-0 text-ember-300" />
         <h2 className="m-0 text-sm font-semibold text-stone-50">{headline}</h2>
@@ -42,7 +44,7 @@ export function EngineErrorCard({ message, fix, code, engineText, programs, retr
       {fix ? <p className="m-0 leading-relaxed text-stone-200">{fix}</p> : null}
       {programs && programs.length ? (
         <div className="flex flex-col gap-1 text-xs">
-          <span className="text-text-secondary">Using the most memory right now</span>
+          <span className="text-text-secondary">{saved ? "Using the most memory at the time" : "Using the most memory right now"}</span>
           <ul className="m-0 grid max-w-[320px] list-none grid-cols-[1fr_auto] gap-x-6 gap-y-[3px] p-0 text-stone-200" aria-label="Using the most memory right now">
             {programs.map((p) => (
               <li key={p.name} className="contents">
