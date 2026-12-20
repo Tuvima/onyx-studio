@@ -156,6 +156,20 @@ pub fn fit_for_hardware(plan: &crate::plan::Plan, budget: Budget) -> Fit {
     fit
 }
 
+/// A dense model uses all of itself for every word, so Basalt keeps it whole on the graphics card: RAM or the SSD
+/// can't help it. A size estimate that would lean on them says "too big" instead.
+fn dense_rule(model: &CatalogModel, size: u64, vram: u64, fit: Fit) -> Fit {
+    if model.kind != crate::catalog::ModelKind::Dense || fit.badge != FitBadge::RamHelp || (size as f64) <= 0.85 * vram as f64 {
+        return fit;
+    }
+    Fit {
+        badge: FitBadge::WontRun,
+        why: "Too big for this PC: this model has to fit entirely on the graphics card (estimated from the file size).".into(),
+        from_ssd: false,
+        ..fit
+    }
+}
+
 /// The best pack of a model for this PC: the largest one that fits the card, else the smallest that runs with RAM help.
 pub fn best_pack(model: &CatalogModel, vram: u64, ram: u64, mmap_ok: bool) -> Option<(Pack, Fit)> {
     let scored: Vec<(Pack, Fit)> = model
@@ -164,7 +178,7 @@ pub fn best_pack(model: &CatalogModel, vram: u64, ram: u64, mmap_ok: bool) -> Op
         .map(|p| {
             (
                 p.clone(),
-                estimate_fit_with(p.total_size, vram, ram, mmap_ok),
+                dense_rule(model, p.total_size, vram, estimate_fit_with(p.total_size, vram, ram, mmap_ok)),
             )
         })
         .filter(|(_, f)| f.badge != FitBadge::WontRun)
@@ -266,7 +280,12 @@ fn estimate_for(model: &CatalogModel, budget: Budget) -> Result<Fit> {
                 "There's no download for this model yet, so we can't tell how it would run.".into(),
             )
         })?;
-    Ok(estimate_fit_with(smallest.total_size, budget.vram, budget.ram, budget.ssd))
+    Ok(dense_rule(
+        model,
+        smallest.total_size,
+        budget.vram,
+        estimate_fit_with(smallest.total_size, budget.vram, budget.ram, budget.ssd),
+    ))
 }
 
 /// Suggests models for the user's goals, best first.
@@ -415,7 +434,7 @@ pub async fn pack_fits(
                 } else {
                     match planner.measure(p).await {
                         Some(f) => f,
-                        None => estimate_fit_with(p.total_size, vram, ram, mmap_ok),
+                        None => dense_rule(model, p.total_size, vram, estimate_fit_with(p.total_size, vram, ram, mmap_ok)),
                     }
                 };
                 cache.put(key, f.clone());
@@ -556,10 +575,9 @@ mod tests {
         );
         // Far too big: dropped.
         assert!(recs.iter().all(|r| r.model_id != "ERNIE-5.5-Flash"));
-        // 0.9.1: the 14.4 GB Gemma is judged against the 16 GB card less the desktop's allowance, the same however
-        // much other programs hold this minute.
-        let g = recs.iter().find(|r| r.model_id == "Gemma-4-12B").unwrap();
-        assert_eq!(g.fit.badge, FitBadge::RamHelp);
+        // 0.9.1: the 14.4 GB Gemma is dense, so it has to fit the 16 GB card less the desktop's allowance whole: it
+        // doesn't, and RAM can't help it, so it isn't offered. The same however much other programs hold this minute.
+        assert!(recs.iter().all(|r| r.model_id != "Gemma-4-12B"));
         hw.gpus[0].used_mib = 3_700;
         let busy = recommend(&[Goal::Chat], &hw, &catalog());
         assert_eq!(busy, recs);
@@ -674,6 +692,22 @@ mod tests {
         m.packs.remove(1);
         let (p, _) = best_pack(&m, 16_303 * MIB, 13 * GIB, true).unwrap();
         assert_eq!(p.file, "a.basalt");
+    }
+
+    #[test]
+    fn a_dense_model_bigger_than_the_card_is_too_big_not_ram_help() {
+        let mut m = catalog()
+            .into_iter()
+            .find(|m| m.id == "Qwen4-35B-A3B")
+            .unwrap();
+        m.packs = vec![pack("d.basalt", 15_400_000_000, "BF16")];
+        let card = 14_800 * MIB;
+        m.kind = crate::catalog::ModelKind::Moe;
+        assert_eq!(best_pack(&m, card, 27 * GIB, true).unwrap().1.badge, FitBadge::RamHelp);
+        m.kind = crate::catalog::ModelKind::Dense;
+        assert!(best_pack(&m, card, 27 * GIB, true).is_none(), "a dense model can't lean on RAM");
+        m.packs = vec![pack("s.basalt", 8_000_000_000, "Q8")];
+        assert_eq!(best_pack(&m, card, 27 * GIB, true).unwrap().1.badge, FitBadge::FitsGpu);
     }
 
     /// The same PC at three moments: a quiet desktop, a running 10 GB model with a browser open, and almost no RAM

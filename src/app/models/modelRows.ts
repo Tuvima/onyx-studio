@@ -193,7 +193,7 @@ export function buildRows({ catalog, local, downloads: all, fits, sources, statu
     const pack = m.packs[0];
     const fit = fits[m.id];
     // Every row has a verdict at once: the app's answer when it has arrived, else the size estimate for this PC.
-    const est = fit ? null : budget ? (file ? estimateFit(file.size, budget) : estimatePacks(m.packs, budget)) : null;
+    const est = fit ? null : budget ? (file ? estimateFit(file.size, budget, m.kind === "dense") : estimatePacks(m.packs, budget, m.kind === "dense")) : null;
     const state = rowState(download, file, isLoaded(status, m.id, file?.file));
     rows.push({
       id: m.id,

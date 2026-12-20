@@ -38,7 +38,9 @@ export interface Estimate {
 }
 
 /** The size rule: on the card with room to spare, else card and RAM, else card and SSD, else too big. */
-export function estimateFit(bytes: number, b: Budget): Estimate {
+export function estimateFit(bytes: number, b: Budget, dense = false): Estimate {
+  // A dense model has to fit on the card whole: RAM and the SSD can't help it.
+  if (dense) return bytes <= 0.85 * b.vram ? { badge: "fits-gpu", fromSsd: false } : { badge: "wont-run", fromSsd: false };
   const inRam = bytes <= b.vram + 0.8 * b.ram;
   if (bytes <= 0.85 * b.vram) return { badge: "fits-gpu", fromSsd: false };
   if (inRam) return { badge: "ram-help", fromSsd: false };
@@ -47,14 +49,14 @@ export function estimateFit(bytes: number, b: Budget): Estimate {
 }
 
 /** A model's best version for this PC (the largest that fits the card, else the smallest that runs), as the app picks it. */
-export function estimatePacks(packs: Pack[], b: Budget): Estimate | null {
+export function estimatePacks(packs: Pack[], b: Budget, dense = false): Estimate | null {
   if (packs.length === 0) return null;
-  const scored = packs.map((p) => ({ p, e: estimateFit(p.totalSize, b) })).filter((x) => x.e.badge !== "wont-run");
+  const scored = packs.map((p) => ({ p, e: estimateFit(p.totalSize, b, dense) })).filter((x) => x.e.badge !== "wont-run");
   const gpu = scored.filter((x) => x.e.badge === "fits-gpu").sort((x, y) => y.p.totalSize - x.p.totalSize)[0];
   if (gpu) return gpu.e;
   const run = [...scored].sort((x, y) => x.p.totalSize - y.p.totalSize)[0];
   if (run) return run.e;
-  return estimateFit(Math.min(...packs.map((p) => p.totalSize)), b);
+  return estimateFit(Math.min(...packs.map((p) => p.totalSize)), b, dense);
 }
 
 export type Verdict = "gpu" | "ram" | "ssd" | "too-big";

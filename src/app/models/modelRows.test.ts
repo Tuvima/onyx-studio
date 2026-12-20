@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { referenceCatalog, referenceFits, referenceHardwareReport } from "../../lib/api";
-import { VERDICT_WORDS, budgetOf, hardwareLine, verdictOf } from "./fit";
+import { VERDICT_WORDS, budgetOf, estimateFit, hardwareLine, verdictOf } from "./fit";
 import type { Verdict } from "./fit";
 import type { DownloadItem, LocalModel, ServerStatus, Sources } from "../../lib/api";
 import { buildRows, copiesOf, copyLine, inTab, runsHere } from "./modelRows";
@@ -245,5 +245,14 @@ describe("0.9.1: a verdict for every row, from the hardware alone", () => {
     expect(VERDICT_WORDS[verdictOf("wont-run") as Verdict]).toBe("Too big for this PC");
     expect(verdictOf(null)).toBeNull();
     expect(hardwareLine(referenceHardwareReport)).toBe("RTX 5080 16 GB · 31 GB RAM");
+  });
+});
+
+describe("dense models", () => {
+  it("are too big when they don't fit the card, however much RAM there is", () => {
+    const b = { vram: 14.8 * 1024 ** 3, ram: 27 * 1024 ** 3, ssd: true };
+    expect(estimateFit(15.4e9, b).badge).toBe("ram-help");
+    expect(estimateFit(15.4e9, b, true).badge).toBe("wont-run");
+    expect(estimateFit(8e9, b, true).badge).toBe("fits-gpu");
   });
 });
