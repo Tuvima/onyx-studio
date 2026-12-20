@@ -12,6 +12,9 @@ interface Prefs {
   /** Settings > Advanced: read each new reply aloud with the system's voice. Off by default. */
   readAloud: boolean;
   setReadAloud: (on: boolean) => void;
+  /** 0.9.1: pictures in every chat are blurred until shown one at a time (chat header and Settings > General). Off by default. */
+  hidePictures: boolean;
+  setHidePictures: (hide: boolean) => void;
 }
 
 export const usePrefs = create<Prefs>()(
@@ -23,6 +26,8 @@ export const usePrefs = create<Prefs>()(
       setToolsOn: (chatId, on) => set((s) => ({ toolsOn: { ...s.toolsOn, [chatId]: on } })),
       readAloud: false,
       setReadAloud: (readAloud) => set({ readAloud }),
+      hidePictures: false,
+      setHidePictures: (hidePictures) => set({ hidePictures }),
     }),
     { name: "onyx.prefs" },
   ),

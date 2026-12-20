@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams, useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Columns2, Download, MessageCircle, MessageSquareText, MoreHorizontal, Pencil, Search, Trash2 } from "lucide-react";
+import { Columns2, Download, Eye, EyeOff, MessageCircle, MessageSquareText, MoreHorizontal, Pencil, Search, Trash2 } from "lucide-react";
 import { approveHere, forgetApproval, pythonCodeOf } from "../../lib/sandbox/service";
 import { getRouter, answerToolCall, compareMessage, deleteChat, getPendingToolCalls, editMessage, getToolSettings, exportChat, getChat, listInstructions, regenerateMessage, selectBranch, getFfmpegStatus, getInstallStatus, getServerStatus, installFfmpeg, getSettings, saveSettings, getTransportMode, isMobile, listLocalModels, listProviders, listProjects, localModel, makePicture, saveChat, sendMessage, startServer, stopGeneration, stopServer } from "../../lib/api";
 import type { Chat, CompareOutcome, ImageModel, IncomingPart, Instruction, ModelRef, Thinking } from "../../lib/api";
@@ -255,7 +255,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
 
   function send(text: string) {
     const parts: IncomingPart[] = [...(text ? [{ kind: "text" as const, text }] : []), ...attachments];
-    const user = { text, files: attachments.map((a) => ({ name: a.name, kind: a.kind })) };
+    const user = { text, files: attachments.map((a) => ({ name: a.name, kind: a.kind, preview: a.kind === "image" ? `data:${a.mime};base64,${a.data}` : undefined })) };
     setAttachments([]);
     void run(parts, user);
   }
@@ -599,6 +599,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         loading={loadingModel ? { name: loadingModel, percent: server.data?.state === "starting" ? server.data.percent : null } : null}
         onCancelLoad={() => void cancelLoad()}
         centered={centeredNow}
+        dragging={dragging}
         tools={toolsAvailable ? { on: toolsOn, onChange: (on) => setToolsOn(chatId ?? "new", on) } : undefined}
       />
   );
@@ -650,6 +651,7 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         </div>
         <div className="flex items-center gap-2">
           {described.cloud ? <Badge>Paid · leaves this PC</Badge> : null}
+          <PicturesToggle />
           <Menu
             align="right"
             ariaLabel="Chat options"
@@ -782,10 +784,6 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
       ) : null}
       {centeredNow ? null : composer}
 
-      {dragging ? (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-ember-500 bg-stone-950/80 text-lg font-semibold text-stone-50">Drop to attach</div>
-      ) : null}
-
       <Dialog
         open={ffmpegAsk !== null}
         onClose={() => setFfmpegAsk(null)}
@@ -881,5 +879,24 @@ function ChatView({ chatId, projectParam }: { chatId?: string; projectParam: str
         {remove.isError ? <ErrorState message={toShownError(remove.error).message} fixLabel="Try again" onFix={() => remove.mutate()} /> : null}
       </Dialog>
     </div>
+  );
+}
+
+/** 0.9.1: hides or shows pictures in every chat; remembered (the same switch as Settings > General). */
+function PicturesToggle() {
+  const hidden = usePrefs((s) => s.hidePictures);
+  const setHidden = usePrefs((s) => s.setHidePictures);
+  const label = hidden ? "Pictures hidden" : "Pictures shown";
+  return (
+    <button
+      type="button"
+      aria-pressed={hidden}
+      title="Hide or show pictures in every chat (remembered)"
+      onClick={() => setHidden(!hidden)}
+      className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-[7px] rounded-lg border-0 px-2.5 text-xs hover:bg-stone-850 ${hidden ? "bg-stone-850 text-stone-50" : "bg-transparent text-stone-200"}`}
+    >
+      {hidden ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+      <span className="max-[480px]:sr-only">{label}</span>
+    </button>
   );
 }
