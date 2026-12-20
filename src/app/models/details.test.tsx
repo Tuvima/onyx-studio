@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test-utils";
 import { ModelsPage } from "./index";
-import { VersionPicker, parameterText } from "./ModelDetail";
+import { SizePicker, hfTroubleText, parameterText, retryHfDetails, sizeWords } from "./ModelDetail";
 import { ABILITY_HELP, ABILITY_LABELS, chipAbilities } from "./modelRows";
 import type { PackFit } from "../../lib/api";
 import * as api from "../../lib/api";
@@ -37,28 +37,52 @@ describe("tags (P28)", () => {
   });
 });
 
-describe("version picker", () => {
-  it("shows the chosen version with its size and a Recommended tag, and lists the others to pick from", async () => {
+describe("Size box (0.9.1)", () => {
+  it("names sizes in plain words, biggest first, never by format code", () => {
+    expect(sizeWords(packs)).toEqual({ "c.basalt": "Best quality", "b.basalt": "Balanced", "a.basalt": "Smallest" });
+    expect(sizeWords(packs.slice(0, 2))).toEqual({ "b.basalt": "Best quality", "a.basalt": "Smaller" });
+    expect(sizeWords(packs.slice(0, 1))).toEqual({ "a.basalt": "Best quality" });
+  });
+  it("shows the chosen size with a Recommended tag, and lists the others to pick from", async () => {
     const onChange = vi.fn();
-    render(<VersionPicker packs={packs} fits={fits} value="b.basalt" onChange={onChange} />);
-    const trigger = screen.getByRole("button", { name: /^Version: NVFP4, .*recommended/ });
+    render(<SizePicker packs={packs} fits={fits} value="b.basalt" onChange={onChange} />);
+    const trigger = screen.getByRole("button", { name: /^Size: Balanced · 34(\.0)? GB, recommended/ });
     expect(within(trigger).getByText("Recommended")).toBeTruthy();
+    expect(screen.queryByText(/NVFP4|BF16|Q4/)).toBeNull();
     await userEvent.click(trigger);
-    const list = screen.getByRole("listbox", { name: "Version" });
+    const list = screen.getByRole("listbox", { name: "Size" });
     expect(within(list).getAllByRole("option")).toHaveLength(3);
     expect(within(list).getAllByText("Recommended")).toHaveLength(1);
-    expect(within(list).getByRole("option", { name: /NVFP4/ }).getAttribute("aria-selected")).toBe("true");
-    await userEvent.click(within(list).getByRole("option", { name: /Q4/ }));
+    expect(within(list).getByRole("option", { name: /Balanced/ }).getAttribute("aria-selected")).toBe("true");
+    expect(within(list).queryByText(/NVFP4|BF16|Q4/)).toBeNull();
+    await userEvent.click(within(list).getByRole("option", { name: /Smallest/ }));
     expect(onChange).toHaveBeenCalledWith("a.basalt");
     expect(screen.queryByRole("listbox")).toBeNull();
   });
-  it("lists the versions without tags while the fits are still being worked out, and is plain when there is one", async () => {
-    const { rerender } = render(<VersionPicker packs={packs} fits={undefined} value="a.basalt" onChange={() => {}} />);
+  it("lists the sizes without tags while the fits are still being worked out, and is plain when there is one", async () => {
+    const { rerender } = render(<SizePicker packs={packs} fits={undefined} value="a.basalt" onChange={() => {}} />);
     expect(screen.queryByText("Recommended")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: /^Version: Q4/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Size: Smallest/ }));
     expect(screen.getAllByRole("option")).toHaveLength(3);
-    rerender(<VersionPicker packs={packs.slice(0, 1)} fits={undefined} value="a.basalt" onChange={() => {}} />);
-    expect((screen.getByRole("button", { name: /^Version: Q4/ }) as HTMLButtonElement).disabled).toBe(true);
+    rerender(<SizePicker packs={packs.slice(0, 1)} fits={undefined} value="a.basalt" onChange={() => {}} />);
+    expect((screen.getByRole("button", { name: /^Size: Best quality/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("Hugging Face trouble (0.9.1)", () => {
+  const err = (code: string, message: string) => ({ code, message, fix: null });
+  it("retries once on its own, never for a removed copy or one that needs a sign-in", () => {
+    expect(retryHfDetails(0, err("hf-busy", "x"))).toBe(true);
+    expect(retryHfDetails(0, err("hf-offline", "x"))).toBe(true);
+    expect(retryHfDetails(1, err("hf-busy", "x"))).toBe(false);
+    expect(retryHfDetails(0, err("hf-removed", "x"))).toBe(false);
+    expect(retryHfDetails(0, err("hf-sign-in", "x"))).toBe(false);
+  });
+  it("says why, and offers Try again only when it can help", () => {
+    expect(hfTroubleText(err("hf-busy", "Hugging Face is busy right now, so the model card didn't load."))).toEqual({ text: "Hugging Face is busy right now, so the model card didn't load.", canRetry: true });
+    expect(hfTroubleText(err("hf-removed", "This copy was removed or renamed on Hugging Face.")).canRetry).toBe(false);
+    expect(hfTroubleText(err("hf-sign-in", "This model needs a Hugging Face sign-in to see its details.")).canRetry).toBe(false);
+    expect(hfTroubleText(new Error("boom"))).toEqual({ text: "The model card didn't load.", canRetry: true });
   });
 });
 
@@ -124,7 +148,7 @@ describe("Models detail (browser preview API)", () => {
     expect(within(dialog).getByTestId("link-address").textContent).toBe("https://example.com/x");
   });
 
-  it("puts the facts first, then the Version box, Details and the model card as written", async () => {
+  it("puts the facts first, then the Size box, Details and the model card as written", async () => {
     vi.spyOn(api, "getHfDetails").mockResolvedValue({
       info: { downloads: 48213, likes: 321, lastModified: "2026-11-02T10:00:00Z", license: "apache-2.0", parameters: 35_100_000_000, baseModel: "Qwen/Qwen4-35B-A3B", task: "Image-Text-to-Text", abilities: [] },
       fetchedAt: 0,
@@ -146,12 +170,26 @@ describe("Models detail (browser preview API)", () => {
     expect(pos(details)).toBeLessThan(pos(card));
   });
 
-  it("falls back to the catalog text when Hugging Face can't be reached", async () => {
-    vi.spyOn(api, "getHfDetails").mockRejectedValue(new Error("offline"));
+  it("says why Hugging Face details didn't load, keeps the catalog text and offers Try again after one quiet retry", async () => {
+    const get = vi.spyOn(api, "getHfDetails").mockRejectedValue({ code: "hf-busy", message: "Hugging Face is busy right now, so the model card didn't load.", fix: null });
     renderWithProviders(<ModelsPage />, "/models");
     const page = await screen.findByRole("article", { name: "Qwen4 (35B)" });
-    expect(await within(page).findByText(/Hugging Face details aren't available right now/)).toBeTruthy();
+    expect(await within(page).findByText(/Hugging Face is busy right now/, undefined, { timeout: 6000 })).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(2);
     expect(within(page).getByText(/Our pick for a 16 GB card/)).toBeTruthy();
+    expect(within(page).queryByText(/downloads$/)).toBeNull();
+    get.mockResolvedValue({ info: null, card: "# Back", fetchedAt: 0, stale: false });
+    await userEvent.click(within(page).getByRole("button", { name: "Try again" }));
+    expect(await within(page).findByRole("heading", { name: "Back" })).toBeTruthy();
+  }, 10_000);
+
+  it("a removed copy says so at once, with no Try again", async () => {
+    const get = vi.spyOn(api, "getHfDetails").mockRejectedValue({ code: "hf-removed", message: "This copy was removed or renamed on Hugging Face.", fix: null });
+    renderWithProviders(<ModelsPage />, "/models");
+    const page = await screen.findByRole("article", { name: "Qwen4 (35B)" });
+    expect(await within(page).findByText(/This copy was removed or renamed/)).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(within(page).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 });
 

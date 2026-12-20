@@ -103,7 +103,7 @@ impl DownloadRequest {
             .packs
             .iter()
             .find(|p| p.file == pack_file)
-            .ok_or_else(|| OnyxError::NotFound("That version of the model isn't in the list any more. Refresh the model list and try again.".into()))?;
+            .ok_or_else(|| OnyxError::NotFound("That size of the model isn't in the list any more. Refresh the model list and try again.".into()))?;
         Ok(DownloadRequest {
             model_id: model.id.clone(),
             repo: model.repo.clone(),

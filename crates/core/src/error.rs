@@ -76,6 +76,50 @@ pub enum OnyxError {
     /// Another device or the PC being shared with refused or failed a request.
     #[error("{0}")]
     Remote(String),
+
+    /// 0.9.1: Hugging Face couldn't give a model's details, and why.
+    #[error("{}", .0.message())]
+    Hf(HfTrouble),
+}
+
+/// Why Hugging Face didn't give a model's details, so the screen can say so and offer Try again only when it helps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HfTrouble {
+    /// Hugging Face couldn't be reached at all (no connection, or it timed out).
+    Offline,
+    /// Hugging Face answered "too many requests" or had a server error.
+    Busy,
+    /// The repository isn't there any more (404).
+    Removed,
+    /// Hugging Face wants a sign-in to show it (401 or 403).
+    SignIn,
+}
+
+impl HfTrouble {
+    /// The plain sentence for the screen.
+    pub fn message(self) -> &'static str {
+        match self {
+            HfTrouble::Offline => "You're offline, so the model card didn't load.",
+            HfTrouble::Busy => "Hugging Face is busy right now, so the model card didn't load.",
+            HfTrouble::Removed => "This copy was removed or renamed on Hugging Face.",
+            HfTrouble::SignIn => "This model needs a Hugging Face sign-in to see its details.",
+        }
+    }
+
+    /// The stable code the screen tells the cases apart by.
+    pub fn code(self) -> &'static str {
+        match self {
+            HfTrouble::Offline => "hf-offline",
+            HfTrouble::Busy => "hf-busy",
+            HfTrouble::Removed => "hf-removed",
+            HfTrouble::SignIn => "hf-sign-in",
+        }
+    }
+
+    /// Whether trying again later can help (not for a removed repository or one that needs a sign-in).
+    pub fn passing(self) -> bool {
+        matches!(self, HfTrouble::Offline | HfTrouble::Busy)
+    }
 }
 
 impl OnyxError {
@@ -99,6 +143,7 @@ impl OnyxError {
             OnyxError::Server(_) => "server",
             OnyxError::Provider(_) => "provider",
             OnyxError::Remote(_) => "remote",
+            OnyxError::Hf(t) => t.code(),
         }
     }
 
@@ -129,6 +174,9 @@ impl OnyxError {
             OnyxError::Provider(m) if m.contains("Your AI") => Some("Start your AI from the bottom-left corner, then try again.".into()),
             OnyxError::Provider(_) => Some("Check the connection and key under Settings > Cloud models, then try again.".into()),
             OnyxError::Remote(_) => Some("Check that the other PC is on and Onyx Studio is open there, then try again.".into()),
+            OnyxError::Hf(HfTrouble::Offline) => Some("Check your internet connection, then try again.".into()),
+            OnyxError::Hf(HfTrouble::Busy) => Some("Try again in a minute.".into()),
+            OnyxError::Hf(_) => None,
         }
     }
 }

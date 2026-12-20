@@ -1,9 +1,9 @@
-import { Eye, Lightbulb, Wrench } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { cx } from "../../components";
 import { isMobile } from "../../lib/api";
-import type { Ability } from "../../lib/api";
+import type { CatalogModel } from "../../lib/api";
+import { copyLine } from "./modelRows";
 import type { ModelRow } from "./modelRows";
+import { VERDICT_TONE, VERDICT_WORDS, verdictOf } from "./fit";
 
 /** "11 d ago", "4 mo ago". */
 export function agoText(iso: string | null, now: number = Date.now()): string {
@@ -13,13 +13,32 @@ export function agoText(iso: string | null, now: number = Date.now()): string {
   return days < 31 ? `${days} d ago` : days < 365 ? `${Math.round(days / 30)} mo ago` : `${Math.round(days / 365)} y ago`;
 }
 
-const STATUS_TEXT: Partial<Record<ModelRow["state"], string>> = { loaded: "Running", downloaded: "On this PC", paused: "Paused", failed: "Download failed" };
+const STATUS_TEXT: Partial<Record<ModelRow["state"], string>> = { downloaded: "Downloaded", paused: "Paused", failed: "Download failed" };
 
+/** What is happening to the model on this PC (the running model says so on the right instead). */
 export function statusOf(r: ModelRow): { text: string; tone: string } | null {
   if (r.state === "downloading") return { text: `Downloading ${r.percent ?? 0}%`, tone: "text-ember-400" };
   const text = STATUS_TEXT[r.state];
   if (!text) return null;
-  return { text, tone: r.state === "loaded" ? "text-ember-400" : r.state === "failed" ? "text-error" : "text-ok" };
+  return { text, tone: r.state === "failed" ? "text-error" : "text-text-secondary" };
+}
+
+/** The running model's words, with the app's running colour (a dot plus words, never colour alone). */
+export function RunningNow({ small }: { small?: boolean }) {
+  return (
+    <span className={cx("inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-ok", small ? "text-[11px]" : "rounded-md bg-stone-850 px-[9px] py-[3px] text-xs")}>
+      <span aria-hidden="true" className="size-[7px] rounded-full bg-ok" />
+      Running now
+    </span>
+  );
+}
+
+/** "Fits the graphics card", "Graphics card + RAM", "Graphics card + SSD" or "Too big for this PC". */
+export function VerdictText({ r }: { r: ModelRow }) {
+  if (r.state === "loaded") return <RunningNow small />;
+  const v = verdictOf(r.fit, r.fitSsd);
+  if (!v) return <span className="shrink-0 whitespace-nowrap text-[11px] text-text-secondary">Checking…</span>;
+  return <span className={cx("shrink-0 whitespace-nowrap text-[11px]", VERDICT_TONE[v].text)}>{VERDICT_WORDS[v]}</span>;
 }
 
 /** The tile colours: muted, one per maker, so the same maker always looks the same. */
@@ -43,92 +62,47 @@ export function Monogram({ name, big, best }: { name: string; big?: boolean; bes
   );
 }
 
-const ABILITY_ICONS: { ability: Ability; label: string; Icon: LucideIcon }[] = [
-  { ability: "pictures", label: "Vision", Icon: Eye },
-  { ability: "tools", label: "Tools", Icon: Wrench },
-  { ability: "reasoning", label: "Reasoning", Icon: Lightbulb },
-];
-
-/** Vision, Tools and Reasoning as small round icons, each with its name for screen readers and a tooltip. */
-function AbilityIcons({ abilities }: { abilities: Ability[] }) {
-  const on = ABILITY_ICONS.filter((a) => abilities.includes(a.ability));
-  if (on.length === 0) return null;
-  return (
-    <span className="flex gap-[3px]">
-      {on.map(({ label, Icon }) => (
-        <span key={label} role="img" aria-label={label} title={label} className="inline-flex size-[22px] items-center justify-center rounded-full bg-stone-800 text-stone-200">
-          <Icon size={13} aria-hidden="true" />
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function versionsLabel(n: number): string {
-  return `+ ${n} ${n === 1 ? "version" : "versions"}`;
-}
-
 export interface ModelsListProps {
   rows: ModelRow[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  /** Which models have their versions open (keyed by the model's id). */
-  open: Record<string, boolean>;
-  onToggle: (id: string, open: boolean) => void;
+  /** The whole list, so a copy can name the model it was made from. */
+  catalog: CatalogModel[];
 }
 
-/** The list: one row per model, community versions folded under it as nested rows. It never scrolls sideways. */
-export function ModelsList({ rows, selectedId, onSelect, open, onToggle }: ModelsListProps) {
+/** The list: one row per model, each with how it runs on this PC. It never scrolls sideways. */
+export function ModelsList({ rows, selectedId, onSelect, catalog }: ModelsListProps) {
   const phone = isMobile();
-  const item = (r: ModelRow, nested: boolean) => {
-    const sel = r.id === selectedId;
-    const status = statusOf(r);
-    const vs = r.versions ?? [];
-    // A version opened from its model's page shows where it sits: its group opens.
-    const vOpen = open[r.id] ?? vs.some((v) => v.id === selectedId);
-    return (
-      <li key={r.id}>
-        <button
-          type="button"
-          aria-current={sel ? "true" : undefined}
-          onClick={() => onSelect(r.id)}
-          className={cx("flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-[10px] border-0 py-[9px] pr-2.5 text-left text-inherit", nested ? "pl-7" : "pl-2.5", sel ? "bg-stone-800" : "bg-transparent hover:bg-stone-850")}
-        >
-          <Monogram name={r.maker || r.name} />
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[13px] font-semibold text-stone-50" title={r.name}>
-                {r.name}
-              </span>
-              {status ? <span className={cx("shrink-0 whitespace-nowrap text-[11px]", status.tone)}>{phone && status.text === "On this PC" ? "On host" : status.text}</span> : null}
-              {r.update ? <span className="shrink-0 whitespace-nowrap text-[11px] text-ember-400">Update</span> : null}
-            </span>
-            <span className="truncate text-xs text-text-secondary">{r.catalog?.description || r.maker}</span>
-            {r.uploads.length > 1 ? <span className="text-[11px] text-text-secondary">{r.uploads.length} uploads of the same files</span> : null}
-          </span>
-          <span className="flex shrink-0 flex-col items-end gap-1.5">
-            <AbilityIcons abilities={r.abilities} />
-            <span className="whitespace-nowrap text-[11px] text-text-secondary">{agoText(r.updated)}</span>
-          </span>
-        </button>
-        {vs.length > 0 ? (
-          <button
-            type="button"
-            aria-expanded={vOpen}
-            aria-label={`${versionsLabel(vs.length)} of ${r.name}`}
-            onClick={() => onToggle(r.id, !vOpen)}
-            className={cx("-mt-1.5 mb-1 min-h-6 cursor-pointer border-0 bg-transparent py-0.5 text-[11px] text-text-secondary hover:text-stone-50", nested ? "pl-[78px]" : "pl-[54px]")}
-          >
-            {versionsLabel(vs.length)} {vOpen ? "▴" : "▾"}
-          </button>
-        ) : null}
-        {vOpen && vs.length > 0 ? <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{vs.map((v) => item(v, true))}</ul> : null}
-      </li>
-    );
-  };
   return (
     <ul aria-label="Models list" className="m-0 flex min-w-0 list-none flex-col gap-0.5 px-2 pb-3 pt-0">
-      {rows.map((r) => item(r, false))}
+      {rows.map((r) => {
+        const sel = r.id === selectedId;
+        const status = statusOf(r);
+        const line = r.source === "community" ? copyLine(r, catalog) : r.catalog?.description || r.maker;
+        return (
+          <li key={r.id}>
+            <button
+              type="button"
+              aria-current={sel ? "true" : undefined}
+              onClick={() => onSelect(r.id)}
+              className={cx("flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[10px] border-0 px-2.5 py-[9px] text-left text-inherit", sel ? "bg-stone-800" : "bg-transparent hover:bg-stone-850")}
+            >
+              <Monogram name={r.maker || r.name} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-[13px] font-semibold text-stone-50" title={r.name}>
+                    {r.name}
+                  </span>
+                  {status ? <span className={cx("shrink-0 whitespace-nowrap text-[11px]", status.tone)}>{phone && status.text === "Downloaded" ? "On host" : status.text}</span> : null}
+                  {r.update ? <span className="shrink-0 whitespace-nowrap text-[11px] text-ember-400">Update</span> : null}
+                </span>
+                <span className="truncate text-xs text-text-secondary">{line}</span>
+              </span>
+              <VerdictText r={r} />
+            </button>
+          </li>
+        );
+      })}
     </ul>
   );
 }

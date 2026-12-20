@@ -349,7 +349,7 @@ pub fn update_request(
         .into_iter()
         .find(|u| u.model_id == model_id)
         .ok_or_else(|| {
-            OnyxError::NotFound("There's no new version of that model to download.".into())
+            OnyxError::NotFound("There's no update for that model to download.".into())
         })?;
     ensure_not_adopted(app, models_dir, &u.repo, &u.first_file)?;
     Ok(crate::download::DownloadRequest {
@@ -404,7 +404,7 @@ where
         .iter()
         .find(|u| u.model_id == model_id)
         .cloned()
-        .ok_or_else(|| OnyxError::NotFound("There's no new version of that model.".into()))?;
+        .ok_or_else(|| OnyxError::NotFound("There's no update for that model.".into()))?;
     ensure_not_adopted(app, models_dir, &u.repo, &u.first_file)?;
     let records = sync_records(app, models_dir);
     let record = records
@@ -420,7 +420,7 @@ where
 
     if in_use {
         // Nothing is touched: the new files wait beside the old ones until the model is free.
-        let reason = "This model is in use right now. Stop the AI or switch to another model, then press Update again — the new version is already downloaded and checked.".to_string();
+        let reason = "This model is in use right now. Stop the AI or switch to another model, then press Update again — the update is already downloaded and checked.".to_string();
         set_status(app, model_id, UpdateStatus::Available, Some(reason.clone()));
         return Ok(FinishOutcome::KeptOld { reason });
     }
@@ -429,7 +429,7 @@ where
     let first_new = beside.join(safe_relative(&u.new_pack.file)?);
     if let Err(e) = start_test(&first_new).await {
         let reason = format!(
-            "The new version didn't start, so your current version stays in use. {}",
+            "The update didn't start, so your current copy stays in use. {}",
             e.message()
         );
         discard_beside(&beside, &u);
@@ -487,7 +487,7 @@ fn verify_beside(app: &Path, u: &ModelUpdate, beside: &Path) -> Result<()> {
         });
         if size != p.size || !checked {
             return Err(OnyxError::Invalid(
-                "The new version hasn't finished downloading and being checked yet.".into(),
+                "The update hasn't finished downloading and being checked yet.".into(),
             ));
         }
     }
@@ -540,7 +540,7 @@ fn swap_files(dest_dir: &Path, beside: &Path, record: &ModelRecord, u: &ModelUpd
         if let Err(e) = std::fs::rename(&from, aside(&p.name)) {
             undo(&set_aside, &moved_in);
             return Err(OnyxError::Invalid(format!(
-                "The old version couldn't be moved aside, so nothing was changed ({e}). Is the model still in use?"
+                "The old copy couldn't be moved aside, so nothing was changed ({e}). Is the model still in use?"
             )));
         }
         set_aside.push(p.name.clone());
@@ -554,7 +554,7 @@ fn swap_files(dest_dir: &Path, beside: &Path, record: &ModelRecord, u: &ModelUpd
         if let Err(e) = std::fs::rename(beside.join(&rel), &target) {
             undo(&set_aside, &moved_in);
             return Err(OnyxError::Invalid(format!(
-                "The new version couldn't be moved into place, so the old one was kept ({e})."
+                "The update couldn't be moved into place, so the old copy was kept ({e})."
             )));
         }
         moved_in.push(p.name.clone());

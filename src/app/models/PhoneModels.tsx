@@ -1,9 +1,8 @@
 import { useRef } from "react";
 import { ChevronRight } from "lucide-react";
 import { Button, useModalFocus } from "../../components";
-import { isMobile } from "../../lib/api";
 import { CapChips, Seg } from "./FilterBar";
-import { SIZE_OPTIONS, SORT_OPTIONS, SOURCE_OPTIONS } from "./modelFilters";
+import { SIZE_OPTIONS, SORT_OPTIONS } from "./modelFilters";
 import type { Filters, SortChoice } from "./modelFilters";
 
 export interface FilterSheetProps {
@@ -18,7 +17,7 @@ export interface FilterSheetProps {
   onReset: () => void;
 }
 
-const SHORT_SIZE: Partial<Record<string, string>> = { fits: "Fits", s8: "≤ 8", s16: "≤ 16" };
+const SHORT_SIZE: Partial<Record<string, string>> = { s8: "≤ 8", s16: "≤ 16" };
 
 /** A "Maker ……… Any maker ›" row; the phone's own picker opens on tap (a native select laid over the row). */
 function PickRow({ id, label, shown, value, onChange, options }: { id: string; label: string; shown: string; value: string; onChange: (v: string) => void; options: { id: string; label: string }[] }) {
@@ -40,8 +39,6 @@ function PickRow({ id, label, shown, value, onChange, options }: { id: string; l
 
 /** The filters sheet: segmented Size and Source, ability chips, Maker and Sort by, and a "Show N models" button. */
 export function FilterSheet({ open, onClose, filters, onFilters, makers, count, sort, onSort, onReset }: FilterSheetProps) {
-  const phone = isMobile();
-  const here = phone ? "your host PC" : "this PC";
   const panel = useRef<HTMLDivElement>(null);
   const done = useRef<HTMLButtonElement>(null);
   // Focus goes to Done when the sheet opens, stays inside it, and returns to the Filters button when it closes.
@@ -59,11 +56,8 @@ export function FilterSheet({ open, onClose, filters, onFilters, makers, count, 
           </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-[22px] overflow-y-auto px-4 pb-4 pt-2">
-          <Group title="Size" help={`Fits means it runs on ${here}.`}>
+          <Group title="Size">
             <Seg big label="Size" options={SIZE_OPTIONS.map((o) => ({ ...o, label: SHORT_SIZE[o.id] ?? o.label }))} value={filters.size} onChange={(size) => onFilters({ ...filters, size })} />
-          </Group>
-          <Group title="Source">
-            <Seg big label="Source" options={SOURCE_OPTIONS.map((o) => (o.id === "local" && phone ? { ...o, label: "On host" } : o))} value={filters.source} onChange={(source) => onFilters({ ...filters, source })} />
           </Group>
           <Group title="Can">
             <CapChips big filters={filters} onChange={onFilters} />
