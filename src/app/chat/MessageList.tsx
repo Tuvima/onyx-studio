@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Pencil, RefreshCw, Square, Volume2 } from "lucide-react";
+import { EngineErrorCard, isEngineError } from "./EngineErrorCard";
 import type { Message, ModelRef, Part, ReplyError, ToolDecision, ToolStatus } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -333,18 +334,20 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
         {trailing && !stream ? <SwitchDivider model={trailing} /> : null}
         {!stream && replyError && replyError.afterMessageId === last?.id ? (
           <div className="flex max-w-[680px] flex-col gap-2" data-testid="saved-reply-error">
-            <ErrorState
-              message={replyError.message}
-              fixLabel={replyError.kind === "ram-low" ? (onUseLessMemory ? "Use less memory" : undefined) : onRetrySaved ? "Try again" : undefined}
-              onFix={replyError.kind === "ram-low" ? onUseLessMemory : onRetrySaved}
-            />
-            {replyError.kind === "ram-low" && onRetrySaved ? (
-              <div>
-                <Button size="sm" variant="ghost" onClick={onRetrySaved}>
-                  Retry
-                </Button>
-              </div>
-            ) : null}
+            {isEngineError(replyError.code, replyError.details) || replyError.kind === "ram-low" ? (
+              <EngineErrorCard
+                message={replyError.message}
+                fix={replyError.fix}
+                code={replyError.code}
+                engineText={replyError.details}
+                programs={replyError.programs}
+                onRetry={onRetrySaved}
+                extraLabel={replyError.kind === "ram-low" && onUseLessMemory ? "Use less memory" : undefined}
+                onExtra={onUseLessMemory}
+              />
+            ) : (
+              <ErrorState message={replyError.message} fixLabel={onRetrySaved ? "Try again" : undefined} onFix={onRetrySaved} />
+            )}
           </div>
         ) : null}
         {stream ? (
@@ -357,7 +360,9 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
                 <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} callId={t.callId} chatId={chatId} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
               ))}
               {!stream.error && !stream.text && !stream.reasoning && stream.tools.length === 0 ? <span className="text-text-secondary">Getting started…</span> : null}
-              {stream.error ? (
+              {stream.error && isEngineError(stream.error.code, stream.error.engineText) ? (
+                <EngineErrorCard message={stream.error.message} fix={stream.error.fix} code={stream.error.code} engineText={stream.error.engineText} programs={stream.error.programs} retryLabel={retryLabel} onRetry={onRetry} />
+              ) : stream.error ? (
                 <ErrorState message={stream.error.message} fixLabel={onRetry ? retryLabel : undefined} onFix={onRetry} details={stream.error.details} />
               ) : (
                 <ModelLine model={model} writing />

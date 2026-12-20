@@ -164,43 +164,33 @@ pub struct ReplyError {
     pub kind: String,
     /// Free memory the engine reported, in MiB (for `ram-low`).
     pub free_mib: Option<u64>,
+    /// The engine's own words, behind "Show details".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    /// For `low-memory`: the programs using the most memory when it happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub programs: Option<Vec<crate::error::ProgramMemory>>,
 }
 
-/// Reads Basalt's own refusal when free memory runs out (`ram_stop_message` in its source), for example
-/// "engine reported RAM critical (949 MiB free < 1024 MiB hard floor): request stopped" or
-/// "RAM low (3139 MiB free < 3161 MiB guard): request stopped". Returns the free MiB it names.
-pub fn ram_stop_free_mib(text: &str) -> Option<u64> {
-    let at = text.find("RAM critical (").or_else(|| text.find("RAM low ("))?;
-    let rest = &text[at..];
-    let open = rest.find('(')? + 1;
-    let digits: String = rest[open..].chars().take_while(|c| c.is_ascii_digit()).collect();
-    let mib: u64 = digits.parse().ok()?;
-    rest[open + digits.len()..].trim_start().starts_with("MiB free").then_some(mib)
-}
+pub use crate::error::ram_stop_free_mib;
 
 /// Turns a failed reply into the saved, plain-English error.
 pub fn reply_error_for(e: &OnyxError, after: Option<String>) -> ReplyError {
-    let api = ApiError { code: e.code().into(), message: e.message(), fix: e.fix() };
-    if let Some(mib) = ram_stop_free_mib(&api.message) {
-        let gb = mib as f64 / 1024.0;
-        return ReplyError {
-            after_message_id: after,
-            code: "ram-low".into(),
-            message: format!(
-                "Your PC is almost out of free memory (about {gb:.1} GB free), so the AI stopped. Close some other programs, or turn on Save memory or a shorter conversation length."
-            ),
-            fix: Some("Use less memory".into()),
-            kind: "ram-low".into(),
-            free_mib: Some(mib),
-        };
-    }
+    reply_error_from(ApiError::from(e), after)
+}
+
+/// The saved error for a UI error (see [`reply_error_for`]).
+pub fn reply_error_from(api: ApiError, after: Option<String>) -> ReplyError {
+    let low = api.code == "low-memory";
     ReplyError {
         after_message_id: after,
+        free_mib: if low { api.details.as_deref().and_then(ram_stop_free_mib) } else { None },
+        kind: if low { "ram-low" } else { "other" }.into(),
         code: api.code,
         message: api.message,
         fix: api.fix,
-        kind: "other".into(),
-        free_mib: None,
+        details: api.details,
+        programs: api.programs,
     }
 }
 
@@ -1804,7 +1794,7 @@ impl ChatService {
                 match resolved {
                     Ok((p, key, name)) => self.compare_side(side, p.as_ref(), key, name, model, &wire, opts, chat_id, user_id, emit, token).await,
                     Err(e) => {
-                        let err = ApiError { code: e.code().into(), message: e.message(), fix: e.fix() };
+                        let err = ApiError::from(e);
                         emit(ChatEvent {
                             chat_id: chat_id.into(),
                             message_id: String::new(),
@@ -1848,7 +1838,7 @@ impl ChatService {
                     side: side as u8,
                     model: models[side].clone(),
                     message: None,
-                    error: Some(ApiError { code: e.code().into(), message: e.message(), fix: e.fix() }),
+                    error: Some(ApiError::from(e)),
                 }),
             }
         }
@@ -1934,7 +1924,7 @@ impl ChatService {
         });
         let failure = match &result {
             Err(e) if !matches!(e, OnyxError::Cancelled) => {
-                Some(ApiError { code: e.code().into(), message: e.message(), fix: e.fix() })
+                Some(ApiError::from(e))
             }
             _ => None,
         };
@@ -2101,11 +2091,7 @@ impl ChatService {
             };
             let failure = match &result {
                 Ok(_) | Err(OnyxError::Cancelled) => None,
-                Err(e) => Some(ApiError {
-                    code: e.code().into(),
-                    message: e.message(),
-                    fix: e.fix(),
-                }),
+                Err(e) => Some(ApiError::from(e)),
             };
             let stats = first.map(|f| {
                 let gen_s = f.elapsed().as_secs_f64().max(0.001);
@@ -2835,9 +2821,17 @@ mod tests {
         assert_eq!(ram_stop_free_mib("something else broke"), None);
         let e = reply_error_for(&OnyxError::Provider(format!("Your AI stopped the answer: {RAM_STOP}")), Some("u1".into()));
         assert_eq!(e.kind, "ram-low");
-        assert_eq!(e.fix.as_deref(), Some("Use less memory"));
-        assert!(e.message.starts_with("Your PC is almost out of free memory (about 0.9 GB free), so the AI stopped."));
-        assert!(e.message.contains("Save memory or a shorter conversation length"));
+        assert_eq!(e.code, "low-memory");
+        assert_eq!(e.free_mib, Some(949));
+        assert_eq!(e.message, "Your PC is low on memory.");
+        assert!(e.fix.as_deref().unwrap().starts_with("Only 0.9 GB of memory is free"));
+        assert_eq!(e.details.as_deref(), Some(RAM_STOP));
+        assert!(e.programs.is_some());
+        // Anything else from the engine is a plain headline with its words behind "Show details".
+        let e = reply_error_for(&OnyxError::Provider("Your AI stopped the answer: the window is discarded".into()), None);
+        assert_eq!((e.kind.as_str(), e.code.as_str(), e.message.as_str()), ("other", "provider", "Your AI couldn't answer."));
+        assert_eq!(e.details.as_deref(), Some("the window is discarded"));
+        assert_eq!(e.free_mib, None);
     }
 
     #[tokio::test]
@@ -2866,11 +2860,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (svc, _store) = service(dir.path(), server.uri());
         let c = save_chat(dir.path(), chat(ModelRef::local("qwen4"))).unwrap();
-        let emit: ChatEmitter = Arc::new(|_| {});
+        let events = Arc::new(Mutex::new(Vec::<ChatEvent>::new()));
+        let seen = events.clone();
+        let emit: ChatEmitter = Arc::new(move |e| seen.lock().unwrap().push(e));
         let say = |t: &str| vec![IncomingPart::Text { text: t.into() }];
 
         let first = svc.send_message(&c.id, say("hello"), ChatOptions::default(), emit.clone()).await;
         assert!(first.is_err());
+        // The command's error and the live event carry the same plain words, code and engine text.
+        let api = ApiError::from(first.unwrap_err());
+        assert_eq!((api.code.as_str(), api.message.as_str()), ("low-memory", "Your PC is low on memory."));
+        let live = events.lock().unwrap().iter().rev().find_map(|e| e.error.clone()).expect("an error event");
+        assert_eq!(live.code, "low-memory");
+        assert_eq!(live.details.as_deref(), Some(RAM_STOP));
+        assert!(live.programs.is_some());
         let saved = get_chat(dir.path(), &c.id).unwrap();
         assert_eq!(saved.messages.len(), 1, "only the user's message; no answer arrived");
         let err = saved.reply_error.clone().expect("the failure is saved with the chat");

@@ -557,6 +557,16 @@ pub fn first_card(hardware: &HardwareReport) -> String {
         .to_string()
 }
 
+/// PCs with this much memory or more (24 GB; Windows reports a little less than what is fitted) keep a smaller safety
+/// margin free.
+const LARGE_RAM_BYTES: u64 = 23 * 1024 * 1024 * 1024;
+
+/// The RAM Basalt keeps free for the rest of the PC (its `ram-reserve-mib`): 1 GB on PCs with 24 GB or more, where
+/// Basalt's own 2 GB margin stopped answers while plenty was still free; Basalt's default (nothing written) below.
+pub(crate) fn ram_reserve_mib(hardware: &HardwareReport) -> Option<u64> {
+    (hardware.ram.total_bytes >= LARGE_RAM_BYTES).then_some(1024)
+}
+
 /// One model entry of the config, on graphics card `gpu`. P39 writes several of these for the router.
 pub(crate) fn build_entry(
     model: &ConfigModel,
@@ -593,6 +603,9 @@ pub(crate) fn build_entry(
         entry.insert("mmap-experts".into(), json!(true));
     }
     entry.insert("checkpoint-pool-mib".into(), json!(1024));
+    if let Some(mib) = ram_reserve_mib(hardware) {
+        entry.insert("ram-reserve-mib".into(), json!(mib));
+    }
     match simple.thinking {
         Thinking::Off => {
             entry.insert("reasoning-effort".into(), json!("none"));
@@ -1062,11 +1075,27 @@ mod tests {
             "version": 2,
             "models": [{
                 "model": MODEL_PATH, "alias": "qwen4", "gpu": "0", "kv": "int8", "max-context": 131072,
-                "vision": "dynamic", "ple-io": "direct", "mmap-experts": true, "checkpoint-pool-mib": 1024
+                "vision": "dynamic", "ple-io": "direct", "mmap-experts": true, "checkpoint-pool-mib": 1024,
+                "ram-reserve-mib": 1024
             }],
             "server": { "host": "127.0.0.1", "port": 8080 }
         });
         assert_eq!(cfg, expected);
+    }
+
+    #[test]
+    fn pcs_with_24_gb_or_more_keep_a_1_gb_ram_margin_and_smaller_pcs_keep_basalts_default() {
+        let config_for = |total: u64| {
+            let mut h = hw(DriveKind::Nvme, OsFamily::Windows);
+            h.ram.total_bytes = total;
+            build_config(&qwen4(), &h, &plan(), &Settings::default(), &always(), &ServerContext::default()).unwrap()
+        };
+        // 32 GB (31 GB reported) and a 24 GB PC that reports a little less.
+        assert_eq!(config_for(31 * GIB)["models"][0]["ram-reserve-mib"], 1024);
+        assert_eq!(config_for(24 * GIB - 300 * 1024 * 1024)["models"][0]["ram-reserve-mib"], 1024);
+        // 16 GB: the key isn't written, so Basalt keeps its own 2 GB margin.
+        assert!(config_for(16 * GIB)["models"][0].get("ram-reserve-mib").is_none());
+        assert!(config_for(22 * GIB)["models"][0].get("ram-reserve-mib").is_none());
     }
 
     #[test]

@@ -184,23 +184,21 @@ export function SetupRoute() {
             </Button>
           </div>
         ) : null}
-        {usingFound ? (
-          <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-ok bg-stone-900 px-4 py-3.5 text-stone-50">
-            <Check size={20} aria-hidden="true" className="text-ok" />
-            <span className="min-w-[260px] flex-1">
-              Using what you have in <strong className="font-semibold">{usingFound.dir}</strong>. Nothing is copied or moved.
-            </span>
-            <Button variant="ghost" onClick={() => { setUsingFound(null); setInstallEngine(true); }}>
-              Undo
-            </Button>
-          </div>
-        ) : null}
         {foundNote ? <p role="alert" className="m-0 text-stone-50">{foundNote}</p> : null}
 
         <section aria-labelledby="folder-h" className="flex flex-col gap-3 rounded-[14px] border border-stone-850 bg-stone-900 p-[18px]">
           <h2 id="folder-h" className="m-0 text-sm font-semibold text-text-secondary">{usingFound ? "Models and engine" : "New models go in"}</h2>
           {usingFound ? (
-            <p className="m-0 text-stone-50">{usingFound.dir}</p>
+            <div role="status" className="flex flex-wrap items-center gap-3">
+              <Check size={20} aria-hidden="true" className="text-ok" />
+              <span className="flex min-w-[220px] flex-1 flex-col gap-0.5">
+                <strong className="break-all font-semibold text-stone-50">{usingFound.dir}</strong>
+                <span className="text-[13px] text-text-secondary">Using what you have here. Nothing is copied or moved.</span>
+              </span>
+              <Button variant="ghost" onClick={() => { setUsingFound(null); setInstallEngine(true); }}>
+                Undo
+              </Button>
+            </div>
           ) : chosen ? (
             <div className="flex flex-wrap items-center gap-3.5">
               <FolderOpen size={36} aria-hidden="true" strokeWidth={1.6} className="text-stone-200" />

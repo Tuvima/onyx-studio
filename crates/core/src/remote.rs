@@ -663,6 +663,7 @@ fn api_error(status: StatusCode, code: &str, message: &str, fix: Option<&str>) -
             code: code.into(),
             message: message.into(),
             fix: fix.map(String::from),
+            ..Default::default()
         }),
     )
         .into_response()
@@ -1349,6 +1350,7 @@ mod tests {
                     code: "unknown-command".into(),
                     message: "That isn't available from another device.".into(),
                     fix: None,
+                    ..Default::default()
                 }),
             }
         }

@@ -187,6 +187,9 @@ struct Inner {
     base_override: Mutex<Option<String>>,
     api_key: Mutex<Option<String>>,
     external_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The models this manager's own Basalt was started with (main model path first, then the extra router models'
+    /// paths sorted), so a repeat start of the same models leaves it running.
+    own_models: Mutex<Option<Vec<String>>>,
     client: reqwest::Client,
     log_max: u64,
     /// Windows: the Job Object Basalt runs in, so it (and its engine) ends with Onyx Studio and never outlives it.
@@ -226,6 +229,7 @@ impl ServerManager {
                 base_override: Mutex::new(None),
                 api_key: Mutex::new(None),
                 external_task: Mutex::new(None),
+                own_models: Mutex::new(None),
                 client: reqwest::Client::builder()
                     .timeout(Duration::from_secs(3))
                     .build()?,
@@ -730,14 +734,38 @@ pub struct StartParams<'a> {
 /// Ends Basalt processes that run with `config_path` (Onyx Studio's own config file) and that this run of Onyx
 /// Studio did not start: leftovers from an earlier run. Returns how many were ended. A Basalt the person started
 /// themselves uses another config (or none) and is never touched.
-/// Stops the Basalt this manager started (politely first), so a new start never attaches to it as if someone else
-/// had started it, nor ends it as a leftover. Does nothing for an attached external Basalt (no pid).
-async fn stop_own_first(mgr: &ServerManager) -> Result<()> {
+/// Which models a start asks for: the main model's path, then the extra router models' paths (sorted, so the order
+/// screens list them in doesn't matter).
+fn model_set(main: &ConfigModel, extra: &[(ConfigModel, String)]) -> Vec<String> {
+    let mut extras: Vec<String> = extra.iter().map(|(m, _)| m.path.clone()).collect();
+    extras.sort();
+    let mut set = vec![main.path.clone()];
+    set.extend(extras);
+    set
+}
+
+/// Before a start: when this manager's own Basalt is already starting, running or asleep with exactly the `wanted`
+/// models, it is left alone and `true` is returned (several screens asking for the same model must not restart it).
+/// Otherwise the Basalt this manager started is stopped (politely first), so a new start never attaches to it as if
+/// someone else had started it, nor ends it as a leftover. Does nothing for an attached external Basalt (no pid).
+async fn stop_own_first(mgr: &ServerManager, wanted: &[String]) -> Result<bool> {
     let own = mgr.inner.pid.lock().unwrap().is_some();
-    if own {
-        mgr.stop_server().await?;
+    if !own {
+        return Ok(false);
     }
-    Ok(())
+    let state = mgr.inner.status.lock().unwrap().state;
+    let same = mgr.inner.own_models.lock().unwrap().as_deref() == Some(wanted);
+    if same
+        && matches!(
+            state,
+            ServerState::Starting | ServerState::Running | ServerState::Asleep
+        )
+    {
+        return Ok(true);
+    }
+    mgr.stop_server().await?;
+    *mgr.inner.own_models.lock().unwrap() = None;
+    Ok(false)
 }
 
 /// A process is a leftover when it is a Basalt using Onyx's config file and is neither this app nor the Basalt this
@@ -793,9 +821,13 @@ pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<Ser
     let basalt_dir = install.path.ok_or_else(|| {
         OnyxError::Server("Basalt isn't installed yet. Finish setup first.".into())
     })?;
-    // This run's own Basalt (switching models, for example) is stopped politely first: it is never a "leftover"
-    // and never attached to as if someone else had started it.
-    stop_own_first(mgr).await?;
+    // A repeat start of the models this run's own Basalt already has keeps it as it is. Otherwise this run's own
+    // Basalt (switching models, for example) is stopped politely first: it is never a "leftover" and never attached
+    // to as if someone else had started it.
+    let wanted = model_set(&p.model, &p.extra_models);
+    if stop_own_first(mgr, &wanted).await? {
+        return Ok(mgr.status());
+    }
     let mut choice = pick_port(p.first_port).await?;
     if let (PortChoice::Basalt(port), true) = (choice, p.replace_leftovers) {
         // A Basalt that Onyx Studio itself started earlier (it runs with Onyx's own config file) and that outlived
@@ -859,6 +891,7 @@ pub async fn start_server(mgr: &ServerManager, p: StartParams<'_>) -> Result<Ser
         env,
     })
     .await?;
+    *mgr.inner.own_models.lock().unwrap() = Some(wanted);
     Ok(mgr.status())
 }
 
@@ -1014,13 +1047,42 @@ mod tests {
         let mgr = ServerManager::new(|_| {}).unwrap().with_base_url(&health.uri());
         mgr.start(launch(dir.path(), 18081)).await.unwrap();
         wait_for(&mgr, ServerState::Running).await;
+        *mgr.inner.own_models.lock().unwrap() = Some(vec!["/m/qwen4.basalt".into()]);
         let pid = mgr.inner.pid.lock().unwrap().unwrap();
-        stop_own_first(&mgr).await.unwrap();
+        // Another model is asked for: this run's own Basalt is stopped first.
+        let kept = stop_own_first(&mgr, &["/m/other.basalt".to_string()]).await.unwrap();
+        assert!(!kept);
         assert_eq!(mgr.status().state, ServerState::Stopped);
         // SAFETY: probing whether the stopped process still exists.
         assert!(unsafe { libc::kill(pid as i32, 0) } != 0, "process {pid} should be gone");
         // Nothing of ours running: nothing to stop.
-        stop_own_first(&mgr).await.unwrap();
+        assert!(!stop_own_first(&mgr, &["/m/other.basalt".to_string()]).await.unwrap());
+        assert_eq!(mgr.status().state, ServerState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_start_of_the_same_models_leaves_this_runs_own_basalt_running() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_basalt(&dir.path().join("basalt"), "exec sleep 60");
+        let health = health_server(HEALTH).await;
+        let mgr = ServerManager::new(|_| {}).unwrap().with_base_url(&health.uri());
+        mgr.start(launch(dir.path(), 18084)).await.unwrap();
+        wait_for(&mgr, ServerState::Running).await;
+        let model = |p: &str| ConfigModel { path: p.into(), id: "x".into(), max_context: 0, reads_images: false };
+        let extra = vec![(model("/m/b.basalt"), "B".to_string()), (model("/m/a.basalt"), "A".to_string())];
+        *mgr.inner.own_models.lock().unwrap() = Some(model_set(&model("/m/main.basalt"), &extra));
+        let pid = mgr.inner.pid.lock().unwrap().unwrap();
+        // The same models, with the extra ones listed in another order: nothing is stopped or restarted.
+        let reversed: Vec<_> = extra.iter().rev().cloned().collect();
+        let kept = stop_own_first(&mgr, &model_set(&model("/m/main.basalt"), &reversed)).await.unwrap();
+        assert!(kept);
+        assert_eq!(mgr.status().state, ServerState::Running);
+        assert_eq!(*mgr.inner.pid.lock().unwrap(), Some(pid));
+        // SAFETY: probing whether the process still exists.
+        assert!(unsafe { libc::kill(pid as i32, 0) } == 0, "process {pid} should still run");
+        // A different set of extra models does restart.
+        let kept = stop_own_first(&mgr, &model_set(&model("/m/main.basalt"), &extra[..1])).await.unwrap();
+        assert!(!kept);
         assert_eq!(mgr.status().state, ServerState::Stopped);
     }
 

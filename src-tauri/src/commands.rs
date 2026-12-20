@@ -79,6 +79,7 @@ async fn blocking<T: Send + 'static>(
             code: "internal".into(),
             message: format!("Something went wrong inside Onyx Studio: {e}"),
             fix: Some("Try again.".into()),
+            ..Default::default()
         })
 }
 
@@ -1501,6 +1502,7 @@ pub async fn dispatch(
             code: "unknown-command".into(),
             message: "That isn't available from another device.".into(),
             fix: None,
+            ..Default::default()
         }),
     }
 }
@@ -2320,6 +2322,7 @@ pub fn server_mode_elsewhere() -> ApiError {
         code: "server-mode-running".into(),
         message: "Onyx Studio is already running in server mode on this PC (with no window). Sharing and paired devices are managed by that copy, not by this window.".into(),
         fix: Some("Use the onyx command in a terminal (for example onyx devices list, or onyx pair), or stop server mode and open Onyx Studio again.".into()),
+        ..Default::default()
     }
 }
 
