@@ -678,6 +678,10 @@ pub fn read_attachment(app: &Path, chat_id: &str, file: &str) -> Result<Attachme
     if !valid_attachment_path(chat_id, file) {
         return Err(OnyxError::Invalid("That isn't a file of this chat.".into()));
     }
+    // Only pictures are read back for showing: a document of the chat stays where it is.
+    if !mime_for(file).starts_with("image/") {
+        return Err(OnyxError::Invalid("Only pictures can be shown.".into()));
+    }
     let path = chats_dir(app).join(file);
     let meta = std::fs::metadata(&path)
         .map_err(|_| OnyxError::NotFound("That file isn't there any more.".into()))?;
@@ -691,6 +695,49 @@ pub fn read_attachment(app: &Path, chat_id: &str, file: &str) -> Result<Attachme
         name,
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
+}
+
+#[cfg(test)]
+mod read_attachment_tests {
+    use super::*;
+
+    fn put(app: &Path, rel: &str, bytes: &[u8]) {
+        let p = chats_dir(app).join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    /// 0.9.1: the chat shows sent pictures as thumbnails through `read_attachment`, so it must only ever hand back a
+    /// picture of that one chat, even when the other file really exists.
+    #[test]
+    fn only_pictures_of_this_chat_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path();
+        put(app, "attachments/chat-a/ab12cd34-0-lake.jpg", b"jpeg");
+        put(app, "attachments/chat-a/ab12cd34-1-notes.txt", b"secret notes");
+        put(app, "attachments/chat-b/ef56ab78-0-desk.png", b"png");
+        put(app, "attachments/chat-a/sub/x.png", b"png");
+        put(app, "secret.png", b"png");
+
+        let ok = read_attachment(app, "chat-a", "attachments/chat-a/ab12cd34-0-lake.jpg").unwrap();
+        assert_eq!(ok.mime, "image/jpeg");
+        assert_eq!(ok.name, "ab12cd34-0-lake.jpg");
+
+        for bad in [
+            "attachments/chat-a/ab12cd34-1-notes.txt", // not a picture
+            "attachments/chat-b/ef56ab78-0-desk.png",  // another chat's picture
+            "attachments/chat-a/../chat-b/ef56ab78-0-desk.png",
+            "attachments/chat-a/../../secret.png",
+            "attachments/chat-a/sub/x.png",
+            "secret.png",
+            "/etc/passwd.png",
+            "attachments/chat-a/",
+        ] {
+            assert!(read_attachment(app, "chat-a", bad).is_err(), "{bad} should be refused");
+        }
+        // A chat id that tries to walk out is refused too.
+        assert!(read_attachment(app, "..", "attachments/../secret.png").is_err());
+    }
 }
 
 /// Keeps stored messages' files as they are on disk and refuses any other file reference that is not a plain

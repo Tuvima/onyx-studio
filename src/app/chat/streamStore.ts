@@ -18,7 +18,7 @@ export interface Stream {
   chatId: string;
   messageId: string | null;
   /** What the person just sent, shown until the saved chat includes it. */
-  user: { text: string; files: Array<{ name: string; kind: "image" | "document" }> };
+  user: { text: string; files: Array<{ name: string; kind: "image" | "document"; /** A picture not saved yet, as a data URL, shown while it is sent. */ preview?: string }> };
   text: string;
   reasoning: string;
   startedAt: number;

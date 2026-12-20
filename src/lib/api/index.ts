@@ -1211,6 +1211,8 @@ export async function getSpeedHistory(): Promise<SpeedResult[]> {
 
 const browserProjects: Project[] = [];
 const browserChats = new Map<string, Chat>();
+/** Browser preview only: pictures sent in a chat, by their `attachments/<chat id>/<name>` path. */
+const browserAttachments = new Map<string, AttachmentData>();
 const browserChatListeners = new Set<(e: ChatEvent) => void>();
 /** Messages on branches that are not shown, by chat (the preview's copy of `otherMessages`). */
 const browserOther = new Map<string, Message[]>();
@@ -1401,7 +1403,13 @@ export async function sendMessage(chatId: string, parts: IncomingPart[], options
     chat.messages.push({
       id: browserId(),
       role: "user",
-      parts: parts.map((p) => (p.kind === "text" ? p : p.kind === "image" ? { kind: "image", file: p.name, mime: p.mime } : { kind: "document", file: p.name, name: p.name, mime: p.mime })),
+      parts: parts.map((p, i) => {
+        if (p.kind === "text") return p;
+        if (p.kind !== "image") return { kind: "document", file: p.name, name: p.name, mime: p.mime };
+        const file = `attachments/${chatId}/${Math.random().toString(16).slice(2, 10).padEnd(8, "0")}-${i}-${p.name}`;
+        browserAttachments.set(file, { name: file.slice(file.lastIndexOf("/") + 1), mime: p.mime, data: p.data });
+        return { kind: "image", file, mime: p.mime };
+      }),
       model: null,
       stats: null,
       reasoning: null,
@@ -2657,9 +2665,22 @@ export async function makePicture(chatId: string, prompt: string, providerId: st
   return invoke<Message>("make_picture", { chatId, prompt, providerId, model });
 }
 
+/** True for `attachments/<chat id>/<name>` of a picture (mirrors the check `read_attachment` makes on the PC). */
+export function isChatPicturePath(chatId: string, file: string): boolean {
+  const prefix = `attachments/${chatId}/`;
+  if (!chatId || !file.startsWith(prefix)) return false;
+  const name = file.slice(prefix.length);
+  return name !== "" && !/\.\.|[/\\:]/.test(name) && /\.(png|jpe?g|gif|webp)$/i.test(name);
+}
+
 /** A file kept with a chat (a picture), to show or save. Maps to `read_attachment`. */
 export async function readAttachment(chatId: string, file: string): Promise<AttachmentData> {
-  if (!isTauri()) throw new Error("Pictures can only be shown in the Onyx Studio app.");
+  if (!isTauri()) {
+    // Same rule as the app: only a picture of this chat (`attachments/<chat id>/<name>`).
+    const found = isChatPicturePath(chatId, file) ? browserAttachments.get(file) : undefined;
+    if (!found) throw new Error("This picture couldn't be shown. It may have been moved.");
+    return found;
+  }
   return invoke<AttachmentData>("read_attachment", { chatId, file });
 }
 

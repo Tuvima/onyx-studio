@@ -13,12 +13,14 @@ export interface DialogProps {
   children?: ReactNode;
   /** Buttons, right-aligned; put the one primary action last. */
   footer?: ReactNode;
+  /** A wide dialog (for example a picture shown full size) instead of the usual narrow one. */
+  wide?: boolean;
 }
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** A modal dialog: Esc and the backdrop close it, Tab stays inside, focus returns to where it was. */
-export function Dialog({ open, onClose, title, description, children, footer }: DialogProps) {
+export function Dialog({ open, onClose, title, description, children, footer, wide }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const descId = useId();
@@ -69,7 +71,7 @@ export function Dialog({ open, onClose, title, description, children, footer }: 
         aria-describedby={description ? descId : undefined}
         className={cx(
           "flex max-h-full w-full flex-col gap-4 overflow-auto border border-stone-700 bg-stone-900 p-5 shadow-[0_16px_40px_rgba(0,0,0,0.45)]",
-          sheet ? "max-h-[90dvh] rounded-t-2xl border-b-0 pb-[max(1.25rem,env(safe-area-inset-bottom))]" : "max-w-md rounded-xl",
+          sheet ? "max-h-[90dvh] rounded-t-2xl border-b-0 pb-[max(1.25rem,env(safe-area-inset-bottom))]" : cx(wide ? "max-w-[min(1100px,95vw)]" : "max-w-md", "rounded-xl"),
         )}
       >
         <div className="flex items-start justify-between gap-3">

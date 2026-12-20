@@ -12,6 +12,7 @@ import { ToolCard } from "./ToolCard";
 import { findSwitchPoints } from "./switches";
 import { useStreamStore, type Stream } from "./streamStore";
 import { Picture } from "./Picture";
+import { PictureThumb, SentPicture, pictureName } from "./Thumbnail";
 import { canReadAloud, onSpeaking, speak, speakingId, stopSpeaking } from "../../lib/voice/readAloud";
 
 export interface MessageListProps {
@@ -149,11 +150,20 @@ function Attachment({ part }: { part: Part }) {
   );
 }
 
-function UserBubble({ text, files, id }: { text: string; files: Array<{ name: string; kind: "image" | "document" }>; id?: string }) {
+type BubbleFile = { name: string; kind: "image" | "document"; preview?: string };
+
+function UserBubble({ text, files, id, chatId }: { text: string; files: BubbleFile[]; id?: string; chatId?: string }) {
+  const pictures = files.filter((f) => f.kind === "image" && (f.preview || chatId));
+  const others = files.filter((f) => !pictures.includes(f));
   return (
     <div data-message-id={id} className="flex max-w-[520px] flex-col items-end gap-2 self-end">
-      {files.map((f) => (
-        <Attachment key={f.name} part={f.kind === "image" ? { kind: "image", file: f.name, mime: "" } : { kind: "document", file: f.name, name: f.name, mime: "" }} />
+      {pictures.length > 0 ? (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {pictures.map((f, i) => (f.preview ? <PictureThumb key={`${f.name}-${i}`} src={f.preview} name={pictureName(f.name)} /> : <SentPicture key={f.name} chatId={chatId!} file={f.name} />))}
+        </div>
+      ) : null}
+      {others.map((f) => (
+        <Attachment key={f.name} part={f.kind === "image" ? { kind: "image", file: pictureName(f.name), mime: "" } : { kind: "document", file: f.name, name: f.name, mime: "" }} />
       ))}
       {text ? <p className="m-0 whitespace-pre-wrap rounded-[14px_14px_4px_14px] bg-stone-800 px-4 py-3 leading-[1.55] text-stone-50">{text}</p> : null}
     </div>
@@ -296,6 +306,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
                 <div data-message-row={m.id} className="flex flex-col items-end gap-1 self-end">
                   <UserBubble
                     id={m.id}
+                    chatId={chatId}
                     text={m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")}
                     files={m.parts.flatMap((p): Array<{ name: string; kind: "image" | "document" }> => (p.kind === "image" ? [{ name: p.file, kind: "image" }] : p.kind === "document" ? [{ name: p.name, kind: "document" }] : []))}
                   />
