@@ -28,6 +28,7 @@ import { MemorySplitBar } from "./MemorySplitBar";
 import { MoreSpeed } from "./MoreSpeed";
 import { Choice, Note, SettingRow, SwitchRow, inputClass } from "./ui";
 import { UpdatesCard } from "./UpdatesCard";
+import { usePrefs } from "../chat/prefs";
 
 const GUARD_DOT = { ok: "bg-ok", warn: "bg-ember-300", error: "bg-error" } as const;
 const LENGTHS: { value: ConversationLength; label: string }[] = [
@@ -40,6 +41,18 @@ const THINKING: { value: Thinking; label: string }[] = [
   { value: "quick", label: "Quick" },
   { value: "deep", label: "Deep" },
 ];
+
+/** 0.9.1: picture previews in chats; the same switch as "Pictures shown / hidden" in an open chat. Takes effect at once. */
+export function PicturesCard() {
+  const hidden = usePrefs((s) => s.hidePictures);
+  const setHidden = usePrefs((s) => s.setHidePictures);
+  return (
+    <Card aria-label="Pictures" className="gap-2">
+      <h2 className="m-0 text-base font-semibold text-stone-50">Pictures</h2>
+      <SwitchRow first title="Show picture previews" description="Turn off to blur pictures in chats until you choose to see one." checked={!hidden} onChange={(on) => setHidden(!on)} />
+    </Card>
+  );
+}
 
 /** Sites whose links open without the "Open this page in your browser?" question (P28). */
 export function LinksCard() {
@@ -358,6 +371,7 @@ export function GeneralTab() {
         </section>
         {error ? <ErrorState message={error.message} details={error.details} fixLabel="Try again" onFix={() => save.mutate()} /> : null}
       </div>
+      <PicturesCard />
       <LinksCard />
       <UpdatesCard />
       <Dialog

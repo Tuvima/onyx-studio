@@ -70,6 +70,15 @@ pub fn download_emitter(app: AppHandle) -> impl Fn(&DownloadItem) + Send + Sync 
 /// Returns a callback that forwards server status changes to the UI.
 pub fn server_emitter(app: AppHandle) -> impl Fn(&ServerStatus) + Send + Sync + 'static {
     move |s: &ServerStatus| {
+        #[cfg(not(client_only))]
+        AI_LOADING.store(
+            s.state == onyx_core::server::ServerState::Starting,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         emit_everywhere(&app, SERVER_EVENT, s);
     }
 }
+
+/// Whether this PC's AI is loading a model right now (its graphics memory use is still climbing).
+#[cfg(not(client_only))]
+pub static AI_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

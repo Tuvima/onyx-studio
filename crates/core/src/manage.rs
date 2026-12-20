@@ -150,6 +150,7 @@ pub fn manage_refused() -> ApiError {
         fix: Some(
             "On the PC, open Settings, then Devices, and turn on \"Can manage this PC\" for this device.".into(),
         ),
+        ..Default::default()
     }
 }
 
@@ -159,6 +160,7 @@ pub fn host_only_refused() -> ApiError {
         code: "host-only".into(),
         message: "That can only be changed on the PC itself.".into(),
         fix: Some("Open Onyx Studio on that PC, or use the onyx command there.".into()),
+        ..Default::default()
     }
 }
 

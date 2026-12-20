@@ -45,6 +45,10 @@ pub struct Fit {
     /// How the chosen settings share graphics memory and RAM. None for estimates.
     #[serde(default)]
     pub split: Option<MemorySplit>,
+    /// 0.9.1: for a model that needs more than the graphics card, the rest is read from the SSD rather than kept in
+    /// RAM (the Models list then says "Graphics card + SSD").
+    #[serde(default)]
+    pub from_ssd: bool,
 }
 
 /// How the settings split memory (all in bytes). The four parts add up to `total()`:
@@ -334,6 +338,7 @@ pub fn fit_from_plan(plan: &Plan) -> Fit {
         why,
         largest_context: plan.largest_context.clone(),
         split: plan.split.clone(),
+        from_ssd: badge == FitBadge::RamHelp && plan.mmap_experts,
     }
 }
 
@@ -367,17 +372,21 @@ pub fn estimate_fit_with(
     let size = total_size as f64;
     let vram = vram_bytes as f64;
     let ram = ram_available_bytes as f64;
+    let in_ram = size <= vram + 0.8 * ram;
     let (badge, why) = if size <= 0.85 * vram {
         (
             FitBadge::FitsGpu,
             "Should fit entirely in your graphics card's memory (estimated from the file size).",
         )
-    } else if size <= vram + 0.8 * ram
-        || (mmap_ok && total_size <= vram_bytes + ram_available_bytes + 64 * GIB)
-    {
+    } else if in_ram {
         (
             FitBadge::RamHelp,
             "Should run, using some of your computer's RAM as well (estimated from the file size).",
+        )
+    } else if mmap_ok && total_size <= vram_bytes + ram_available_bytes + 64 * GIB {
+        (
+            FitBadge::RamHelp,
+            "Should run, reading part of the model from your SSD as it goes (estimated from the file size).",
         )
     } else {
         (
@@ -391,6 +400,7 @@ pub fn estimate_fit_with(
         why: why.into(),
         largest_context: BTreeMap::new(),
         split: None,
+        from_ssd: badge == FitBadge::RamHelp && !in_ram,
     }
 }
 
@@ -608,11 +618,30 @@ pub async fn run_plan_fitting(
     user_choice: Option<bool>,
     env: &[(String, String)],
 ) -> Result<Plan> {
-    let first = run_plan_auto(basalt_dir, model_path, kv, ctx, gpu, user_choice, env).await?;
+    run_plan_fitting_with(basalt_dir, model_path, kv, ctx, gpu, user_choice, &[], env).await
+}
+
+/// [`run_plan_fitting`] with more of Basalt's own options (see [`run_plan_with`]), for example
+/// `--plan-reclaim-mib` so the plan judges the hardware rather than what is free this minute.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_plan_fitting_with(
+    basalt_dir: &Path,
+    model_path: &Path,
+    kv: &str,
+    ctx: u64,
+    gpu: &str,
+    user_choice: Option<bool>,
+    extra: &[String],
+    env: &[(String, String)],
+) -> Result<Plan> {
+    let first =
+        run_plan_auto_with(basalt_dir, model_path, kv, ctx, gpu, user_choice, extra, env).await?;
     let Some(shorter) = shorter_context_that_starts(&first, ctx) else {
         return Ok(first);
     };
-    match run_plan_auto(basalt_dir, model_path, &first.kv, shorter, gpu, user_choice, env).await {
+    match run_plan_auto_with(basalt_dir, model_path, &first.kv, shorter, gpu, user_choice, extra, env)
+        .await
+    {
         Ok(second) if second.verdict != Verdict::No => Ok(second),
         _ => Ok(first),
     }
@@ -1040,6 +1069,9 @@ mod tests {
         let f = estimate_fit(34_384_266_513, vram, ram);
         assert_eq!(f.badge, FitBadge::RamHelp);
         assert!(f.estimate);
+        // 0.9.1: more than the card and RAM hold, so part of it is read from the SSD as it runs.
+        assert!(f.from_ssd);
+        assert!(!estimate_fit(34_384_266_513, vram, 27 * GIB).from_ssd);
         // Gemma 4 12B, 14.4 GB.
         assert_eq!(
             estimate_fit(14_400_000_000, vram, ram).badge,

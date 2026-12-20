@@ -3,7 +3,7 @@ import { Check, SlidersHorizontal, X } from "lucide-react";
 import { cx } from "../../components";
 import { isMobile } from "../../lib/api";
 import { ABILITY_HELP, ABILITY_LABELS } from "./modelRows";
-import { CAPABILITIES, FIT_OPTIONS, SIZE_OPTIONS, SOURCE_OPTIONS, activePills, removePill } from "./modelFilters";
+import { CAPABILITIES, FIT_OPTIONS, SIZE_OPTIONS, activePills, removePill } from "./modelFilters";
 import type { Filters } from "./modelFilters";
 
 /** A small segmented control (one option on). */
@@ -95,12 +95,11 @@ export interface FiltersButtonProps {
   filters: Filters;
   onFilters: (f: Filters) => void;
   makers: string[];
-  hasCopies: boolean;
   onClear: () => void;
 }
 
 /** The Filters button with the number of filters on; it opens the filter controls in a small panel under it. */
-export function FiltersButton({ filters, onFilters, makers, hasCopies, onClear }: FiltersButtonProps) {
+export function FiltersButton({ filters, onFilters, makers, onClear }: FiltersButtonProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -142,10 +141,6 @@ export function FiltersButton({ filters, onFilters, makers, hasCopies, onClear }
             <span className="text-xs text-text-secondary">Size</span>
             <Seg wrap label="Size" options={SIZE_OPTIONS} value={filters.size} onChange={(size) => onFilters({ ...filters, size })} />
           </div>
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs text-text-secondary">Source</span>
-            <Seg wrap label="Source" options={SOURCE_OPTIONS} value={filters.source} onChange={(source) => onFilters({ ...filters, source })} />
-          </div>
           <div className="flex gap-3">
             <span className="flex min-w-0 flex-1 flex-col gap-1.5">
               <label htmlFor="fit-s" className="text-xs text-text-secondary">Fit</label>
@@ -169,12 +164,6 @@ export function FiltersButton({ filters, onFilters, makers, hasCopies, onClear }
             <span className="text-xs text-text-secondary">Can</span>
             <CapChips filters={filters} onChange={onFilters} />
           </div>
-          {hasCopies ? (
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-stone-200">
-              <input type="checkbox" checked={filters.hideCopies} onChange={(e) => onFilters({ ...filters, hideCopies: e.target.checked })} className="size-3.5 accent-ember-500" />
-              Hide community copies
-            </label>
-          ) : null}
           <div className="flex justify-between">
             <button type="button" onClick={onClear} className="cursor-pointer border-0 bg-transparent px-0 text-xs text-ember-400">Clear all</button>
             <button type="button" onClick={() => setOpen(false)} className="cursor-pointer border-0 bg-transparent px-0 text-xs font-semibold text-stone-50">Done</button>

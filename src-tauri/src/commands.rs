@@ -79,6 +79,7 @@ async fn blocking<T: Send + 'static>(
             code: "internal".into(),
             message: format!("Something went wrong inside Onyx Studio: {e}"),
             fix: Some("Try again.".into()),
+            ..Default::default()
         })
 }
 
@@ -700,6 +701,11 @@ async fn hardware_now() -> Result<HardwareReport, ApiError> {
 }
 
 #[cfg(not(client_only))]
+fn ai_is_loading() -> bool {
+    crate::events::AI_LOADING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(client_only))]
 /// How well a model runs on this PC (measured when downloaded, estimated otherwise).
 #[tauri::command]
 pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
@@ -719,8 +725,14 @@ pub async fn get_fit(model_id: String) -> Result<Fit, ApiError> {
         .as_ref()
         .map(|p| runtime::runtime_env(p))
         .unwrap_or_default();
-    let basalt = install.path.as_deref().map(|p| (p, env.as_slice()));
-    Ok(recommend::get_fit(model, local.as_ref(), &hw, basalt, &simple).await?)
+    // While a model is loading, the graphics card's use is still climbing, so Basalt's plan would be judged against a
+    // moving reading and remembered for the session: the size estimate answers for now, and the next look measures.
+    let basalt = install
+        .path
+        .as_deref()
+        .filter(|_| !ai_is_loading())
+        .map(|p| (p, env.as_slice()));
+    Ok(recommend::get_fit(model, local.as_ref(), &hw, basalt, &simple, Some(&loc.models)).await?)
 }
 
 #[cfg(not(client_only))]
@@ -1501,6 +1513,7 @@ pub async fn dispatch(
             code: "unknown-command".into(),
             message: "That isn't available from another device.".into(),
             fix: None,
+            ..Default::default()
         }),
     }
 }
@@ -2320,6 +2333,7 @@ pub fn server_mode_elsewhere() -> ApiError {
         code: "server-mode-running".into(),
         message: "Onyx Studio is already running in server mode on this PC (with no window). Sharing and paired devices are managed by that copy, not by this window.".into(),
         fix: Some("Use the onyx command in a terminal (for example onyx devices list, or onyx pair), or stop server mode and open Onyx Studio again.".into()),
+        ..Default::default()
     }
 }
 
@@ -2718,6 +2732,8 @@ struct InstalledPlanner {
     local: Vec<LocalModel>,
     kv: &'static str,
     ctx: u64,
+    hw: HardwareReport,
+    models: PathBuf,
 }
 
 #[cfg(not(client_only))]
@@ -2726,11 +2742,7 @@ impl recommend::PackPlanner for InstalledPlanner {
     async fn measure(&self, pack: &onyx_core::catalog::Pack) -> Option<Fit> {
         let (dir, env) = self.basalt.as_ref()?;
         let local = self.local.iter().find(|l| l.file == pack.file)?;
-        let plan =
-            onyx_core::plan::run_plan_fitting(dir, &local.path, self.kv, self.ctx, "0", None, env)
-                .await
-                .ok()?;
-        Some(onyx_core::plan::fit_from_plan(&plan))
+        recommend::measure_downloaded(dir, &local.path, self.kv, self.ctx, &self.hw, Some(&self.models), env).await
     }
     fn state_key(&self, pack: &onyx_core::catalog::Pack) -> String {
         if self.local.iter().any(|l| l.file == pack.file) {
@@ -2754,9 +2766,11 @@ pub async fn get_pack_fits(model_id: String) -> Result<Vec<recommend::PackFit>, 
     let hw = hardware_now().await?;
     let simple = autoconfig::load_settings(&loc.app)?.simple;
     let install = runtime::get_install_status(&loc.basalt);
+    // Not measured while a model is loading (see `get_fit`): the estimate answers and isn't remembered.
     let basalt = install
         .path
         .as_ref()
+        .filter(|_| !ai_is_loading())
         .map(|p| (p.clone(), runtime::runtime_env(p)));
     let ctx = autoconfig::requested_context(&simple, model.max_context).min(131_072);
     let kv = autoconfig::kv_for(&simple);
@@ -2765,8 +2779,10 @@ pub async fn get_pack_fits(model_id: String) -> Result<Vec<recommend::PackFit>, 
         local: local_models(&loc).await.unwrap_or_default(),
         kv,
         ctx,
+        hw: hw.clone(),
+        models: loc.models.clone(),
     };
-    Ok(recommend::pack_fits(model, &hw, &planner, &FIT_CACHE, &format!("{kv}|{ctx}")).await)
+    Ok(recommend::pack_fits(model, &hw, &planner, &FIT_CACHE, &format!("{kv}|{ctx}"), Some(&loc.models)).await)
 }
 
 #[cfg(not(client_only))]

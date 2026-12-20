@@ -273,6 +273,8 @@ export interface Fit {
   largestContext: Record<string, ContextLimit>;
   /** Memory split for the chosen settings; missing for estimates. */
   split?: MemorySplit | null;
+  /** 0.9.1: the part that doesn't fit on the card is read from the SSD ("Graphics card + SSD"). */
+  fromSsd?: boolean;
 }
 
 export type Goal = "chat" | "code" | "pictures" | "video" | "long-documents";
@@ -470,6 +472,10 @@ export interface ReplyError {
   /** `ram-low`: the engine stopped because the PC is almost out of free memory. Otherwise `other`. */
   kind: "ram-low" | "other";
   freeMib: number | null;
+  /** The engine's own words, behind "Show details". */
+  details?: string | null;
+  /** `low-memory`: the programs using the most memory when it happened. */
+  programs?: ProgramMemory[] | null;
 }
 
 /** One search result across all chats (P31). The match is `before` + `matched` + `after`. */
@@ -642,6 +648,16 @@ export interface ApiErrorShape {
   code: string;
   message: string;
   fix: string | null;
+  /** The engine's own words when Your AI refused or stopped an answer; shown only behind "Show details". */
+  details?: string | null;
+  /** `low-memory`: the programs using the most memory right now, largest first. */
+  programs?: ProgramMemory[] | null;
+}
+
+/** A program (all its processes together) and the memory it uses, in GB to one decimal. */
+export interface ProgramMemory {
+  name: string;
+  gb: number;
 }
 
 // ---- P15: cloud providers ----

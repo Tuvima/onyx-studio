@@ -93,6 +93,10 @@ describe("simplified setup", () => {
     await waitFor(() => expect(adoptB).toHaveBeenCalledWith("E:\\LocalAI\\basalt"));
     expect(adoptM).toHaveBeenCalledWith("E:\\LocalAI\\basalt\\models", ["E:\\LocalAI\\basalt\\models\\a.basalt"]);
     expect(await screen.findByText(/Nothing is copied or moved/)).toBeTruthy();
+    // The found folder is listed once, in the list (no separate banner above it), with its Undo.
+    expect(screen.getAllByText("E:\\LocalAI\\basalt").length).toBe(1);
+    expect(screen.queryByText(/Using what you have in/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
     expect((screen.getByRole("checkbox", { name: /Install the Basalt engine here/ }) as HTMLInputElement).checked).toBe(false);
   });
 

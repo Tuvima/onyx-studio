@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Pencil, RefreshCw, Square, Volume2 } from "lucide-react";
+import { EngineErrorCard, isEngineError } from "./EngineErrorCard";
 import type { Message, ModelRef, Part, ReplyError, ToolDecision, ToolStatus } from "../../lib/api";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
@@ -11,6 +12,7 @@ import { ToolCard } from "./ToolCard";
 import { findSwitchPoints } from "./switches";
 import { useStreamStore, type Stream } from "./streamStore";
 import { Picture } from "./Picture";
+import { PictureThumb, SentPicture, pictureName } from "./Thumbnail";
 import { canReadAloud, onSpeaking, speak, speakingId, stopSpeaking } from "../../lib/voice/readAloud";
 
 export interface MessageListProps {
@@ -148,11 +150,20 @@ function Attachment({ part }: { part: Part }) {
   );
 }
 
-function UserBubble({ text, files, id }: { text: string; files: Array<{ name: string; kind: "image" | "document" }>; id?: string }) {
+type BubbleFile = { name: string; kind: "image" | "document"; preview?: string };
+
+function UserBubble({ text, files, id, chatId }: { text: string; files: BubbleFile[]; id?: string; chatId?: string }) {
+  const pictures = files.filter((f) => f.kind === "image" && (f.preview || chatId));
+  const others = files.filter((f) => !pictures.includes(f));
   return (
     <div data-message-id={id} className="flex max-w-[520px] flex-col items-end gap-2 self-end">
-      {files.map((f) => (
-        <Attachment key={f.name} part={f.kind === "image" ? { kind: "image", file: f.name, mime: "" } : { kind: "document", file: f.name, name: f.name, mime: "" }} />
+      {pictures.length > 0 ? (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {pictures.map((f, i) => (f.preview ? <PictureThumb key={`${f.name}-${i}`} src={f.preview} name={pictureName(f.name)} /> : <SentPicture key={f.name} chatId={chatId!} file={f.name} />))}
+        </div>
+      ) : null}
+      {others.map((f) => (
+        <Attachment key={f.name} part={f.kind === "image" ? { kind: "image", file: pictureName(f.name), mime: "" } : { kind: "document", file: f.name, name: f.name, mime: "" }} />
       ))}
       {text ? <p className="m-0 whitespace-pre-wrap rounded-[14px_14px_4px_14px] bg-stone-800 px-4 py-3 leading-[1.55] text-stone-50">{text}</p> : null}
     </div>
@@ -295,6 +306,7 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
                 <div data-message-row={m.id} className="flex flex-col items-end gap-1 self-end">
                   <UserBubble
                     id={m.id}
+                    chatId={chatId}
                     text={m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")}
                     files={m.parts.flatMap((p): Array<{ name: string; kind: "image" | "document" }> => (p.kind === "image" ? [{ name: p.file, kind: "image" }] : p.kind === "document" ? [{ name: p.name, kind: "document" }] : []))}
                   />
@@ -333,18 +345,21 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
         {trailing && !stream ? <SwitchDivider model={trailing} /> : null}
         {!stream && replyError && replyError.afterMessageId === last?.id ? (
           <div className="flex max-w-[680px] flex-col gap-2" data-testid="saved-reply-error">
-            <ErrorState
-              message={replyError.message}
-              fixLabel={replyError.kind === "ram-low" ? (onUseLessMemory ? "Use less memory" : undefined) : onRetrySaved ? "Try again" : undefined}
-              onFix={replyError.kind === "ram-low" ? onUseLessMemory : onRetrySaved}
-            />
-            {replyError.kind === "ram-low" && onRetrySaved ? (
-              <div>
-                <Button size="sm" variant="ghost" onClick={onRetrySaved}>
-                  Retry
-                </Button>
-              </div>
-            ) : null}
+            {isEngineError(replyError.code, replyError.details) || replyError.kind === "ram-low" ? (
+              <EngineErrorCard
+                saved
+                message={replyError.message}
+                fix={replyError.fix}
+                code={replyError.code}
+                engineText={replyError.details}
+                programs={replyError.programs}
+                onRetry={onRetrySaved}
+                extraLabel={replyError.kind === "ram-low" && onUseLessMemory ? "Use less memory" : undefined}
+                onExtra={onUseLessMemory}
+              />
+            ) : (
+              <ErrorState message={replyError.message} fixLabel={onRetrySaved ? "Try again" : undefined} onFix={onRetrySaved} />
+            )}
           </div>
         ) : null}
         {stream ? (
@@ -357,7 +372,9 @@ export function MessageList({ messages, model, stream, onRetry, retryLabel = "Tr
                 <ToolCard key={t.callId} summary={t.summary} name={t.name} args={t.arguments} status={t.status} result={t.result} server={t.server} callId={t.callId} chatId={chatId} onAnswer={t.status === "asking" && onToolAnswer ? (d) => onToolAnswer(t.callId, d) : undefined} />
               ))}
               {!stream.error && !stream.text && !stream.reasoning && stream.tools.length === 0 ? <span className="text-text-secondary">Getting started…</span> : null}
-              {stream.error ? (
+              {stream.error && isEngineError(stream.error.code, stream.error.engineText) ? (
+                <EngineErrorCard message={stream.error.message} fix={stream.error.fix} code={stream.error.code} engineText={stream.error.engineText} programs={stream.error.programs} retryLabel={retryLabel} onRetry={onRetry} />
+              ) : stream.error ? (
                 <ErrorState message={stream.error.message} fixLabel={onRetry ? retryLabel : undefined} onFix={onRetry} details={stream.error.details} />
               ) : (
                 <ModelLine model={model} writing />

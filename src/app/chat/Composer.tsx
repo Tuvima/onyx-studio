@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Camera, FileText, Image as ImageIcon, Lightbulb, Paperclip, Plus, Square, Wrench, X } from "lucide-react";
+import { ArrowUp, Camera, FileText, Lightbulb, Paperclip, Plus, Square, Upload, Wrench, X } from "lucide-react";
 import { isMobile } from "../../lib/api";
 import type { ImageModel, Thinking } from "../../lib/api";
 import { Button } from "../../components/Button";
@@ -8,6 +8,7 @@ import { Progress } from "../../components/Progress";
 import { cx } from "../../components/cx";
 import type { Attachment } from "./attachments";
 import { PictureAction } from "./PictureAction";
+import { ChipThumb } from "./Thumbnail";
 import { VoiceButton } from "./VoiceButton";
 
 export interface ComposerProps {
@@ -37,6 +38,8 @@ export interface ComposerProps {
   onCancelLoad?: () => void;
   /** The box sits in the middle of an empty new chat instead of at the bottom. */
   centered?: boolean;
+  /** Files are being dragged over the chat: the box shows where to drop them. */
+  dragging?: boolean;
 }
 
 const THINKING: Array<{ id: Thinking; label: string }> = [
@@ -46,7 +49,7 @@ const THINKING: Array<{ id: Thinking; label: string }> = [
 ];
 
 /** The message box: attach, Thinking picker, and Send (which becomes Stop while an answer is written). */
-export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools, onMakePicture, makingPicture, modelSlot, loading, onCancelLoad, centered }: ComposerProps) {
+export function Composer({ initialText, attachments, onAttach, onRemoveAttachment, thinking, onThinking, generating, blocked, onSend, onStop, tools, onMakePicture, makingPicture, modelSlot, loading, onCancelLoad, centered, dragging }: ComposerProps) {
   const [text, setText] = useState(initialText ?? "");
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -70,7 +73,13 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
 
   return (
     <form onSubmit={submit} className={centered ? "mx-auto w-full max-w-[820px] px-5 md:px-7" : phone ? "mx-auto w-full max-w-[820px] px-3 pb-3 pt-2" : "mx-auto w-full max-w-[820px] px-5 pb-5 pt-3 md:px-7 md:pb-6"}>
-      <div className="flex flex-col gap-2.5 rounded-2xl border border-stone-800 bg-stone-900 px-3 py-2.5">
+      <div data-testid="composer-box" data-dragging={dragging ? "true" : undefined} className={cx("flex flex-col gap-2.5 rounded-2xl px-3 py-2.5", dragging ? "border-2 border-dashed border-ember-500 bg-ember-500/5" : "border border-stone-800 bg-stone-900")}>
+        {dragging ? (
+          <div role="status" className="flex min-h-11 items-center justify-center gap-2 rounded-[10px] text-[13px] font-medium text-ember-400">
+            <Upload size={16} aria-hidden="true" />
+            Drop pictures or files to attach them
+          </div>
+        ) : null}
         {loading ? (
           <div role="status" className="flex items-center gap-2.5 text-xs text-text-secondary">
             <span>Loading {loading.name}… you can type meanwhile</span>
@@ -86,9 +95,9 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
         {attachments.length > 0 ? (
           <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
             {attachments.map((a, i) => (
-              <li key={`${a.name}-${i}`} className="flex items-center gap-2 rounded-lg bg-stone-850 py-1 pl-2.5 pr-1 text-stone-200">
-                {a.kind === "image" ? <ImageIcon size={16} aria-hidden="true" /> : <FileText size={16} aria-hidden="true" />}
-                <span className="max-w-48 truncate">{a.name}</span>
+              <li key={`${a.name}-${i}`} className={cx("flex items-center gap-2 rounded-[9px] border border-stone-800 bg-stone-950 py-1 pr-1 text-stone-200", a.kind === "image" ? "pl-1" : "pl-2.5")}>
+                {a.kind === "image" ? <ChipThumb src={`data:${a.mime};base64,${a.data}`} /> : <FileText size={16} aria-hidden="true" />}
+                <span className="max-w-48 truncate text-xs">{a.name}</span>
                 <Button variant="secondary" size="sm" iconOnly className="size-7 min-h-0 bg-transparent" aria-label={`Remove ${a.name}`} onClick={() => onRemoveAttachment(i)}>
                   <X size={14} aria-hidden="true" />
                 </Button>
@@ -175,11 +184,11 @@ export function Composer({ initialText, attachments, onAttach, onRemoveAttachmen
             }}
           />
           {generating ? (
-            <button type="submit" aria-label="Stop" className={cx("inline-flex cursor-pointer items-center justify-center rounded-full border-0 bg-ember-500 text-stone-950 hover:bg-ember-400", phone ? "size-10" : "size-8")}>
+            <button type="submit" aria-label="Stop" className={cx("inline-flex cursor-pointer items-center justify-center rounded-full border-0 bg-ember-500 text-stone-950 hover:bg-ember-400", phone ? "size-11" : "size-8")}>
               <Square size={13} fill="currentColor" aria-hidden="true" />
             </button>
           ) : (
-            <button type="submit" aria-label="Send" disabled={!canSend} className={cx("inline-flex items-center justify-center rounded-full border-0 transition-colors", phone ? "size-10" : "size-8", canSend ? "cursor-pointer bg-ember-500 text-stone-950 hover:bg-ember-400" : "cursor-not-allowed bg-stone-800 text-stone-600")}>
+            <button type="submit" aria-label="Send" disabled={!canSend} className={cx("inline-flex items-center justify-center rounded-full border-0 transition-colors", phone ? "size-11" : "size-8", canSend ? "cursor-pointer bg-ember-500 text-stone-950 hover:bg-ember-400" : "cursor-not-allowed bg-stone-800 text-stone-600")}>
               <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
             </button>
           )}

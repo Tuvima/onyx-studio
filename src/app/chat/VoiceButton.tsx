@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Mic, Square } from "lucide-react";
 import { downloadSpeechModel, getSpeechStatus, isMobile, onProgress, transcribeAudio } from "../../lib/api";
 import { micErrorMessage, startRecording, type Recording } from "../../lib/voice/recorder";
-import { Button, ErrorState, toShownError } from "../../components";
+import { Button, ErrorState, cx, toShownError } from "../../components";
 
 /** What the system asks the first time, in plain words. */
 export const MIC_PROMISE = "Onyx Studio uses the microphone only while you hold the button. Speech is turned into text on this device.";
@@ -132,10 +132,13 @@ export function VoiceButton({ onText }: { onText: (text: string) => void }) {
   const mb = Math.round((status.data.modelBytes || 0) / 1_000_000);
   return (
     <>
-      <Button
-        variant={recording ? "primary" : "ghost"}
-        iconOnly
-        className={recording ? "size-8 min-h-0 rounded-full max-md:size-10" : "size-8 min-h-0 rounded-full max-md:size-10"}
+      {/* Same 32 px round button as + and Send, with a 16 px icon. */}
+      <button
+        type="button"
+        className={cx(
+          "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+          recording ? "border-0 bg-ember-500 text-stone-950 hover:bg-ember-400" : "border border-stone-700 bg-transparent text-stone-200 hover:bg-stone-850",
+        )}
         aria-label={recording ? "Stop and turn what you said into text" : "Speak instead of typing"}
         aria-pressed={recording}
         title={MIC_PROMISE}
@@ -156,8 +159,8 @@ export function VoiceButton({ onText }: { onText: (text: string) => void }) {
           }
         }}
       >
-        {phase === "working" ? <Loader2 size={18} aria-hidden="true" className="animate-spin" /> : recording ? <Square size={16} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
-      </Button>
+        {phase === "working" ? <Loader2 size={16} aria-hidden="true" className="animate-spin" /> : recording ? <Square size={16} aria-hidden="true" /> : <Mic size={16} aria-hidden="true" />}
+      </button>
       {recording ? (
         <span role="status" className="flex items-center gap-2 text-ember-400">
           <span className="size-2 animate-pulse rounded-full bg-ember-500" aria-hidden="true" />

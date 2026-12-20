@@ -165,6 +165,7 @@ fn unauthorized() -> Response {
             code: "unauthorized".into(),
             message: "The onyx command isn't allowed to use this Onyx Studio.".into(),
             fix: Some("Run the command as the same person who started Onyx Studio.".into()),
+            ..Default::default()
         }),
     )
         .into_response()

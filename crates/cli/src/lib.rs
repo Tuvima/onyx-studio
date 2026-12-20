@@ -23,6 +23,7 @@ fn err(code: &str, message: impl Into<String>, fix: Option<&str>) -> ApiError {
         code: code.into(),
         message: message.into(),
         fix: fix.map(String::from),
+        ..Default::default()
     }
 }
 

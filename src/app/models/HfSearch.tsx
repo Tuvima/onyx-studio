@@ -49,7 +49,7 @@ export function HfSearch({ query, onOpen }: { query: string; onOpen: (modelId: s
                     {r.community ? `${COMMUNITY_LABEL} · ` : ""}Uploaded by {r.uploader}
                   </span>
                   <span className="text-xs text-text-secondary">
-                    {r.packs.length} {r.packs.length === 1 ? "version" : "versions"} · from {formatBytes(Math.min(...r.packs.map((p) => p.totalSize)))}
+                    {r.packs.length} {r.packs.length === 1 ? "size" : "sizes"} · from {formatBytes(Math.min(...r.packs.map((p) => p.totalSize)))}
                     {r.downloads != null ? ` · ${r.downloads.toLocaleString("en-US")} downloads` : ""}
                   </span>
                   <div>

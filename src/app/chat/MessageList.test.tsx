@@ -107,22 +107,56 @@ describe("messages", () => {
 
 describe("a reply that failed (saved with the chat)", () => {
   const asked = [msg("u1", "user", "hello", null), msg("u2", "user", "test", null)];
-  const ram = { afterMessageId: "u2", code: "ram-low", kind: "ram-low" as const, freeMib: 949, fix: "Use less memory", message: "Your PC is almost out of free memory (about 0.9 GB free), so the AI stopped. Close some other programs, or turn on Save memory or a shorter conversation length." };
+  const RAW = "RAM low (1441 MiB free < 2048 MiB guard): request stopped; other programs took 3733 MiB since the engine was ready";
+  const ram = {
+    afterMessageId: "u2",
+    code: "low-memory",
+    kind: "ram-low" as const,
+    freeMib: 1441,
+    message: "Your PC is low on memory.",
+    fix: "Only 1.4 GB of memory is free, and Your AI keeps some free so Windows doesn't freeze. Longer messages and pictures need extra room. Close a program you aren't using, then try again.",
+    details: RAW,
+    programs: [{ name: "msedge", gb: 4.1 }, { name: "Claude", gb: 2.8 }, { name: "Discord", gb: 1.2 }],
+  };
 
-  it("shows the plain explanation under the message with Use less memory and Retry", async () => {
+  it("shows a low-memory stop as a warning with the biggest programs, Try again and the engine's words behind Show details", async () => {
     let less = 0;
     let retried = 0;
     renderWithProviders(<MessageList messages={asked} model={local} replyError={ram} onUseLessMemory={() => (less += 1)} onRetrySaved={() => (retried += 1)} />);
-    expect(screen.getByText(/Your PC is almost out of free memory \(about 0\.9 GB free\)/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Your PC is low on memory" })).toBeTruthy();
+    expect(screen.getByText(/Only 1\.4 GB of memory is free/)).toBeTruthy();
+    expect(screen.getByText("Using the most memory at the time")).toBeTruthy();
+    expect(screen.getByText("msedge")).toBeTruthy();
+    expect(screen.getByText("4.1 GB")).toBeTruthy();
+    expect(screen.getByText("Discord")).toBeTruthy();
+    expect(screen.getByText("Error code: low-memory")).toBeTruthy();
+    expect(screen.queryByText(RAW)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText(RAW)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     await userEvent.click(screen.getByRole("button", { name: "Use less memory" }));
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect([less, retried]).toEqual([1, 1]);
   });
 
   it("any other failure offers one Try again button", async () => {
     let retried = 0;
-    renderWithProviders(<MessageList messages={asked} model={local} replyError={{ ...ram, kind: "other", code: "server", message: "Your AI isn't running. Start it first.", fix: null }} onRetrySaved={() => (retried += 1)} />);
+    renderWithProviders(<MessageList messages={asked} model={local} replyError={{ ...ram, kind: "other", code: "server", message: "Your AI isn't running. Start it first.", fix: null, details: null, programs: null }} onRetrySaved={() => (retried += 1)} />);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retried).toBe(1);
+  });
+
+  it("a live refusal from Your AI shows the same card while the answer is open", async () => {
+    let retried = 0;
+    const error = { message: "This chat is longer than the model can read at once.", fix: "Start a new chat, or pick a model that reads longer chats.", details: "Error code: chat-too-long", code: "chat-too-long", engineText: "request exceeds the context window: prompt (5000 tokens)", programs: null };
+    const stream = { chatId: "c", messageId: "m", user: { text: "hi", files: [] }, text: "", reasoning: "", startedAt: 0, thoughtSecs: null, done: true, error, tools: [] };
+    renderWithProviders(<MessageList messages={asked} model={local} stream={stream} onRetry={() => (retried += 1)} />);
+    expect(screen.getByTestId("engine-error")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "This chat is longer than the model can read at once" })).toBeTruthy();
+    expect(screen.getByText("Error code: chat-too-long")).toBeTruthy();
+    expect(screen.queryByText("Using the most memory right now")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText(/prompt \(5000 tokens\)/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retried).toBe(1);
   });

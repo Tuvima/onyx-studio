@@ -131,6 +131,7 @@ fn update_error(message: &str) -> ApiError {
         code: "update".into(),
         message: message.into(),
         fix: Some("Try again later.".into()),
+        ..Default::default()
     }
 }
 
